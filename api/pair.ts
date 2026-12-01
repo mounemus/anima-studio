@@ -10,10 +10,17 @@
  *   POST { op: 'take',   code }       → { offer }            (404 : code inconnu, expiré ou déjà pris)
  *   POST { op: 'answer', code, sdp }  → { ok: true }
  *   POST { op: 'wait',   code }       → { answer | null }
+ *
+ * Liaison de secours, quand les deux appareils ne se joignent pas en direct et qu'aucun relais TURN n'existe
+ * (Android 17 coupe Chrome du Wi-Fi local, réseau « invité », deux réseaux différents) : les messages passent
+ * alors par ici, publiés sur un canal du stockage que l'autre appareil écoute en flux. `room` est l'empreinte
+ * de l'offre, connue des deux appareils seulement. Appels faits sur `/api/pair?relais` (limite plus haute).
+ *   POST { op: 'push',   room, to, data }  → { ok, heard }   (`heard` : appareils à l'écoute)
+ *   POST { op: 'stream', room, me }        → flux d'évènements (« data: message,<canal>,<data> »)
  */
 import { guard, readJsonCapped } from './_lib/guard'
 import { jsonResponse } from './_lib/auth'
-import { kv, kvConfigured } from './_lib/kv'
+import { kv, kvConfigured, kvRest } from './_lib/kv'
 
 export const config = { runtime: 'edge' }
 
@@ -21,6 +28,9 @@ const TTL = 300, MAX_SDP = 20_000   // avec un relais, la description annonce bi
 const offerKey = (code: string) => `anima:pair:${code}:o`, answerKey = (code: string) => `anima:pair:${code}:a`
 const okSdp = (s: unknown): s is string => typeof s === 'string' && s.length <= MAX_SDP && s.startsWith('v=0')
 const okCode = (c: unknown): c is string => typeof c === 'string' && /^\d{6}$/.test(c)
+const okRoom = (r: unknown): r is string => typeof r === 'string' && /^[0-9a-f]{64}$/.test(r)
+const okSide = (s: unknown): s is 'pc' | 'tel' => s === 'pc' || s === 'tel'
+const channel = (room: string, side: string) => `anima:relay:${room}:${side}`
 
 /** Serveurs de liaison. Sans relais, deux appareils ne se joignent que si le réseau les laisse se parler en direct ;
  *  avec un relais TURN (Cloudflare Realtime, variables TURN_KEY_ID et TURN_KEY_API_TOKEN), ils passent par lui quand
@@ -47,14 +57,27 @@ const newCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_0
 export default async function handler(req: Request): Promise<Response> {
   if (req.method !== 'POST') return jsonResponse({ error: 'POST seulement' }, { status: 405 })
   // session ouverte sur les deux appareils ; le PC interroge toutes les 1,5 s en attendant la tablette
-  const gate = await guard(req, { bucket: 'pair', perMin: 90 })
+  // la liaison de secours envoie un paquet de messages plusieurs fois par seconde : compteur à part, plus large
+  const relais = new URL(req.url).searchParams.has('relais')
+  const gate = await guard(req, relais ? { bucket: 'relais', perMin: 1200 } : { bucket: 'pair', perMin: 90 })
   if (gate instanceof Response) return gate
   if (!kvConfigured()) return jsonResponse({ error: 'Stockage non configuré : appairage indisponible.' }, { status: 503 })
-  const body = await readJsonCapped<{ op?: unknown; code?: unknown; sdp?: unknown }>(req, 24_000)
+  const body = await readJsonCapped<{ op?: unknown; code?: unknown; sdp?: unknown; room?: unknown; to?: unknown; me?: unknown; data?: unknown }>(req, 24_000)
   if (body instanceof Response) return body
-  const { op, code, sdp } = body ?? {}
+  const { op, code, sdp, room, to, me, data } = body ?? {}
 
   if (op === 'ice') return jsonResponse(await iceServers())
+  if (op === 'push') {
+    if (!okRoom(room) || !okSide(to) || typeof data !== 'string' || data.length > 20_000 || /[\r\n]/.test(data)) return jsonResponse({ error: 'envoi invalide' }, { status: 400 })
+    return jsonResponse({ ok: true, heard: await kv().publish(channel(room, to), data) })
+  }
+  if (op === 'stream') {
+    if (!okRoom(room) || !okSide(me)) return jsonResponse({ error: 'écoute invalide' }, { status: 400 })
+    const { url, token } = kvRest()
+    const up = await fetch(`${url}/subscribe/${encodeURIComponent(channel(room, me))}`, { headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' }, signal: req.signal })
+    if (!up.ok || !up.body) return jsonResponse({ error: 'Relais du serveur indisponible.' }, { status: 502 })
+    return new Response(up.body, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no' } })
+  }
   if (op === 'offer') {
     if (!okSdp(sdp)) return jsonResponse({ error: 'offre invalide' }, { status: 400 })
     for (let i = 0; i < 5; i++) {   // un code déjà en attente n'est jamais réattribué

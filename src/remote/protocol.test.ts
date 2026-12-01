@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { parse, parseHello, padRect, padToView, moveCursor } from './protocol'
-import { addressKinds, advice, NEARBY } from './link'
+import { addressKinds, advice, NEARBY, roomOf, relayLink } from './link'
 import { pairUrl, codeFromSearch } from './Qr'
 
 describe('liaison : adresses annoncées par un appareil', () => {
@@ -83,11 +83,51 @@ describe('télécommande : de la surface tactile à l\'écran du PC', () => {
   })
 })
 
+// ───────── la liaison de secours, avec un serveur simulé qui fait suivre ce qui est publié ─────────
+describe('liaison de secours par le serveur', () => {
+  it('le canal est l\'empreinte de l\'offre', () => {
+    const fp = Array.from({ length: 32 }, (_, i) => (i + 160).toString(16).toUpperCase()).join(':')
+    expect(roomOf(`v=0\r\na=fingerprint:sha-256 ${fp}\r\na=setup:actpass\r\n`)).toBe(fp.replace(/:/g, '').toLowerCase())
+    expect(roomOf('v=0\r\n')).toBeNull()
+  })
+  it('deux appareils se saluent, puis leurs messages arrivent dans l\'ordre, une seule fois ; partir prévient l\'autre', async () => {
+    const subs = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>(), enc = new TextEncoder(), sent: [string, string][] = []
+    const deliver = (chan: string, data: string) => subs.get(chan)?.forEach((c) => c.enqueue(enc.encode(`data: message,${chan},${data}\n\n`)))
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url: any, init: any) => {
+      const b = JSON.parse(init.body)
+      if (b.op === 'push') { const chan = `c:${b.to}`; sent.push([chan, b.data]); deliver(chan, b.data); return new Response(JSON.stringify({ ok: true })) }
+      const chan = `c:${b.me}`, set = subs.get(chan) ?? subs.set(chan, new Set()).get(chan)!
+      let ctl!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({ start(c) { ctl = c; set.add(c); c.enqueue(enc.encode(`data: subscribe,${chan},1\n\n`)) } })
+      init.signal.addEventListener('abort', () => { set.delete(ctl); try { ctl.error(new Error('coupée')) } catch { /* déjà fermée */ } })
+      return new Response(body)
+    })
+    const got = { pc: [] as string[], tel: [] as string[] }; let ready = 0, lost = 0
+    const side = (me: 'pc' | 'tel') => relayLink('ab'.repeat(32), me, { msg: (m) => got[me].push(m), ready: () => ready++, lost: () => lost++ })
+    try {
+      const tel = side('tel')                                   // le téléphone écoute d'abord : son salut ne trouve personne
+      await vi.waitFor(() => expect(sent.length).toBe(1))
+      const pc = side('pc')
+      await vi.waitFor(() => expect(ready).toBe(2))
+      tel.send('a'); tel.send('b'); tel.send('c'); pc.send('bonjour')
+      await vi.waitFor(() => { expect(got.pc).toEqual(['a', 'b', 'c']); expect(got.tel).toEqual(['bonjour']) })
+      const again = sent.filter(([c, d]) => c === 'c:pc' && d.includes('"n"')).pop()!
+      deliver(again[0], again[1]); await new Promise((r) => setTimeout(r, 30))   // le même paquet une seconde fois
+      expect(got.pc).toEqual(['a', 'b', 'c'])
+      tel.close()
+      await vi.waitFor(() => expect(lost).toBe(1))
+      pc.close()
+    } finally { spy.mockRestore() }
+  })
+})
+
 // ───────── la fonction serveur d'appairage, avec un stockage en mémoire ─────────
-const store = new Map<string, string>()
+const store = new Map<string, string>(), published: [string, string][] = []
 vi.mock('../../api/_lib/kv', () => ({
   kvConfigured: () => true,
+  kvRest: () => ({ url: 'https://kv.test', token: 'jeton-kv' }),
   kv: () => ({
+    publish: async (c: string, d: string) => { published.push([c, d]); return 1 },
     set: async (k: string, v: string, o?: { nx?: boolean }) => { if (o?.nx && store.has(k)) return null; store.set(k, v); return 'OK' },
     getdel: async (k: string) => { const v = store.get(k) ?? null; store.delete(k); return v },
   }),
@@ -126,6 +166,23 @@ describe('appairage : échange de départ par le serveur', () => {
     expect((await call({ op: 'answer', code: '123456', sdp: 42 })).status).toBe(400)
     expect((await call({ op: 'danse', code: '123456' })).status).toBe(400)
     expect((await call(null, 'GET')).status).toBe(405)
+  })
+
+  it('liaison de secours : le serveur publie sur le canal de l\'autre appareil et fait suivre l\'écoute du stockage', async () => {
+    const room = 'ab'.repeat(32), data = '{"n":1,"m":["x"]}'
+    published.length = 0
+    expect((await call({ op: 'push', room, to: 'pc', data })).json).toEqual({ ok: true, heard: 1 })
+    expect(published).toEqual([[`anima:relay:${room}:pc`, data]])
+    for (const bad of [{ room: 'xyz', to: 'pc', data }, { room, to: 'autre', data }, { room, to: 'pc', data: 42 }, { room, to: 'pc', data: 'a\nb' }, { room, to: 'pc', data: 'a'.repeat(20_001) }]) expect((await call({ op: 'push', ...bad })).status).toBe(400)
+    expect((await call({ op: 'stream', room, me: 'ailleurs' })).status).toBe(400)
+    let asked: any = null
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any, init: any) => { asked = { url: String(url), auth: init.headers.authorization }; return new Response('data: subscribe,c,1\n\n') })
+    try {
+      const { default: handler } = await import('../../api/pair')
+      const res = await handler(new Request('https://x.test/api/pair?relais', { method: 'POST', body: JSON.stringify({ op: 'stream', room, me: 'tel' }), headers: { 'content-type': 'application/json' } }))
+      expect(res.headers.get('content-type')).toContain('text/event-stream'); expect(await res.text()).toBe('data: subscribe,c,1\n\n')
+      expect(asked).toEqual({ url: `https://kv.test/subscribe/${encodeURIComponent(`anima:relay:${room}:tel`)}`, auth: 'Bearer jeton-kv' })
+    } finally { spy.mockRestore() }
   })
 
   describe('serveurs de liaison', () => {

@@ -17,6 +17,11 @@ export function kv(): Redis {
   return _client
 }
 
+/** Adresse et jeton de l'API REST, pour ce que le client ne sait pas faire (abonnement en flux). */
+export function kvRest(): { url: string; token: string } {
+  return { url: (env('KV_REST_API_URL') ?? env('UPSTASH_REDIS_REST_URL'))!, token: (env('KV_REST_API_TOKEN') ?? env('UPSTASH_REDIS_REST_TOKEN'))! }
+}
+
 export function kvConfigured(): boolean {
   const url = env('KV_REST_API_URL') ?? env('UPSTASH_REDIS_REST_URL')
   const token = env('KV_REST_API_TOKEN') ?? env('UPSTASH_REDIS_REST_TOKEN')

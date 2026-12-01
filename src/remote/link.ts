@@ -1,7 +1,9 @@
 /**
  * Liaison entre la tablette (ou le téléphone) et le PC : un canal WebRTC, ouvert après un échange de départ par
  * `/api/pair` sous un code à six chiffres. Les deux appareils se parlent en direct quand le réseau le permet, sinon
- * à travers un relais si le serveur en distribue un (voir `api/pair.ts`). Le contenu est chiffré de bout en bout.
+ * à travers un relais si le serveur en distribue un (voir `api/pair.ts`) ; le contenu est alors chiffré de bout en bout.
+ * Si ni l'un ni l'autre n'aboutit, les messages passent par le serveur de DigiArt (`relayLink`) : plus lent, mais
+ * indépendant du réseau local, et lisible par le serveur.
  */
 
 export type LinkState = 'waiting' | 'on' | 'off'
@@ -98,27 +100,118 @@ function diagnose(pc: RTCPeerConnection, { sent, got, heard }: Tally, lan: strin
   return `[ici ${f(pc.localDescription?.sdp)} · en face ${f(pc.remoteDescription?.sdp)} · ${sent} envois, ${got} réponses, ${heard} reçus · réseau local : ${lan}${android ? ` · Android ${android}` : ''}]`
 }
 
-function wire(pc: RTCPeerConnection, h: Handlers, relay: boolean) {
-  let ch: RTCDataChannel | null = null, dead = false, lan = '?', android = 0
+export type Side = 'pc' | 'tel'
+
+/** Le canal de secours des deux appareils : l'empreinte de l'offre, qu'eux seuls connaissent. */
+export function roomOf(sdp: string): string | null {
+  const m = /a=fingerprint:sha-256 ((?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2})/.exec(sdp)
+  return m ? m[1].replace(/:/g, '').toLowerCase() : null
+}
+
+/** Liaison de secours par le serveur. Chaque appareil écoute son canal en flux et publie sur celui de l'autre.
+ *  Les messages partent par paquets numérotés, un envoi à la fois : l'ordre est gardé, un paquet renvoyé ou reçu
+ *  deux fois est ignoré. Prête dès que l'autre appareil a été entendu.
+ *  ponytail: un message publié pendant que l'écoute de l'autre est coupée (panne de réseau) est perdu ;
+ *  passer à une file avec accusé de réception si des traits restent accrochés. */
+export function relayLink(room: string, me: Side, on: { msg(raw: string): void; ready(): void; lost(): void }) {
+  const to: Side = me === 'pc' ? 'tel' : 'pc', out: string[] = [], open = new Set<AbortController>()
+  let dead = false, ready = false, greeted = false, busy = false, seq = 0, last = 0, heardAt = Date.now(), cur: AbortController | null = null
+  const post = (body: object, signal?: AbortSignal) => fetch('/api/pair?relais', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal })
+  const push = (data: object) => post({ op: 'push', room, to, data: JSON.stringify(data) })
+  const say = (data: object) => { void push(data).catch(() => { /* réseau : le prochain passera */ }) }
+  const flush = async () => {
+    if (busy || dead || !out.length) return
+    busy = true
+    const batch = { n: ++seq, m: out.splice(0, 80) }
+    for (let i = 0; i < 3 && !dead; i++) {
+      try { if ((await push(batch)).ok) break } catch { /* réseau : on réessaie */ }
+      await sleep(200)
+    }
+    busy = false; void flush()
+  }
+  const take = (data: string) => {
+    let b: any
+    try { b = JSON.parse(data) } catch { return }
+    if (!b || dead) return
+    heardAt = Date.now()
+    if (b.bye) return on.lost()
+    if (b.hi === 1) say({ hi: 2 })                              // l'autre vient d'arriver : il saura qu'on l'entend
+    if (!ready) { ready = true; on.ready() }
+    if (typeof b.n !== 'number' || b.n <= last) return          // salut, battement, ou paquet déjà reçu
+    last = b.n
+    for (const m of Array.isArray(b.m) ? b.m : []) if (typeof m === 'string') on.msg(m)
+  }
+  const listen = async () => {
+    const ac = new AbortController(); open.add(ac)
+    let renew: ReturnType<typeof setTimeout> | undefined
+    try {
+      const r = await post({ op: 'stream', room, me }, ac.signal)
+      if (!r.ok || !r.body) throw new Error(String(r.status))
+      const rd = r.body.getReader(), dec = new TextDecoder()
+      for (let buf = ''; ;) {
+        const { value, done } = await rd.read()
+        if (done) break
+        buf += dec.decode(value, { stream: true })
+        for (let i = 0; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
+          const line = buf.slice(0, i)
+          if (line.startsWith('data: subscribe,')) {
+            const old = cur; cur = ac; old?.abort()               // la nouvelle écoute est en place : l'ancienne s'arrête
+            renew = setTimeout(() => void listen(), 100_000)      // le serveur coupe une écoute longue : la suivante la recouvre
+            if (!greeted) { greeted = true; say({ hi: 1 }) }
+          } else if (line.startsWith('data: message,')) take(line.slice(line.indexOf(',', 14) + 1))
+        }
+      }
+    } catch { /* coupée, refusée, ou remplacée */ }
+    clearTimeout(renew); open.delete(ac)
+    if (dead || (cur && cur !== ac)) return                       // une autre écoute a pris la suite
+    cur = null; await sleep(600)
+    if (!dead && !cur) void listen()
+  }
+  // un battement toutes les 20 s ; long silence = écoute peut-être morte (on la refait), puis appareil parti
+  const beat = setInterval(() => {
+    const quiet = Date.now() - heardAt
+    if (ready && quiet > 90_000) return on.lost()
+    if (ready && quiet > 45_000) cur?.abort()
+    say({ k: 1 })
+  }, 20_000)
+  void listen()
+  return {
+    ready: () => ready,
+    send: (raw: string) => { out.push(raw); void flush() },
+    close: () => { if (dead) return; dead = true; clearInterval(beat); open.forEach((a) => a.abort()); say({ bye: 1 }) },
+  }
+}
+
+function wire(pc: RTCPeerConnection, h: Handlers, relay: boolean, me: Side) {
+  let ch: RTCDataChannel | null = null, dead = false, on = false, failed = '', lan = '?', android = 0
+  let via: ReturnType<typeof relayLink> | null = null
   void androidMajor().then((v) => { android = v })
   const seen: Tally = { sent: 0, got: 0, heard: 0 }
   const watch = setInterval(() => { if (pc.connectionState === 'connected') clearInterval(watch); else void tally(pc, seen) }, 1500)
   navigator.permissions?.query({ name: 'local-network' as PermissionName }).then((s) => { lan = s.state }, () => { /* navigateur sans cette autorisation */ })
-  const close = (note?: string) => { if (dead) return; dead = true; clearInterval(watch); try { ch?.close() } catch { /* déjà fermé */ } try { pc.close() } catch { /* déjà fermé */ } h.onState('off', note) }
+  const close = (note?: string) => { if (dead) return; dead = true; clearInterval(watch); via?.close(); try { ch?.close() } catch { /* déjà fermé */ } try { pc.close() } catch { /* déjà fermé */ } h.onState('off', note) }
+  const up = () => { if (!dead && !on) { on = true; h.onState('on') } }   // par le direct ou par le serveur, le premier prêt
   const attach = (c: RTCDataChannel) => {
     ch = c
-    c.onopen = () => { if (!dead) h.onState('on') }
-    c.onclose = () => close('Liaison coupée.')
+    c.onopen = up
+    c.onclose = () => { if (via?.ready()) ch = null; else close('Liaison coupée.') }   // le serveur relaie encore : il dira si l'autre est parti
     c.onmessage = (e) => { if (typeof e.data === 'string') h.onMsg(e.data) }
   }
   pc.addEventListener('connectionstatechange', () => {
     if (pc.connectionState !== 'failed') return
     const ip = (sdp?: string) => addressKinds(sdp ?? '').ip
     const why = advice(seen, ip(pc.localDescription?.sdp), ip(pc.remoteDescription?.sdp), android, lan, relay)
-    close(`${why} ${diagnose(pc, seen, lan, android)}`)
+    failed = `${why} ${diagnose(pc, seen, lan, android)}`
+    if (!via) close(failed)   // sinon le secours par le serveur tient la liaison, ou a jusqu'à son délai pour l'établir
   })
-  const link: Link = { send: (m) => { if (ch?.readyState === 'open') ch.send(JSON.stringify(m)) }, close: () => close() }
-  return { link, attach, close, isDead: () => dead }
+  /** Ouvre le secours par le serveur, en même temps que l'essai direct. Sans liaison au bout de 25 s : échec. */
+  const backup = (room: string | null) => {
+    if (!room || dead || via) return
+    via = relayLink(room, me, { msg: h.onMsg, ready: up, lost: () => close('Liaison coupée.') })
+    setTimeout(() => { if (!on) close(failed || "Ni la liaison directe ni le relais du serveur n'ont abouti.") }, 25_000)
+  }
+  const link: Link = { send: (m) => { const s = JSON.stringify(m); if (ch?.readyState === 'open') ch.send(s); else if (via?.ready()) via.send(s) }, close: () => close() }
+  return { link, attach, close, backup, isDead: () => dead, isOn: () => on }
 }
 
 const NONE: Link = { send() { /* pas de liaison */ }, close() { /* pas de liaison */ } }
@@ -128,7 +221,7 @@ export async function hostLink(h: Handlers & { onCode(code: string): void }): Pr
   let w: ReturnType<typeof wire> | null = null
   try {
     const net = await network(), pc = new RTCPeerConnection(net.config)
-    w = wire(pc, h, net.relay)
+    w = wire(pc, h, net.relay, 'pc')
     w.attach(pc.createDataChannel('digiart'))
     await pc.setLocalDescription(await pc.createOffer()); await gathered(pc)
     const { code } = await signal({ op: 'offer', sdp: pc.localDescription!.sdp })
@@ -139,7 +232,7 @@ export async function hostLink(h: Handlers & { onCode(code: string): void }): Pr
       const t0 = Date.now()
       while (!live.isDead() && Date.now() - t0 < 290_000) {
         await sleep(1500); if (live.isDead()) return
-        try { const { answer } = await signal({ op: 'wait', code }); if (answer) { await pc.setRemoteDescription({ type: 'answer', sdp: answer }); return } }
+        try { const { answer } = await signal({ op: 'wait', code }); if (answer) { await pc.setRemoteDescription({ type: 'answer', sdp: answer }); live.backup(roomOf(pc.localDescription!.sdp)); return } }
         catch { /* coupure passagère : on réessaie au tour suivant */ }
       }
       live.close('Code expiré : redemande-en un.')
@@ -168,9 +261,10 @@ export async function joinLink(code: string, h: Handlers): Promise<Link> {
     // sans relais, adresse locale cachée : on demande au navigateur de la donner, puis on refait la réponse avec elle
     const k = addressKinds(pc.localDescription!.sdp)
     if (!net.relay && k.ip === 0 && k.name > 0 && await revealLocalAddress()) { pc.close(); pc = await answerTo() }
-    const live = pc, lw = w = wire(live, h, net.relay); live.ondatachannel = (e) => lw.attach(e.channel)
+    const live = pc, lw = w = wire(live, h, net.relay, 'tel'); live.ondatachannel = (e) => lw.attach(e.channel)
     await signal({ op: 'answer', code, sdp: live.localDescription!.sdp })
-    setTimeout(() => { if (live.connectionState !== 'connected' && live.connectionState !== 'failed') lw.close('Le PC ne répond pas : son code est-il toujours affiché ?') }, 30_000)
+    lw.backup(roomOf(offer))
+    setTimeout(() => { if (!lw.isOn()) lw.close('Le PC ne répond pas : son code est-il toujours affiché ?') }, 30_000)
     return w.link
   } catch (e: any) {
     const note = e?.message ?? String(e)
