@@ -13,10 +13,10 @@ import { codeFromSearch } from './Qr'
 type Mode = 'tablet' | 'mouse' | 'pad'
 type Hold = '' | 'draw' | 'orbit'
 type Pt = { x: number; y: number }
-const MODES: { id: Mode; icon: string; label: string }[] = [
-  { id: 'tablet', icon: '✍️', label: 'Tablette de dessin' },
-  { id: 'mouse', icon: '🖱️', label: 'Souris' },
-  { id: 'pad', icon: '🎛️', label: 'Commande' },
+const MODES: { id: Mode; icon: string; label: string; short: string }[] = [
+  { id: 'tablet', icon: '✍️', label: 'Tablette de dessin', short: 'Dessin' },
+  { id: 'mouse', icon: '🖱️', label: 'Souris', short: 'Souris' },
+  { id: 'pad', icon: '🎛️', label: 'Commande', short: 'Commande' },
 ]
 const PLANES: [string, string][] = [['front', 'Face'], ['top', 'Dessus'], ['side', 'Côté'], ['iso', '3/4']]
 const STEP = Math.PI / 12
@@ -33,6 +33,18 @@ export function RemotePage() {
   const [box, setBox] = useState({ w: 0, h: 0 })
   const [view, setView] = useState('')                   // aperçu de la scène, envoyé par le PC
   const [steer, setSteer] = useState(false)              // bouton tenu : le gyroscope oriente le plan de dessin
+  const [wide, setWide] = useState(() => window.innerWidth > window.innerHeight * 1.15)   // appareil couché : boutons sur les côtés
+  const [full, setFull] = useState(false)
+  const [help, setHelp] = useState(false)
+  const [flip, setFlip] = useState(() => { try { return localStorage.getItem('digiart:remote-cotes') === 'inverses' } catch { return false } })   // gaucher : les colonnes s'échangent
+  const canFull = typeof document.documentElement.requestFullscreen === 'function'
+  const toggleFull = () => { if (document.fullscreenElement) void document.exitFullscreen(); else document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => setNote('Le navigateur a refusé le plein écran.')) }
+  const swapSides = () => setFlip((v) => { try { localStorage.setItem('digiart:remote-cotes', v ? 'normaux' : 'inverses') } catch { /* stockage fermé : le choix vaut pour cette visite */ } return !v })
+  useEffect(() => {
+    const size = () => setWide(window.innerWidth > window.innerHeight * 1.15), fs = () => setFull(!!document.fullscreenElement)
+    window.addEventListener('resize', size); document.addEventListener('fullscreenchange', fs)
+    return () => { window.removeEventListener('resize', size); document.removeEventListener('fullscreenchange', fs) }
+  }, [])
   const wire = useRef<Wire | null>(null), surface = useRef<HTMLDivElement>(null), inkRef = useRef<HTMLCanvasElement>(null)
   const g = useRef({
     touches: new Map<number, { x: number; y: number; x0: number; y0: number; t0: number }>(),
@@ -94,7 +106,7 @@ export function RemotePage() {
     const el = surface.current; if (!el) return
     const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight })); ro.observe(el)
     return () => ro.disconnect()
-  }, [state, mode])
+  }, [state, mode, wide])
 
   /** Le gyroscope ne se lit qu'après un geste, et sur iPhone et iPad après accord. */
   const askGyro = async (): Promise<boolean> => {
@@ -253,76 +265,130 @@ export function RemotePage() {
   )
 
   // ───────── télécommande ─────────
+  // Téléphone couché : le cadre prend toute la hauteur, les boutons vont dans deux colonnes. À gauche (pour un
+  // droitier) ce qui se tient ou se tape du pouce de la main qui porte l'appareil ; à droite, les réglages.
+  // Téléphone debout : une barre en haut, deux rangées en bas, le cadre au milieu.
   const rect = padRect(box.w, box.h, aspect)
+  const room = box.h - rect.y - rect.h                       // place libre sous le cadre
+  const tip = mode === 'tablet'
+    ? "Le cadre montre l'écran du PC. Le stylet dessine : appuyer épaissit le trait, effleurer l'affine ; bouton du stylet tenu : il efface. Deux doigts : déplacer, zoomer, pivoter. Toucher bref : choisir un objet."
+    : 'Glisse un doigt : le curseur bouge sur le PC. Toucher bref : choisir l\'objet sous le curseur. Deux doigts : déplacer, zoomer, pivoter.'
+  const small: React.CSSProperties = wide ? cell : { ...btn, minWidth: 44, padding: '8px 10px', fontSize: 17 }
+  const lab = (icon: string, text: string) => wide ? <><span style={{ fontSize: 19, lineHeight: 1 }}>{icon}</span>{text}</> : icon
+
+  const tabs = (
+    <div role="tablist" aria-label="Usage de cet appareil" style={{ display: wide ? 'contents' : 'flex', gap: 6 }}>
+      {MODES.map((m) => <button key={m.id} role="tab" aria-selected={mode === m.id} aria-label={m.label} onClick={() => switchMode(m.id)} style={{ ...(wide ? cell : { ...btn, whiteSpace: 'nowrap' }), ...(mode === m.id ? on : null) }}>
+        {wide ? lab(m.icon, m.short) : mode === m.id ? `${m.icon} ${m.short}` : m.icon}
+      </button>)}
+    </div>
+  )
+  const settings = <>
+    <button onClick={() => void toggleGyro()} aria-pressed={gyro} aria-label="Gyroscope en continu" title="La vue du PC suit l'inclinaison de cet appareil : à plat = dessus, debout = face" style={{ ...small, ...(gyro ? warm : null) }}>{lab('📱', 'Gyro')}</button>
+    {wide && mode === 'tablet' && <button onClick={() => setFingerDraws((v) => !v)} aria-pressed={!fingerDraws} aria-label={fingerDraws ? 'Un doigt dessine' : 'Un doigt tourne la vue'} style={small}>{lab('☝️', fingerDraws ? 'dessine' : 'tourne')}</button>}
+    {canFull && <button onClick={toggleFull} aria-pressed={full} aria-label={full ? 'Quitter le plein écran' : 'Plein écran'} style={{ ...small, ...(full ? on : null) }}>{lab('⛶', 'Écran')}</button>}
+    <button onClick={() => setHelp(true)} aria-label="Aide" style={small}>{lab('?', 'Aide')}</button>
+    {wide && <button onClick={swapSides} aria-pressed={flip} aria-label="Inverser les côtés : gaucher ou droitier" style={small}>{lab('⇄', 'Côtés')}</button>}
+    <button onClick={() => wire.current?.close()} aria-label="Quitter" style={small}>{lab('✕', 'Quitter')}</button>
+  </>
+  const four: React.CSSProperties = { ...btn, flex: 1, minWidth: 0, padding: '8px 4px' }
+  const quick = <>
+    <div style={{ display: 'flex', gap: 6 }}>
+      <button onClick={() => cmd('undo')} aria-label="Annuler" style={{ ...four, fontSize: 20 }}>↶</button>
+      <button onClick={() => cmd('redo')} aria-label="Refaire" style={{ ...four, fontSize: 20 }}>↷</button>
+      {!wide && <>
+        <button onClick={() => cmd('depth', -1)} aria-label="Reculer le plan de dessin" style={four}>Plan −</button>
+        <button onClick={() => cmd('depth', 1)} aria-label="Avancer le plan de dessin" style={four}>Plan +</button>
+      </>}
+    </div>
+    {wide && <div style={{ display: 'flex', gap: 6 }}>
+      <button onClick={() => cmd('depth', -1)} aria-label="Reculer le plan de dessin" style={four}>Plan −</button>
+      <button onClick={() => cmd('depth', 1)} aria-label="Avancer le plan de dessin" style={four}>Plan +</button>
+    </div>}
+  </>
+  const steerBtn = (
+    <button onPointerDown={(e) => void steerDown(e)} onPointerUp={steerUp} onPointerCancel={steerUp} aria-pressed={steer} title="Tiens ce bouton et tourne ou penche l'appareil : le plan de dessin du PC suit. Relâche : il reste où il est."
+      style={{ ...btn, ...big, ...(steer ? { ...warm, background: 'rgba(255,210,0,0.18)' } : null) }}>{steer ? '🧭 Tourne ou penche… relâche pour fixer' : '🧭 Tenir : orienter le plan'}</button>
+  )
+  const holds = mode === 'mouse' && <>
+    <button onPointerDown={press('draw')} onPointerUp={release} onPointerCancel={release} aria-pressed={hold === 'draw'} style={{ ...btn, ...big, ...(hold === 'draw' ? on : null) }}>✏️ Tenir : tracer</button>
+    <button onPointerDown={press('orbit')} onPointerUp={release} onPointerCancel={release} aria-pressed={hold === 'orbit'} style={{ ...btn, ...big, ...(hold === 'orbit' ? warm : null) }}>🔄 Tenir : tourner</button>
+  </>
+  const fingerBtn = mode === 'tablet' && <button onClick={() => setFingerDraws((v) => !v)} aria-pressed={!fingerDraws} style={{ ...btn, minHeight: 56 }}>{fingerDraws ? '☝️ dessine' : '☝️ tourne'}</button>
+
+  const surfaceEl = (
+    <div ref={surface} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} aria-label={mode === 'tablet' ? "Surface de dessin : le cadre est l'écran du PC" : 'Pavé tactile'}
+      style={{ flex: 1, position: 'relative', touchAction: 'none', minWidth: 0, minHeight: 0, background: mode === 'mouse' ? 'rgba(255,255,255,0.04)' : 'transparent' }}>
+      {view && <img src={view} alt="Aperçu de la scène du PC" draggable={false} style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, borderRadius: 6, pointerEvents: 'none', opacity: mode === 'tablet' ? 1 : 0.6 }} />}
+      {mode === 'tablet' && <canvas ref={inkRef} width={Math.round(rect.w * 2)} height={Math.round(rect.h * 2)} style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, pointerEvents: 'none' }} />}
+      {mode === 'tablet' && <div style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, boxSizing: 'border-box', border: `1px solid ${steer ? '#ffd200' : 'rgba(0,240,255,0.6)'}`, borderRadius: 6, background: view ? 'transparent' : 'rgba(0,240,255,0.05)', pointerEvents: 'none' }} />}
+      {/* le rappel ne s'affiche que s'il tient sous le cadre : il ne passe jamais par-dessus le dessin */}
+      {room >= 64 && <div style={{ position: 'absolute', left: 10, right: 10, top: rect.y + rect.h + 8, fontSize: 11, lineHeight: 1.4, color: '#8d8d99', pointerEvents: 'none', textAlign: 'center' }}>{tip}</div>}
+    </div>
+  )
+  const padEl = (
+    <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <Group label="Outil">
+        {(hello?.tools ?? []).map((t) => <button key={t.id} onClick={() => cmd('tool', t.id)} aria-pressed={hello?.tool === t.id} style={{ ...btn, ...key, ...(hello?.tool === t.id ? on : null) }}><span style={{ fontSize: 22 }}>{t.icon}</span>{t.label}</button>)}
+      </Group>
+      <Group label="Corriger">
+        <button onClick={() => cmd('undo')} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>↶</span>Annuler</button>
+        <button onClick={() => cmd('redo')} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>↷</span>Refaire</button>
+        <button onClick={() => cmd('delete')} style={{ ...btn, ...key, color: '#ff8a8a' }}><span style={{ fontSize: 22 }}>🗑</span>Objet choisi</button>
+      </Group>
+      <Group label="Plan de dessin">
+        {PLANES.map(([id, label]) => <button key={id} onClick={() => cmd('plane', id)} style={{ ...btn, ...key }}>{label}</button>)}
+        <button onClick={() => cmd('depth', -1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>Reculer</button>
+        <button onClick={() => cmd('depth', 1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>+</span>Avancer</button>
+      </Group>
+      <Group label="Vue">
+        <button onClick={() => cmd('zoom', 0.8)} aria-label="Dézoomer" style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>Zoom</button>
+        <button onClick={() => cmd('zoom', 1.25)} aria-label="Zoomer" style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>+</span>Zoom</button>
+        <button onClick={() => cmd('fit')} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>⤢</span>Tout voir</button>
+        <button onClick={() => cmd('recenter')} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>⊙</span>Recentrer</button>
+        <button onClick={() => cmd('orbit', [-STEP, 0])} aria-label="Tourner à gauche" style={{ ...btn, ...key, fontSize: 22 }}>←</button>
+        <button onClick={() => cmd('orbit', [0, -STEP])} aria-label="Basculer vers le haut" style={{ ...btn, ...key, fontSize: 22 }}>↑</button>
+        <button onClick={() => cmd('orbit', [0, STEP])} aria-label="Basculer vers le bas" style={{ ...btn, ...key, fontSize: 22 }}>↓</button>
+        <button onClick={() => cmd('orbit', [STEP, 0])} aria-label="Tourner à droite" style={{ ...btn, ...key, fontSize: 22 }}>→</button>
+      </Group>
+    </div>
+  )
+  const overlays = <>
+    {note && <div role="status" style={{ position: 'absolute', top: wide ? 8 : 62, left: '50%', transform: 'translateX(-50%)', zIndex: 4, maxWidth: '80%', padding: '6px 12px', borderRadius: 8, background: 'rgba(20,18,4,0.92)', border: '1px solid rgba(255,210,0,0.5)', fontSize: 12, color: '#ffd200', pointerEvents: 'none' }}>{note}</div>}
+    {help && (
+      <div role="dialog" aria-label="Aide de la télécommande" onClick={() => setHelp(false)} style={{ position: 'absolute', inset: 0, zIndex: 5, background: 'rgba(7,8,13,0.94)', overflowY: 'auto', padding: 20, display: 'flex' }}>
+        <div style={{ margin: 'auto', maxWidth: 520, fontSize: 14, lineHeight: 1.55, color: '#ddd' }}>
+          <strong style={{ color: '#00f0ff', textTransform: 'uppercase', letterSpacing: 1 }}>{MODES.find((m) => m.id === mode)?.label}</strong>
+          {mode !== 'pad' && <p style={{ margin: '8px 0' }}>{tip}</p>}
+          <p style={{ margin: '8px 0' }}><b>↶ ↷</b> annuler, refaire. <b>Plan − / Plan +</b> reculer ou avancer le plan de dessin. <b>🧭 Tenir</b> : tant que le bouton est tenu, tourner ou pencher l'appareil oriente le plan ; relâcher le fixe.</p>
+          <p style={{ margin: '8px 0' }}><b>📱 Gyro</b> : la vue suit l'appareil en continu. <b>⛶</b> plein écran. Téléphone couché : le cadre est plus grand, et <b>⇄</b> échange les deux colonnes de boutons (gaucher ou droitier).</p>
+          <p style={{ margin: '12px 0 0', color: '#8d8d99', fontSize: 12 }}>Touche l'écran pour fermer.</p>
+        </div>
+      </div>
+    )}
+  </>
+
+  if (wide) return (
+    <div style={{ ...page, flexDirection: flip ? 'row-reverse' : 'row' }} onContextMenu={(e) => e.preventDefault()}>
+      {mode !== 'pad' && <div style={{ ...rail, [flip ? 'borderLeft' : 'borderRight']: '1px solid rgba(255,255,255,0.12)' }}>{quick}{holds}{steerBtn}</div>}
+      {mode === 'pad' ? padEl : surfaceEl}
+      <div style={{ ...rail, display: 'grid', gridTemplateColumns: '1fr 1fr', alignContent: 'start', overflowY: 'auto', [flip ? 'borderRight' : 'borderLeft']: '1px solid rgba(255,255,255,0.12)' }}>{tabs}{settings}</div>
+      {overlays}
+    </div>
+  )
   return (
     <div style={page} onContextMenu={(e) => e.preventDefault()}>
-      <div style={{ display: 'flex', gap: 6, padding: 8, alignItems: 'center', flexWrap: 'wrap', borderBottom: '1px solid rgba(255,255,255,0.12)' }}>
-        <div role="tablist" aria-label="Usage de cet appareil" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {MODES.map((m) => <button key={m.id} role="tab" aria-selected={mode === m.id} onClick={() => switchMode(m.id)} style={{ ...btn, ...(mode === m.id ? on : null) }}>{m.icon} {m.label}</button>)}
-        </div>
-        <span style={{ flex: 1 }} />
-        <button onClick={() => void toggleGyro()} aria-pressed={gyro} title="La vue du PC suit l'inclinaison de cet appareil : à plat = dessus, debout = face" style={{ ...btn, ...(gyro ? warm : null) }}>📱 Gyro</button>
-        <button onClick={() => wire.current?.close()} style={btn}>Quitter</button>
+      <div style={{ display: 'flex', gap: 6, padding: 8, alignItems: 'center', borderBottom: '1px solid rgba(255,255,255,0.12)' }}>
+        {tabs}<span style={{ flex: 1 }} />{settings}
       </div>
-      {note && <div role="status" style={{ padding: '4px 10px', fontSize: 12, color: '#ffd200' }}>{note}</div>}
-
-      {mode !== 'pad' && <>
-        <div ref={surface} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} aria-label={mode === 'tablet' ? "Surface de dessin : le cadre est l'écran du PC" : 'Pavé tactile'}
-          style={{ flex: 1, position: 'relative', touchAction: 'none', minHeight: 0, background: mode === 'mouse' ? 'rgba(255,255,255,0.04)' : 'transparent' }}>
-          {view && <img src={view} alt="Aperçu de la scène du PC" draggable={false} style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, borderRadius: 6, pointerEvents: 'none', opacity: mode === 'tablet' ? 1 : 0.6 }} />}
-          {mode === 'tablet' && <canvas ref={inkRef} width={Math.round(rect.w * 2)} height={Math.round(rect.h * 2)} style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, pointerEvents: 'none' }} />}
-          {mode === 'tablet' && <div style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, boxSizing: 'border-box', border: `1px solid ${steer ? '#ffd200' : 'rgba(0,240,255,0.6)'}`, borderRadius: 6, background: view ? 'transparent' : 'rgba(0,240,255,0.05)', pointerEvents: 'none' }} />}
-          <div style={{ position: 'absolute', left: 10, right: 10, bottom: 8, fontSize: 11, lineHeight: 1.4, color: '#8d8d99', pointerEvents: 'none', textAlign: 'center' }}>
-            {mode === 'tablet'
-              ? <>Le cadre montre l'écran du PC. Le stylet dessine : appuyer épaissit le trait, effleurer l'affine ; bouton du stylet tenu : il efface. Deux doigts : déplacer, zoomer, pivoter. Toucher bref : choisir un objet.</>
-              : <>Glisse un doigt : le curseur bouge sur le PC. Toucher bref : choisir l'objet sous le curseur. Deux doigts : déplacer, zoomer, pivoter.</>}
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 8, padding: '8px 8px 0' }}>
-          <button onClick={() => cmd('undo')} aria-label="Annuler" style={{ ...btn, minWidth: 52, fontSize: 20 }}>↶</button>
-          <button onClick={() => cmd('redo')} aria-label="Refaire" style={{ ...btn, minWidth: 52, fontSize: 20 }}>↷</button>
-          <button onClick={() => cmd('depth', -1)} aria-label="Reculer le plan de dessin" title="Reculer le plan de dessin d'un pas" style={{ ...btn, minWidth: 56 }}>Plan −</button>
-          <button onClick={() => cmd('depth', 1)} aria-label="Avancer le plan de dessin" title="Avancer le plan de dessin d'un pas" style={{ ...btn, minWidth: 56 }}>Plan +</button>
-          <button onPointerDown={(e) => void steerDown(e)} onPointerUp={steerUp} onPointerCancel={steerUp} aria-pressed={steer} title="Tiens ce bouton et tourne ou penche l'appareil : le plan de dessin du PC suit. Relâche : il reste où il est."
-            style={{ ...btn, flex: 1, touchAction: 'none', ...(steer ? { ...warm, background: 'rgba(255,210,0,0.18)' } : null) }}>{steer ? '🧭 Tourne ou penche… relâche pour fixer' : '🧭 Tenir : orienter le plan'}</button>
-        </div>
-        <div style={{ display: 'flex', gap: 8, padding: 8 }}>
-          {mode === 'tablet'
-            ? <button onClick={() => setFingerDraws((v) => !v)} aria-pressed={!fingerDraws} style={{ ...btn, flex: 1 }}>{fingerDraws ? '☝️ Un doigt dessine' : '☝️ Un doigt tourne la vue'}</button>
-            : <>
-              <button onPointerDown={press('draw')} onPointerUp={release} onPointerCancel={release} aria-pressed={hold === 'draw'} style={{ ...btn, ...big, ...(hold === 'draw' ? on : null) }}>✏️ Maintenir pour tracer</button>
-              <button onPointerDown={press('orbit')} onPointerUp={release} onPointerCancel={release} aria-pressed={hold === 'orbit'} style={{ ...btn, ...big, ...(hold === 'orbit' ? warm : null) }}>🔄 Maintenir pour tourner</button>
-            </>}
+      {mode === 'pad' ? padEl : <>
+        {surfaceEl}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
+          {quick}
+          <div style={{ display: 'flex', gap: 6 }}>{fingerBtn}{holds}{steerBtn}</div>
         </div>
       </>}
-
-      {mode === 'pad' && (
-        <div style={{ flex: 1, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <Group label="Outil">
-            {(hello?.tools ?? []).map((t) => <button key={t.id} onClick={() => cmd('tool', t.id)} aria-pressed={hello?.tool === t.id} style={{ ...btn, ...key, ...(hello?.tool === t.id ? on : null) }}><span style={{ fontSize: 22 }}>{t.icon}</span>{t.label}</button>)}
-          </Group>
-          <Group label="Corriger">
-            <button onClick={() => cmd('undo')} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>↶</span>Annuler</button>
-            <button onClick={() => cmd('redo')} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>↷</span>Refaire</button>
-            <button onClick={() => cmd('delete')} style={{ ...btn, ...key, color: '#ff8a8a' }}><span style={{ fontSize: 22 }}>🗑</span>Objet choisi</button>
-          </Group>
-          <Group label="Plan de dessin">
-            {PLANES.map(([id, label]) => <button key={id} onClick={() => cmd('plane', id)} style={{ ...btn, ...key }}>{label}</button>)}
-            <button onClick={() => cmd('depth', -1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>Reculer</button>
-            <button onClick={() => cmd('depth', 1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>+</span>Avancer</button>
-          </Group>
-          <Group label="Vue">
-            <button onClick={() => cmd('zoom', 0.8)} aria-label="Dézoomer" style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>Zoom</button>
-            <button onClick={() => cmd('zoom', 1.25)} aria-label="Zoomer" style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>+</span>Zoom</button>
-            <button onClick={() => cmd('fit')} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>⤢</span>Tout voir</button>
-            <button onClick={() => cmd('recenter')} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>⊙</span>Recentrer</button>
-            <button onClick={() => cmd('orbit', [-STEP, 0])} aria-label="Tourner à gauche" style={{ ...btn, ...key, fontSize: 22 }}>←</button>
-            <button onClick={() => cmd('orbit', [0, -STEP])} aria-label="Basculer vers le haut" style={{ ...btn, ...key, fontSize: 22 }}>↑</button>
-            <button onClick={() => cmd('orbit', [0, STEP])} aria-label="Basculer vers le bas" style={{ ...btn, ...key, fontSize: 22 }}>↓</button>
-            <button onClick={() => cmd('orbit', [STEP, 0])} aria-label="Tourner à droite" style={{ ...btn, ...key, fontSize: 22 }}>→</button>
-          </Group>
-        </div>
-      )}
+      {overlays}
     </div>
   )
 }
@@ -336,9 +402,14 @@ function Group({ label, children }: { label: string; children: React.ReactNode }
   )
 }
 
-const page: React.CSSProperties = { position: 'fixed', inset: 0, display: 'flex', flexDirection: 'column', background: '#07080d', color: '#fff', fontFamily: 'system-ui', userSelect: 'none', WebkitUserSelect: 'none', overscrollBehavior: 'none', touchAction: 'manipulation' }
-const btn: React.CSSProperties = { minHeight: 44, padding: '8px 12px', borderRadius: 10, cursor: 'pointer', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.08)', color: '#fff', fontWeight: 600, fontSize: 13 }
+const page: React.CSSProperties = { position: 'fixed', inset: 0, boxSizing: 'border-box', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)', paddingBottom: 'env(safe-area-inset-bottom)', display: 'flex', flexDirection: 'column', background: '#07080d', color: '#fff', fontFamily: 'system-ui', userSelect: 'none', WebkitUserSelect: 'none', overscrollBehavior: 'none', touchAction: 'manipulation' }
+// `justifyContent` : le style commun des boutons du studio (`index.css`) les met en ligne flexible, contenu à gauche
+const btn: React.CSSProperties = { minHeight: 44, padding: '8px 12px', textAlign: 'center', justifyContent: 'center', borderRadius: 10, cursor: 'pointer', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.08)', color: '#fff', fontWeight: 600, fontSize: 13 }
 const on: React.CSSProperties = { borderColor: '#00f0ff', background: 'rgba(0,240,255,0.22)' }
 const warm: React.CSSProperties = { borderColor: '#ffd200', color: '#ffd200' }
-const big: React.CSSProperties = { flex: 1, minHeight: 64, fontSize: 14, touchAction: 'none' }
+const big: React.CSSProperties = { flex: 1, minWidth: 0, minHeight: 56, fontSize: 13, touchAction: 'none' }
+/** Colonne de boutons, appareil couché. */
+const rail: React.CSSProperties = { width: 132, flexShrink: 0, boxSizing: 'border-box', padding: 6, display: 'flex', flexDirection: 'column', gap: 6 }
+/** Case d'une colonne : une icône et un mot dessous. */
+const cell: React.CSSProperties = { minHeight: 46, minWidth: 0, padding: 2, borderRadius: 10, cursor: 'pointer', border: '1px solid rgba(255,255,255,0.2)', background: 'rgba(255,255,255,0.08)', color: '#fff', fontWeight: 600, fontSize: 10, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3 }
 const key: React.CSSProperties = { minHeight: 64, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, fontSize: 12 }
