@@ -64,6 +64,9 @@ describe('télécommande : messages reçus par le PC', () => {
     expect(parse({ t: 'cmd', name: 'view', data: 2 })).toEqual({ t: 'cmd', name: 'view', data: 2 }); expect(parse({ t: 'cmd', name: 'view', data: 99 })).toEqual({ t: 'cmd', name: 'view', data: 11 }); expect(parse({ t: 'cmd', name: 'view' })).toBeNull()
     expect(parse({ t: 'cmd', name: 'forget', data: -4 })).toEqual({ t: 'cmd', name: 'forget', data: 0 }); expect(parse({ t: 'cmd', name: 'forget', data: 'toutes' })).toBeNull()
   })
+  it('vidéo de la scène : la tablette dit si elle la reçoit, par oui ou par non', () => {
+    expect(parse({ t: 'vid', on: true })).toEqual({ t: 'vid', on: true }); expect(parse({ t: 'vid', on: 1 })).toEqual({ t: 'vid', on: false }); expect(parse({ t: 'vid' })).toEqual({ t: 'vid', on: false })
+  })
   it('gyroscope : une pose complète ou rien ; « coupé » passe toujours', () => {
     expect(parse({ t: 'gyro', on: true, h: 1.2, tilt: 0.4 })).toEqual({ t: 'gyro', on: true, h: 1.2, tilt: 0.4 })
     expect(parse({ t: 'gyro', on: true, h: 1.2 })).toBeNull()

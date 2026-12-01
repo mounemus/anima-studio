@@ -192,20 +192,27 @@ export function SpatialStudio() {
   const [remote, setRemote] = useState<{ state: LinkState; code?: string; note?: string }>({ state: 'off' })
   const remoteLink = useRef<RemoteLink | null>(null), remoteIn = useRef<(m: RemoteMsg | 'off') => void>(() => {})
   const remoteLive = useRef({ on: false, shot: '' })   // télécommande reliée, et dernier aperçu qui lui a été envoyé
+  const remoteScene = useRef<MediaStream | null>(null)  // la scène filmée pour la télécommande (vidéo par la liaison directe ou le relais)
   const remoteHello = () => remoteLink.current?.send({ t: 'hello', aspect: window.innerWidth / window.innerHeight, tool: paramsRef.current.tool, tools: TOOLS.map(({ id, icon, label }) => ({ id, icon, label })), sym: paramsRef.current.sym, symN: paramsRef.current.symN, views: paramsRef.current.views.length,
     color: paramsRef.current.color, size: paramsRef.current.size, section: paramsRef.current.section, mat: paramsRef.current.mat, sections: SECTIONS, mats: MATS, swatches: SWATCHES })
   const toggleRemote = () => {
     if (remote.state !== 'off') { remoteLink.current?.close(); return }
     setRemote({ state: 'waiting' })
+    // la scène elle-même, sans l'image de la caméra : la télécommande la reçoit en vidéo quand la liaison le permet
+    const stopScene = () => { remoteScene.current?.getTracks().forEach((t) => t.stop()); remoteScene.current = null }
+    stopScene()
+    try { remoteScene.current = (mountRef.current?.querySelector('canvas') as HTMLCanvasElement | null)?.captureStream?.(30) ?? null } catch { remoteScene.current = null }
     void hostLink({
       onCode: (code) => setRemote((r) => ({ ...r, code })),
       onState: (state, note) => {
         remoteLive.current = { on: state === 'on', shot: '' }
+        if (state === 'off') stopScene()
         if (state === 'off') { remoteIn.current('off'); setRemote({ state, note }) } else setRemote((r) => ({ ...r, state }))
-        if (state === 'on') { remoteHello(); setStatus('Tablette reliée : elle pilote le pointeur et la vue de cette page.') }
+        // liaison neuve ou reprise : image fixe d'abord, la tablette dira si la vidéo lui arrive
+        if (state === 'on') { remoteIn.current({ t: 'vid', on: false }); remoteHello(); setStatus('Tablette reliée : elle pilote le pointeur et la vue de cette page.') }
       },
       onMsg: (raw) => { const m = parseRemote(raw); if (m) remoteIn.current(m) },
-    }).then((l) => { remoteLink.current = l })
+    }, remoteScene.current ?? undefined).then((l) => { remoteLink.current = l })
   }
   useEffect(() => {   // la télécommande connaît l'outil en cours, la symétrie, les vues mémorisées et les proportions de cette fenêtre
     remoteHello(); window.addEventListener('resize', remoteHello)
@@ -534,12 +541,13 @@ export function SpatialStudio() {
       orbitBy(dYaw * 0.22, dTilt * 0.22, gy.pivot); gy.last += angleDiff(gy.heading, gy.last) * 0.22   // un cinquième du chemin par image : pas de saut
     }
     // ───────── télécommande : la tablette ou le téléphone pilote la case 2, comme la souris et le stylet ─────────
-    const rem = { down: false, hover: false, navAt: 0, pivot: new THREE.Vector3(), inbox: [] as Extract<RemoteMsg, { t: 'ptr' }>[], seenAt: 0, shotAt: 0, erase: false }
+    const rem = { down: false, hover: false, navAt: 0, pivot: new THREE.Vector3(), inbox: [] as Extract<RemoteMsg, { t: 'ptr' }>[], seenAt: 0, shotAt: 0, erase: false, video: false, videoAt: 0 }
     const remAt = (m: { x: number; y: number }) => ({ clientX: m.x * window.innerWidth, clientY: m.y * window.innerHeight })
     const remPoint = (m: { x: number; y: number }) => { const e = remAt(m); ptrNdc(e); slots[2].scr = { x: e.clientX, y: e.clientY } }
     const remUp = (drop: boolean) => { if (!rem.down) return; rem.down = false; pen.down = false; stopDraw(drop) }
     remoteIn.current = (m) => {
-      if (m === 'off') { rem.inbox.length = 0; remUp(false); if (rem.hover) { rem.hover = false; slots[2].has = false } gy.remote = false; gy.has = false; return }
+      if (m === 'off') { rem.video = false; rem.inbox.length = 0; remUp(false); if (rem.hover) { rem.hover = false; slots[2].has = false } gy.remote = false; gy.has = false; return }
+      if (m.t === 'vid') { rem.video = m.on; rem.videoAt = performance.now(); if (!m.on) remoteLive.current.shot = ''; return }   // sans vidéo : l'image fixe reprend, même inchangée
       rem.seenAt = performance.now()
       if (m.t === 'ptr') rem.inbox.push(m)                              // lu par la boucle d'image (`drainRemote`)
       else if (m.t === 'tap') {
@@ -925,10 +933,13 @@ export function SpatialStudio() {
     const snapshot = (): string => {
       const src = renderer.domElement
       if (!shotCtx || !src.width || !src.height) return ''
-      const w = 360, h = clamp(60, 640, Math.round(w * src.height / src.width))
-      if (shotCanvas.width !== w || shotCanvas.height !== h) { shotCanvas.width = w; shotCanvas.height = h }
-      shotCtx.fillStyle = '#0a0c12'; shotCtx.fillRect(0, 0, w, h); shotCtx.drawImage(src, 0, 0, w, h)
-      for (const q of [0.55, 0.35, 0.2]) { const s = shotCanvas.toDataURL('image/jpeg', q); if (s.length <= 12_000) return s }
+      // du plus net au plus léger : la première image qui tient dans un message du secours
+      for (const [w, q] of [[560, 0.6], [560, 0.4], [440, 0.5], [360, 0.5], [360, 0.3], [360, 0.2]] as const) {
+        const h = clamp(60, 900, Math.round(w * src.height / src.width))
+        if (shotCanvas.width !== w || shotCanvas.height !== h) { shotCanvas.width = w; shotCanvas.height = h }
+        shotCtx.fillStyle = '#0a0c12'; shotCtx.fillRect(0, 0, w, h); shotCtx.drawImage(src, 0, 0, w, h)
+        const s = shotCanvas.toDataURL('image/jpeg', q); if (s.length <= 12_000) return s
+      }
       return ''
     }
 
@@ -1013,7 +1024,8 @@ export function SpatialStudio() {
         } }
       // télécommande : elle reçoit l'aperçu de la scène, seulement quand il a changé (vite pendant qu'elle agit, lentement sinon)
       { const live = remoteLive.current
-        if (live.on && now - rem.shotAt > (now - rem.seenAt < 2500 ? 400 : 2000)) {
+        if (rem.video && now - rem.videoAt > 6000) { rem.video = false; live.shot = '' }   // la tablette ne confirme plus la vidéo (page rechargée, liaison retombée sur le serveur)
+        if (live.on && !rem.video && now - rem.shotAt > (now - rem.seenAt < 2500 ? 400 : 2000)) {
           rem.shotAt = now
           const img = snapshot()
           if (img && img !== live.shot) { live.shot = img; remoteLink.current?.send({ t: 'view', img }) }

@@ -36,6 +36,8 @@ export function RemotePage() {
   const [hold, setHold] = useState<Hold>('')
   const [box, setBox] = useState({ w: 0, h: 0 })
   const [view, setView] = useState('')                   // aperçu de la scène, envoyé par le PC
+  const [scene, setScene] = useState<MediaStream | null>(null)   // la même scène en vidéo, quand la liaison directe ou le relais passe
+  const [videoOn, setVideoOn] = useState(false)          // des images de la vidéo arrivent vraiment
   const [steer, setSteer] = useState(false)              // bouton tenu : le gyroscope oriente le plan de dessin
   const [latched, setLatched] = useState(false)          // bouton à tenir verrouillé : il reste enclenché jusqu'au prochain toucher
   const [wide, setWide] = useState(() => window.innerWidth > window.innerHeight * 1.15)   // appareil couché : boutons sur les côtés
@@ -62,9 +64,9 @@ export function RemotePage() {
     two: null as null | { a: Pt; b: Pt; spread: number; twist: number; zooming: boolean; turning: boolean },
     drawing: false, orbit: false, multi: false, penDown: false, cur: { x: 0.5, y: 0.5 }, hold: '' as Hold,
     inkLast: null as Pt | null, inkTimer: 0, seen: false, tablet: true, erasing: false,
-    held: null as null | { id: number; what: Held; t0: number; latched: boolean }, noteTimer: 0, viewIdx: 0, tilt: { x: 0, y: 0 }, lastTap: { t: 0, x: 0, y: 0 },
+    held: null as null | { id: number; what: Held; t0: number; latched: boolean }, noteTimer: 0, viewIdx: 0, tilt: { x: 0, y: 0 }, lastTap: { t: 0, x: 0, y: 0 }, frameAt: 0, videoOn: false, color: '#00f0ff', size: 8,
   }).current
-  g.tablet = mode === 'tablet'
+  g.tablet = mode === 'tablet'; g.color = hello?.color ?? '#00f0ff'; g.size = hello?.size ?? 8
   const aspect = hello?.aspect ?? 16 / 9
 
   const send = (m: Msg) => wire.current?.send(m)
@@ -77,12 +79,12 @@ export function RemotePage() {
     if (d) {
       clearTimeout(g.inkTimer)
       const a = g.inkLast ?? v
-      ctx.lineCap = 'round'; ctx.strokeStyle = g.erasing ? 'rgba(255,80,80,0.55)' : 'rgba(0,240,255,0.9)'; ctx.lineWidth = (c.width / 180) * (g.erasing ? 3 : p >= 0 ? 0.35 + 1.3 * p : 1)
+      ctx.lineCap = 'round'; ctx.strokeStyle = g.erasing ? 'rgba(255,80,80,0.55)' : g.color; ctx.lineWidth = (c.width / 180) * (g.erasing ? 3 : (g.size / 8) * (p >= 0 ? 0.35 + 1.3 * p : 1))   // couleur et épaisseur du trait réglé sur le PC
       ctx.beginPath(); ctx.moveTo(a.x * c.width, a.y * c.height); ctx.lineTo(v.x * c.width, v.y * c.height); ctx.stroke()
       g.inkLast = v
     } else if (g.inkLast) {
       g.inkLast = null
-      if (dropped) clearInk(); else g.inkTimer = window.setTimeout(() => { if (!g.drawing && g.seen) clearInk() }, 1200)
+      if (dropped) clearInk(); else g.inkTimer = window.setTimeout(() => { if (!g.drawing && (g.seen || g.videoOn)) clearInk() }, g.videoOn ? 350 : 1200)   // en vidéo, le vrai trait est déjà là
     }
   }
   const ptr = (v: Pt, d: boolean, p = -1, c = false) => { ink(v, d, p, c); send({ t: 'ptr', x: v.x, y: v.y, d, p, c, e: d && g.erasing, tx: p >= 0 ? g.tilt.x : 0, ty: p >= 0 ? g.tilt.y : 0 }) }
@@ -93,11 +95,12 @@ export function RemotePage() {
 
   const join = async () => {
     if (code.length !== 6 || state === 'waiting') return
-    setNote(''); setHello(null); setView(''); g.seen = false
+    setNote(''); setHello(null); setView(''); setScene(null); setVideoOn(false); g.videoOn = false; g.seen = false
     wire.current = await joinLink(code, handlers)
   }
   const handlers = {
       onState: (s: LinkState, n?: string) => { setState(s); if (s === 'off') { g.held = null; g.hold = ''; setHold(''); setLatched(false); setGyro(false); setSteer(false); clearTimeout(g.noteTimer); setNote(n ?? '') } },
+      onVideo: (stream: MediaStream) => setScene(stream),
       onMsg: (raw: string) => {
         const v = parseView(raw)
         if (v) { g.seen = true; setView(v); return }
@@ -126,6 +129,27 @@ export function RemotePage() {
     const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight })); ro.observe(el)
     return () => ro.disconnect()
   }, [state, mode, wide])
+
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const bindVideo = (el: HTMLVideoElement | null) => {
+    videoRef.current = el
+    if (el && scene && el.srcObject !== scene) { el.srcObject = scene; void el.play().catch(() => { /* lecture refusée : l'image fixe reste */ }) }
+  }
+  useEffect(() => {
+    if (!scene || state !== 'on') return
+    let stop = false, id = 0
+    const mark = () => { g.frameAt = performance.now(); if (!g.videoOn) { g.videoOn = true; setVideoOn(true); wire.current?.send({ t: 'vid', on: true }) } }
+    const frame = () => { if (stop) return; mark(); id = (videoRef.current as any)?.requestVideoFrameCallback?.(frame) ?? 0 }
+    // l'élément vidéo peut être remonté (écran qui pivote, changement d'usage) : on se rebranche sur lui chaque seconde
+    let watched: HTMLVideoElement | null = null, beats = 0
+    const tick = window.setInterval(() => {
+      if (g.videoOn && ++beats % 2 === 0) wire.current?.send({ t: 'vid', on: true })   // confirmé toutes les 2 s : sans cela le PC reprend l'image fixe
+      const el = videoRef.current
+      if (el && el !== watched) { watched = el; if ('requestVideoFrameCallback' in el) (el as any).requestVideoFrameCallback(frame); else (el as HTMLVideoElement).ontimeupdate = mark }
+      if (g.videoOn && performance.now() - g.frameAt > 2500) { g.videoOn = false; setVideoOn(false); wire.current?.send({ t: 'vid', on: false }) }   // plus d'images : retour à l'image fixe
+    }, 1000)
+    return () => { stop = true; clearInterval(tick); void id; if (g.videoOn) { g.videoOn = false; setVideoOn(false) } }
+  }, [scene, state])
 
   /** Le gyroscope ne se lit qu'après un geste, et sur iPhone et iPad après accord. */
   const askGyro = async (): Promise<boolean> => {
@@ -266,6 +290,10 @@ export function RemotePage() {
     }
     // stylet ou souris : posé, il trace ; en survol, il montre le curseur sur le PC
     if (e.pointerType === 'pen') g.tilt = { x: e.tiltX || 0, y: e.tiltY || 0 }   // le ruban penche comme le stylet
+    if (g.drawing && e.pointerType === 'pen') {
+      const all = e.nativeEvent.getCoalescedEvents?.() ?? []
+      if (all.length > 1) { for (const c of all) ptr(where(c.clientX, c.clientY), true, c.pressure || 0.5); return }
+    }
     ptr(where(e.clientX, e.clientY), g.drawing, g.drawing && e.pointerType === 'pen' ? e.pressure || 0.5 : -1)
   }
   const onUp = (e: React.PointerEvent) => {
@@ -404,6 +432,7 @@ export function RemotePage() {
     <div ref={surface} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} aria-label={mode === 'tablet' ? "Surface de dessin : le cadre est l'écran du PC" : 'Pavé tactile'}
       style={{ flex: 1, position: 'relative', touchAction: 'none', minWidth: 0, minHeight: 0, background: mode === 'mouse' ? 'rgba(255,255,255,0.04)' : 'transparent' }}>
       {view && <img src={view} alt="Aperçu de la scène du PC" draggable={false} style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, borderRadius: 6, pointerEvents: 'none', opacity: mode === 'tablet' ? 1 : 0.6 }} />}
+      {scene && <video ref={bindVideo} muted autoPlay playsInline aria-label="Scène du PC en direct" style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, objectFit: 'fill', borderRadius: 6, pointerEvents: 'none', background: '#0a0c12', opacity: videoOn ? (mode === 'tablet' ? 1 : 0.6) : 0 }} />}
       {mode === 'tablet' && <canvas ref={inkRef} width={Math.round(rect.w * 2)} height={Math.round(rect.h * 2)} style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, pointerEvents: 'none' }} />}
       {mode === 'tablet' && <div style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, boxSizing: 'border-box', border: `1px solid ${steer ? '#ffd200' : 'rgba(0,240,255,0.6)'}`, borderRadius: 6, background: view ? 'transparent' : 'rgba(0,240,255,0.05)', pointerEvents: 'none' }} />}
       {/* le rappel ne s'affiche que s'il tient sous le cadre : il ne passe jamais par-dessus le dessin */}

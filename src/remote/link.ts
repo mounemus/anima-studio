@@ -8,7 +8,11 @@
 
 export type LinkState = 'waiting' | 'on' | 'off'
 export interface Link { send(m: object): void; close(): void }
-interface Handlers { onState(s: LinkState, note?: string): void; onMsg(raw: string): void }
+/** `onVideo` : côté tablette, l'image de la scène du PC arrive en vidéo (liaison directe ou relais seulement). */
+interface Handlers { onState(s: LinkState, note?: string): void; onMsg(raw: string): void; onVideo?(stream: MediaStream): void }
+
+/** Une seule série d'adresses pour les messages et la vidéo : l'offre reste courte. */
+const peer = (config: RTCConfiguration) => new RTCPeerConnection({ ...config, bundlePolicy: 'max-bundle' })
 
 const STUN: RTCConfiguration = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -214,7 +218,22 @@ function wire(pc: RTCPeerConnection, h: Handlers, me: Side) {
     c.onclose = () => { if (via?.ready()) ch = null; else close('Liaison coupée.') }   // le serveur relaie encore : il dira si l'autre est parti
     c.onmessage = (e) => { if (typeof e.data === 'string') h.onMsg(e.data) }
   }
+  /** Côté PC : la scène part en vidéo sur la liaison. Réglée pour un dessin : netteté d'abord, 1280 px de large au
+   *  plus, 2,5 Mbit/s au plus (un relais Cloudflare en laisse passer bien davantage). */
+  const senders: RTCRtpSender[] = []
+  const video = (stream: MediaStream) => {
+    for (const t of stream.getVideoTracks()) { try { t.contentHint = 'detail'; senders.push(pc.addTrack(t, stream)) } catch { /* pas de vidéo : l'image fixe reste */ } }
+  }
+  const tune = () => senders.forEach((s) => {
+    try {
+      const p = s.getParameters(); if (!p.encodings?.length) return
+      Object.assign(p.encodings[0], { maxBitrate: 2_500_000, maxFramerate: 30, scaleResolutionDownBy: Math.max(1, (s.track?.getSettings().width ?? 1280) / 1280) })
+      ;(p as any).degradationPreference = 'maintain-resolution'
+      void s.setParameters(p).catch(() => { /* réglages refusés : ceux du navigateur restent */ })
+    } catch { /* idem */ }
+  })
   pc.addEventListener('connectionstatechange', () => {
+    if (pc.connectionState === 'connected') tune()
     if (pc.connectionState !== 'failed') return
     failed = `${advice(lan)} ${diagnose(pc, seen, lan, android)}`
     if (!via) close(failed)   // sinon le secours par le serveur tient la liaison, ou a jusqu'à son délai pour l'établir
@@ -227,18 +246,20 @@ function wire(pc: RTCPeerConnection, h: Handlers, me: Side) {
     setTimeout(() => { if (!on) close(failed || advice(lan)) }, 25_000)
   }
   const link: Link = { send: (m) => { const s = JSON.stringify(m); if (ch?.readyState === 'open') ch.send(s); else if (via?.ready()) via.send(s) }, close: () => close() }
-  return { link, attach, close, backup, isDead: () => dead, isOn: () => on }
+  return { link, attach, close, backup, video, isDead: () => dead, isOn: () => on }
 }
 
 const NONE: Link = { send() { /* pas de liaison */ }, close() { /* pas de liaison */ } }
 
-/** Côté PC : obtient un code, puis attend la tablette (5 min au plus). */
-export async function hostLink(h: Handlers & { onCode(code: string): void }): Promise<Link> {
+/** Côté PC : obtient un code, puis attend la tablette (5 min au plus). `scene` : l'image de la scène, envoyée en
+ *  vidéo à la tablette quand la liaison directe ou le relais aboutit (jamais par le secours du serveur). */
+export async function hostLink(h: Handlers & { onCode(code: string): void }, scene?: MediaStream): Promise<Link> {
   let w: ReturnType<typeof wire> | null = null
   try {
-    const net = await network(), pc = new RTCPeerConnection(net.config)
+    const net = await network(), pc = peer(net.config)
     w = wire(pc, h, 'pc')
     w.attach(pc.createDataChannel('digiart'))
+    if (scene) w.video(scene)
     await pc.setLocalDescription(await pc.createOffer()); await gathered(pc)
     const { code } = await signal({ op: 'offer', sdp: pc.localDescription!.sdp })
     if (w.isDead()) return w.link
@@ -269,7 +290,8 @@ export async function joinLink(code: string, h: Handlers): Promise<Link> {
     const net = await network()
     const { offer } = await signal({ op: 'take', code })
     const answerTo = async () => {
-      const pc = new RTCPeerConnection(net.config)
+      const pc = peer(net.config)
+      pc.ontrack = (e) => h.onVideo?.(e.streams[0] ?? new MediaStream([e.track]))   // annoncée dès la lecture de l'offre
       await pc.setRemoteDescription({ type: 'offer', sdp: offer }); await pc.setLocalDescription(await pc.createAnswer()); await gathered(pc)
       return pc
     }

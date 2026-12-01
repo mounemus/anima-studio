@@ -13,6 +13,8 @@ export type Msg =
   | { t: 'tap'; x: number; y: number }
   /** manier l'espace : glisser (en largeurs de vue), zoom autour de (cx, cy), pivoter, tourner ; `end` clôt le geste */
   | { t: 'nav'; dx: number; dy: number; s: number; r: number; yaw: number; pitch: number; cx: number; cy: number; end: boolean }
+  /** la télécommande reçoit (ou ne reçoit plus) la scène en vidéo : le PC cesse (ou reprend) l'envoi d'images fixes */
+  | { t: 'vid'; on: boolean }
   /** pose de l'appareil : cap et inclinaison en radians (`on: false` : le gyroscope est coupé) */
   | { t: 'gyro'; on: boolean; h: number; tilt: number }
   /** `mem` : mémoriser la vue en cours ; `onobj` : faire passer le plan de dessin par l'objet choisi */
@@ -61,6 +63,7 @@ export function parse(raw: unknown): Msg | null {
       t: 'nav', dx: or(m.dx, -1, 1, 0), dy: or(m.dy, -1, 1, 0), s: or(m.s, 0.5, 2, 1), r: or(m.r, -1, 1, 0),
       yaw: or(m.yaw, -1, 1, 0), pitch: or(m.pitch, -1, 1, 0), cx: or(m.cx, 0, 1, 0.5), cy: or(m.cy, 0, 1, 0.5), end: m.end === true,
     }
+    case 'vid': return { t: 'vid', on: m.on === true }
     case 'gyro': {
       if (m.on !== true) return { t: 'gyro', on: false, h: 0, tilt: 0 }
       const h = num(m.h, -7, 7), tilt = num(m.tilt, -1.6, 1.6)
