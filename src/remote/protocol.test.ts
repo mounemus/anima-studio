@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { parse, parseHello, padRect, padToView, moveCursor } from './protocol'
-import { addressKinds } from './link'
+import { addressKinds, advice, NEARBY } from './link'
 import { pairUrl, codeFromSearch } from './Qr'
 
 describe('liaison : adresses annoncées par un appareil', () => {
@@ -9,6 +9,16 @@ describe('liaison : adresses annoncées par un appareil', () => {
     const sdp = ['v=0', line('192.168.2.44', 'host'), line('192.168.2.44', 'host tcptype passive'), line('3f1c9a52-7b1e-4c0d-9d8e-2f0a6b7c8d9e.local', 'host'), line('203.0.113.7', 'srflx raddr 0.0.0.0 rport 0'), line('198.51.100.9', 'relay raddr 0.0.0.0 rport 0'), 'a=ice-ufrag:abcd'].join('\r\n')
     expect(addressKinds(sdp)).toEqual({ ip: 2, name: 1, pub: 1, relay: 1, local: ['192.168.2.44'] })
     expect(addressKinds('v=0\r\n')).toEqual({ ip: 0, name: 0, pub: 0, relay: 0, local: [] })
+  })
+  it('échec de liaison : le conseil suit ce qui a été mesuré', () => {
+    const blocked = { sent: 233, got: 0, heard: 0 }   // le cas réel du 2026-11-30 : adresses en clair des deux côtés, rien ne passe
+    expect(advice(blocked, 8, 8, 17, 'prompt', false)).toContain('Android 17 empêche Chrome'); expect(advice(blocked, 8, 8, 17, 'prompt', false)).toContain(NEARBY)
+    expect(advice(blocked, 8, 8, 0, 'prompt', false)).toContain('Si le téléphone ou la tablette est sous Android 17')   // vu du PC
+    expect(advice(blocked, 8, 8, 15, 'prompt', false)).not.toContain('Appareils à proximité')                              // ancien Android : pas ce réglage
+    expect(advice(blocked, 8, 8, 17, 'denied', false)).toContain('Paramètres du site')
+    expect(advice(blocked, 8, 0, 17, 'prompt', false)).toContain('aucun relais')                                           // adresse cachée en face : autre cause
+    expect(advice({ sent: 40, got: 0, heard: 12 }, 8, 8, 17, 'prompt', false)).toContain('aucun relais')                   // on entend l'autre : pas un blocage du téléphone
+    expect(advice(blocked, 8, 8, 17, 'prompt', true)).toContain('ni par le relais')
   })
   it('QR code : l\'adresse porte le code, et la page ne le relit que s\'il a six chiffres', () => {
     const url = pairUrl('https://exemple.test', '048213')

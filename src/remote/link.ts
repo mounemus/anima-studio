@@ -54,7 +54,36 @@ async function revealLocalAddress(): Promise<boolean> {
   catch { return false }
 }
 
-interface Tally { sent: number; got: number; heard: number }
+/** Version d'Android de cet appareil (0 ailleurs). Chrome écrit « Android 10 » dans son nom sur tous les téléphones :
+ *  la vraie version se demande à part. */
+export async function androidMajor(): Promise<number> {
+  try {
+    const d = (navigator as any).userAgentData
+    if (d?.platform !== 'Android') return 0
+    return parseInt((await d.getHighEntropyValues(['platformVersion'])).platformVersion, 10) || 0
+  } catch { return 0 }
+}
+
+/** Depuis Android 17, une application ne joint les appareils du Wi-Fi qu'avec cette autorisation ; Chrome ne la
+ *  demande pas de lui-même pour une liaison directe, et sans elle rien ne sort ni n'entre, sans message. */
+export const NEARBY = 'Paramètres du téléphone → Applications → Chrome → Autorisations → Appareils à proximité → Autoriser, puis ferme et rouvre Chrome.'
+
+/** Quoi faire après un échec. `hereIp` et `thereIp` : adresses locales en clair annoncées de chaque côté ;
+ *  `android` : version d'Android de cet appareil (0 = autre chose, un PC par exemple) ; `lan` : autorisation
+ *  « réseau local » que le navigateur donne au site. */
+export function advice({ sent, got, heard }: Tally, hereIp: number, thereIp: number, android: number, lan: string, relay: boolean): string {
+  if (lan === 'denied') return "Ce site n'a pas le droit de joindre les appareils du réseau local : cadenas à gauche de l'adresse → Paramètres du site → Accès au réseau local → Autoriser, puis recharge."
+  // les deux se donnent leur adresse sur le Wi-Fi, celui-ci essaie, et rien ne passe dans aucun sens
+  if (!relay && hereIp > 0 && thereIp > 0 && sent > 0 && got === 0 && heard === 0) {
+    if (android >= 17) return `Android ${android} empêche Chrome de joindre les appareils du Wi-Fi tant qu'il n'y est pas autorisé. ${NEARBY}`
+    const wifi = "vérifie que les deux appareils sont sur le même Wi-Fi (pas un réseau « invité »)."
+    return android ? `Rien ne passe entre les deux appareils : ${wifi}`
+      : `Rien ne passe entre les deux appareils. Si le téléphone ou la tablette est sous Android 17 ou plus récent, Chrome doit y être autorisé : ${NEARBY} Sinon, ${wifi}`
+  }
+  return relay ? 'La liaison ne passe ni en direct ni par le relais.' : "Les deux appareils ne se joignent pas en direct sur ce réseau, et aucun relais n'est configuré."
+}
+
+export interface Tally { sent: number; got: number; heard: number }
 /** Essais de liaison partis, revenus et reçus jusqu'ici (le navigateur efface ces compteurs au moment de l'échec). */
 async function tally(pc: RTCPeerConnection, t: Tally) {
   let sent = 0, got = 0, heard = 0
@@ -64,13 +93,14 @@ async function tally(pc: RTCPeerConnection, t: Tally) {
 
 /** Pourquoi la liaison a échoué, en une ligne à recopier : adresses annoncées de chaque côté, essais partis et revenus,
  *  état de l'autorisation « appareils du réseau local » du navigateur. */
-function diagnose(pc: RTCPeerConnection, { sent, got, heard }: Tally, lan: string): string {
+function diagnose(pc: RTCPeerConnection, { sent, got, heard }: Tally, lan: string, android = 0): string {
   const f = (sdp?: string) => { const k = addressKinds(sdp ?? ''); return `ip${k.ip}${k.local.length ? ` (${k.local.slice(0, 4).join(', ')})` : ''} nom${k.name} pub${k.pub} relais${k.relay}` }
-  return `[ici ${f(pc.localDescription?.sdp)} · en face ${f(pc.remoteDescription?.sdp)} · ${sent} envois, ${got} réponses, ${heard} reçus · réseau local : ${lan}]`
+  return `[ici ${f(pc.localDescription?.sdp)} · en face ${f(pc.remoteDescription?.sdp)} · ${sent} envois, ${got} réponses, ${heard} reçus · réseau local : ${lan}${android ? ` · Android ${android}` : ''}]`
 }
 
 function wire(pc: RTCPeerConnection, h: Handlers, relay: boolean) {
-  let ch: RTCDataChannel | null = null, dead = false, lan = '?'
+  let ch: RTCDataChannel | null = null, dead = false, lan = '?', android = 0
+  void androidMajor().then((v) => { android = v })
   const seen: Tally = { sent: 0, got: 0, heard: 0 }
   const watch = setInterval(() => { if (pc.connectionState === 'connected') clearInterval(watch); else void tally(pc, seen) }, 1500)
   navigator.permissions?.query({ name: 'local-network' as PermissionName }).then((s) => { lan = s.state }, () => { /* navigateur sans cette autorisation */ })
@@ -83,8 +113,9 @@ function wire(pc: RTCPeerConnection, h: Handlers, relay: boolean) {
   }
   pc.addEventListener('connectionstatechange', () => {
     if (pc.connectionState !== 'failed') return
-    const why = relay ? 'La liaison ne passe ni en direct ni par le relais.' : "Les deux appareils ne se joignent pas en direct sur ce réseau, et aucun relais n'est configuré."
-    close(`${why} ${diagnose(pc, seen, lan)}`)
+    const ip = (sdp?: string) => addressKinds(sdp ?? '').ip
+    const why = advice(seen, ip(pc.localDescription?.sdp), ip(pc.remoteDescription?.sdp), android, lan, relay)
+    close(`${why} ${diagnose(pc, seen, lan, android)}`)
   })
   const link: Link = { send: (m) => { if (ch?.readyState === 'open') ch.send(JSON.stringify(m)) }, close: () => close() }
   return { link, attach, close, isDead: () => dead }
