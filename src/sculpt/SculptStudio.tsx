@@ -96,6 +96,7 @@ const SURF_PATTERNS: { kind: SurfPattern; label: string }[] = [
   { kind: 'none', label: 'Aucune (lisse)' }, { kind: 'cells', label: '🪨 Cellules (voronoï)' }, { kind: 'stipple', label: '⋮⋮ Pointillé' },
   { kind: 'scales', label: '🐟 Écailles' }, { kind: 'ridges', label: '〰 Stries' },
 ]
+type OrgTab = 'idee' | 'forme' | 'surface' | 'matiere' | 'finition'
 type MatKind = 'clay' | 'chrome' | 'bio' | 'matte' | 'email' | 'porcelaine'
 const MATERIALS: { kind: MatKind; label: string; metal: number; rough: number }[] = [
   { kind: 'email', label: '🏺 Émail brillant', metal: 0.0, rough: 0.2 }, { kind: 'porcelaine', label: '🤍 Porcelaine / biscuit', metal: 0.0, rough: 0.52 },
@@ -290,6 +291,10 @@ export function SculptStudio() {
   const [showSkeleton, setShowSkeleton] = useState(true)
   const [bgMode, setBgMode] = useState<'webcam' | 'black' | 'studio'>('studio')
   const [panelOpen, setPanelOpen] = useState(true)
+  const [tab, setTab] = useState<OrgTab>('idee')                 // onglet du mode Générative
+  const [pop, setPop] = useState<null | 'proj' | 'leap'>(null)   // fenêtre volante ouverte
+  const [vw, setVw] = useState(() => window.innerWidth)
+  useEffect(() => { const f = () => setVw(window.innerWidth); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f) }, [])
   const [recording, setRecording] = useState(false)
   const [status, setStatus] = useState('Initialisation de la caméra et du modèle…')
   const [error, setError] = useState<string | null>(null)
@@ -492,7 +497,7 @@ export function SculptStudio() {
     const toNDC = (e: PointerEvent) => { ptrNDC.x = (e.clientX / window.innerWidth) * 2 - 1; ptrNDC.y = -((e.clientY / window.innerHeight) * 2 - 1) }
     const onDown = (e: PointerEvent) => { el.setPointerCapture?.(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY })
       if (ptrs.size === 2) { const q = [...ptrs.values()]; pinchD = Math.hypot(q[0].x - q[1].x, q[0].y - q[1].y); lastX = (q[0].x + q[1].x) / 2; lastY = (q[0].y + q[1].y) / 2; ptrDown = false; orbitDrag = false; return }
-      if (e.pointerType === 'mouse' && e.button === 2) { orbitDrag = true; lastX = e.clientX; lastY = e.clientY } else { toNDC(e); ptrDown = true } }
+      if ((e.pointerType === 'mouse' && e.button === 2) || paramsRef.current.mode !== 'sculpt') { orbitDrag = true; lastX = e.clientX; lastY = e.clientY } else { toNDC(e); ptrDown = true } }
     const onMove = (e: PointerEvent) => { if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY })
       if (ptrs.size >= 2) { const q = [...ptrs.values()]; const d = Math.hypot(q[0].x - q[1].x, q[0].y - q[1].y); const mx = (q[0].x + q[1].x) / 2, my = (q[0].y + q[1].y) / 2; if (pinchD > 0) camDist = clamp(2, 9, camDist * (pinchD / Math.max(1, d))); camAz -= (mx - lastX) * 0.006; camPolar = clamp(0.2, 1.6, camPolar - (my - lastY) * 0.006); pinchD = d; lastX = mx; lastY = my; return }
       if (orbitDrag) { camAz -= (e.clientX - lastX) * 0.006; camPolar = clamp(0.2, 1.6, camPolar - (e.clientY - lastY) * 0.006); lastX = e.clientX; lastY = e.clientY } else if (ptrDown) toNDC(e) }
@@ -880,31 +885,68 @@ export function SculptStudio() {
 
   const toolHint = TOOLS.find((t) => t.kind === tool)?.hint ?? ''
 
+  // ── Trois zones : à gauche CRÉER (modes, puis réglages par onglets), en haut à droite VOIR
+  //    (vue, mains, capteur), en bas FICHIER (importer, projets, exports). Ce qui sert tout le
+  //    temps ne se trouve plus au bout d'un long panneau. ──
+  const narrow = vw < 760
+  const MODES: { kind: typeof mode; icon: string; label: string; title: string }[] = [
+    { kind: 'organic', icon: '🪸', label: 'Générative', title: "Composer une pièce par réglages : corps, relief, ajours, déformations. Avec l'assistant IA." },
+    { kind: 'sculpt', icon: '🖐️', label: 'Sculpter', title: 'Modeler la pâte, ou un objet importé, à la main ou à la souris.' },
+    { kind: 'morph', icon: '🧬', label: 'Métamorphoser', title: 'Répliquer et déformer la forme : fractale, grille, couronne, spirale.' },
+  ]
+  const ORG_TABS: { kind: OrgTab; icon: string; label: string; title: string; on?: boolean }[] = [
+    { kind: 'idee', icon: '✨', label: 'Idée', title: "Assistant IA et pièces de départ" },
+    { kind: 'forme', icon: '🏺', label: 'Forme', title: 'Le corps, son ouverture, ses volants, les déformations', on: !!(org.twist || org.taper || org.bend || org.noiseAmp || org.ruffle) },
+    { kind: 'surface', icon: '🕸', label: 'Surface', title: "Relief (ce qui s'ajoute), perforation (ce qui s'enlève), paroi", on: org.relief !== 'aucun' || org.pore !== 'aucun' },
+    { kind: 'matiere', icon: '🎨', label: 'Matière', title: 'Matériau, émail à trois couleurs, lumière intérieure', on: lamp },
+    { kind: 'finition', icon: '⚙️', label: 'Finition', title: 'Résolution, lissage, état du maillage, retouche à la main' },
+  ]
+  const tabBtn = (on: boolean, teal: boolean): React.CSSProperties => ({ ...selStyle, padding: '6px 2px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, lineHeight: 1.15, background: on ? (teal ? 'rgba(120,220,200,0.28)' : 'rgba(255,140,60,0.3)') : 'rgba(255,255,255,0.06)', borderColor: on ? (teal ? 'rgba(120,220,200,0.6)' : 'rgba(255,140,60,0.6)') : 'rgba(255,255,255,0.14)' })
+  const barBtn = (on = false, tint = '255,140,60'): React.CSSProperties => ({ ...selStyle, width: 'auto', padding: narrow ? '8px 9px' : '8px 11px', fontSize: 12, whiteSpace: 'nowrap', background: on ? `rgba(${tint},0.3)` : 'rgba(255,255,255,0.08)', borderColor: on ? `rgba(${tint},0.65)` : 'rgba(255,255,255,0.18)' })
+  const fileLeft = panelOpen && !narrow ? 'calc(50% + 158px)' : '50%'
+  const matiere = <>
+          <Field label="Matériau"><select value={material} onChange={(e) => setMaterial(e.target.value as MatKind)} style={selStyle}>{MATERIALS.map((m) => <option key={m.kind} value={m.kind}>{m.label}</option>)}</select></Field>
+          <Field label={mode === 'morph' ? 'Couleurs (dégradé par profondeur)' : mode === 'organic' ? 'Émail — corps · relief · creux' : 'Couleur'}><div style={{ display: 'flex', gap: 10, alignItems: 'center' }}><input type="color" value={colorA} onChange={(e) => setColorA(e.target.value)} title="Le corps" style={{ width: 40, height: 30, border: 'none', background: 'none', cursor: 'pointer' }} />{mode !== 'sculpt' && <input type="color" value={colorB} onChange={(e) => setColorB(e.target.value)} title="Ce qui est en relief" style={{ width: 40, height: 30, border: 'none', background: 'none', cursor: 'pointer' }} />}{mode === 'organic' && <input type="color" value={colorC} onChange={(e) => setColorC(e.target.value)} title="Les creux et l'intérieur" style={{ width: 40, height: 30, border: 'none', background: 'none', cursor: 'pointer' }} />}</div>
+            {mode === 'organic' && <>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>{PALETTES.map((q) => (
+                <button key={q.name} onClick={() => { setColorA(q.a); setColorB(q.b); setColorC(q.c) }} title={q.name} style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.18)', borderRadius: 12, padding: '3px 7px 3px 4px', color: '#ece2d8', fontSize: 10, cursor: 'pointer' }}>
+                  <span style={{ display: 'inline-flex', borderRadius: 8, overflow: 'hidden' }}>{[q.a, q.b, q.c].map((c) => <i key={c} style={{ width: 9, height: 14, background: c, display: 'block' }} />)}</span>{q.name}</button>
+              ))}</div>
+              <p style={{ color: '#7a6a58', fontSize: 10, margin: '6px 0 0', lineHeight: 1.35 }}>La couleur suit la matière : ce qui dépasse du corps prend la 2ᵉ, ce qui est creusé la 3ᵉ, et les recoins s'assombrissent. Elle part dans le fichier .glb.</p>
+            </>}
+          </Field>
+  </>
+
   return (
     <div style={{ position: 'fixed', inset: 0, background: bgMode === 'studio' ? 'radial-gradient(ellipse at 55% 42%, #dcd9d3 0%, #bdb9b1 55%, #8f8b84 100%)' : '#0a0806', overflow: 'hidden', userSelect: 'none', fontFamily: 'system-ui' }}>
       <video ref={videoRef} autoPlay playsInline muted style={{ position: 'absolute', inset: 0, width: '100vw', height: '100vh', objectFit: 'cover', transform: 'scaleX(-1)', zIndex: 1, opacity: bgMode === 'webcam' ? 1 : 0 }} />
       <div ref={mountRef} style={{ position: 'absolute', inset: 0, zIndex: 3 }} />
       <canvas ref={overlayRef} style={{ position: 'absolute', inset: 0, width: '100vw', height: '100vh', zIndex: 4, pointerEvents: 'none' }} />
-      {!panelOpen && <button onClick={() => setPanelOpen(true)} style={{ position: 'absolute', top: 16, left: 16, zIndex: 11, ...selStyle, width: 'auto', padding: '8px 12px' }}>☰</button>}
+      {!panelOpen && <button onClick={() => setPanelOpen(true)} title="Ouvrir les réglages" style={{ position: 'absolute', top: 16, left: 16, zIndex: 11, ...selStyle, width: 'auto', padding: '8px 12px' }}>☰</button>}
       {panelOpen && (
-        <div style={{ position: 'absolute', top: 16, left: 16, zIndex: 10, width: 300, background: 'rgba(12,9,8,0.9)', padding: 18, borderRadius: 16, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,140,60,0.22)', boxShadow: '0 10px 30px rgba(0,0,0,0.5)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', color: '#ece2d8' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-            <strong style={{ color: '#ff8c3c', textTransform: 'uppercase', letterSpacing: 1, fontSize: 14 }}>🗿 Sculpture générative</strong>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Link to="/" style={{ color: '#aaa', fontSize: 12, textDecoration: 'none' }}>← Studio</Link><button onClick={() => setPanelOpen(false)} style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></div>
+        <div style={{ position: 'absolute', top: narrow ? 66 : 16, left: 16, zIndex: 10, width: 'min(300px, calc(100vw - 32px))', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', background: 'rgba(12,9,8,0.9)', borderRadius: 16, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,140,60,0.22)', boxShadow: '0 10px 30px rgba(0,0,0,0.5)', maxHeight: narrow ? 'calc(100vh - 66px - 78px)' : 'calc(100vh - 32px)', color: '#ece2d8' }}>
+          {/* en-tête fixe : titre, état, modes, onglets */}
+          <div style={{ padding: '14px 16px 0' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <strong style={{ color: '#ff8c3c', textTransform: 'uppercase', letterSpacing: 1, fontSize: 14 }}>🗿 Sculpture</strong>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Link to="/" style={{ color: '#aaa', fontSize: 12, textDecoration: 'none' }}>← Studio</Link><button onClick={() => setPanelOpen(false)} title="Replier les réglages" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></div>
+            </div>
+            <div role="status" style={{ color: error ? '#ff6b6b' : '#9a8a78', fontSize: 11, marginBottom: 6, lineHeight: 1.3 }}>{error ?? status}</div>
+            {mode === 'organic' && <>
+              <div style={{ height: 6, borderRadius: 3, background: 'rgba(255,255,255,0.1)', overflow: 'hidden', margin: '6px 0 4px' }}>
+                <div style={{ height: '100%', width: `${orgBusy ? orgProgress : 100}%`, background: orgBusy ? 'linear-gradient(90deg,#6fe0c8,#a078ff)' : 'rgba(120,220,200,0.5)', transition: 'width 120ms linear' }} />
+              </div>
+              <p style={{ color: orgBusy ? '#ffcf9a' : '#7a6a58', fontSize: 10, margin: '0 0 6px', lineHeight: 1.35 }}>{orgBusy ? `⏳ Génération — ${orgProgress} %` : `✓ ${orgTris.toLocaleString('fr-FR')} triangles · exportable en STL/GLB`}</p>
+            </>}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5, marginBottom: 8 }}>{MODES.map((m) => (
+              <button key={m.kind} onClick={() => setMode(m.kind)} title={m.title} aria-pressed={mode === m.kind} style={tabBtn(mode === m.kind, m.kind === 'organic')}><span style={{ fontSize: 16 }}>{m.icon}</span><span style={{ fontSize: 11 }}>{m.label}</span></button>
+            ))}</div>
+            {mode === 'organic' && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 3, marginBottom: 8 }}>{ORG_TABS.map((t) => (
+              <button key={t.kind} onClick={() => setTab(t.kind)} title={t.title} aria-pressed={tab === t.kind} style={{ ...tabBtn(tab === t.kind, true), fontWeight: 500 }}><span style={{ fontSize: 14 }}>{t.icon}</span><span style={{ fontSize: 10 }}>{t.label}{t.on ? ' ●' : ''}</span></button>
+            ))}</div>}
           </div>
-          <div style={{ color: error ? '#ff6b6b' : '#9a8a78', fontSize: 11, marginBottom: 10, lineHeight: 1.3 }}>{error ?? status}</div>
-
-          <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-            <button onClick={() => setMode('sculpt')} style={{ ...selStyle, flex: 1, background: mode === 'sculpt' ? 'rgba(255,140,60,0.3)' : 'rgba(255,255,255,0.08)', borderColor: mode === 'sculpt' ? 'rgba(255,140,60,0.6)' : 'rgba(255,255,255,0.18)' }}>🖐️ Sculpter</button>
-            <button onClick={() => setMode('morph')} style={{ ...selStyle, flex: 1, background: mode === 'morph' ? 'rgba(255,140,60,0.3)' : 'rgba(255,255,255,0.08)', borderColor: mode === 'morph' ? 'rgba(255,140,60,0.6)' : 'rgba(255,255,255,0.18)' }}>🧬 Métamorphoser</button>
-          </div>
-          <button onClick={() => setMode('organic')} style={{ ...selStyle, marginBottom: 6, background: mode === 'organic' ? 'rgba(120,220,200,0.28)' : 'rgba(255,255,255,0.08)', borderColor: mode === 'organic' ? 'rgba(120,220,200,0.6)' : 'rgba(255,255,255,0.18)' }} title="Génère des formes organiques-paramétriques continues : coques perforées, boucles, lattices — impossibles à obtenir par réplication d'instances.">🪸 Générative (organique paramétrique)</button>
-          <button onClick={() => setHandsPaused((v) => !v)} style={{ ...selStyle, marginBottom: 6, background: handsPaused ? 'rgba(90,200,255,0.28)' : 'rgba(255,255,255,0.08)', borderColor: handsPaused ? '#5ac8ff' : 'rgba(255,255,255,0.18)' }} title="Fige le suivi des mains : la caméra n'agit plus sur la matière. Orbite, cadrage, souris et curseurs restent actifs.">{handsPaused ? '▶ Reprendre les mains' : '⏸ Pause des mains (figer la sculpture)'}</button>
-          <label style={{ ...selStyle, display: 'block', textAlign: 'center', boxSizing: 'border-box', marginBottom: 10, background: 'rgba(120,220,200,0.16)', borderColor: 'rgba(120,220,200,0.45)' }} title="STL, OBJ, GLB, PLY, 3MF ou SVG. Dans Sculpter et Métamorphoser, l'objet prend la place de la pâte : il se sculpte et se réplique. Dans Générative, il devient le corps qui reçoit relief, coque, ajours et déformations.">
-            📥 Importer un objet 3D{mode === 'morph' ? ' à métamorphoser' : mode === 'sculpt' ? ' à sculpter' : ' comme corps'}
-            <input type="file" accept={IMPORT_ACCEPT} onChange={(e) => { onImport(e.target.files?.[0] ?? null); e.currentTarget.value = '' }} style={{ display: 'none' }} />
-          </label>
-
+          {/* corps : seul lui défile */}
+          <div style={{ padding: '6px 16px 16px', overflowY: 'auto', minHeight: 0, flex: 1 }}>
           {mode === 'sculpt' && <>
             <div style={{ fontSize: 10, color: '#ffcf9a', marginBottom: 10, lineHeight: 1.35, background: 'rgba(255,140,0,0.08)', padding: 7, borderRadius: 6 }}>☝️ <b>Pince</b> pouce+index pour toucher la pâte, puis <b>bouge le doigt</b> pour la travailler. Deux mains = deux outils.<br />🖱️/👆 <b>Sans caméra</b> : 1 doigt / clic gauche = <b>sculpter</b> · clic droit ou 2 doigts = <b>tourner + zoom</b>.</div>
             <Field label="Outil de modelage">
@@ -919,6 +961,14 @@ export function SculptStudio() {
               <button onClick={() => { redoRef.current = true }} style={{ ...selStyle, flex: 1, fontSize: 12 }}>↷ Refaire</button>
               <button onClick={() => { resetRef.current = true }} style={{ ...selStyle, flex: 1, fontSize: 12, background: 'rgba(255,80,80,0.2)', borderColor: 'rgba(255,80,80,0.45)' }}>⟲ Boule</button>
             </div>
+            <details style={sect}><summary style={sum}>Texture de surface{surfPattern !== 'none' ? ' ●' : ''}</summary>
+          <Field label="Finition globale (tout d'un coup)"><select value={surfPattern} onChange={(e) => setSurfPattern(e.target.value as SurfPattern)} style={selStyle}>{SURF_PATTERNS.map((s) => <option key={s.kind} value={s.kind}>{s.label}</option>)}</select></Field>
+          <Field label={`Échelle du motif — ${Math.round(texScale * 100)}%`}><input type="range" min={0.1} max={1} step={0.05} value={texScale} onChange={(e) => setTexScale(+e.target.value)} style={rngStyle} /></Field>
+          <Field label={`Profondeur du relief — ${Math.round(texDepth * 100)}%`}><input type="range" min={0} max={1} step={0.05} value={texDepth} onChange={(e) => setTexDepth(+e.target.value)} style={rngStyle} /></Field>
+          <button onClick={() => { clearTexRef.current = true }} style={{ ...selStyle, marginBottom: 4, fontSize: 12 }}>🧽 Effacer la texture</button>
+          <p style={{ color: '#7a6a58', fontSize: 10, margin: '4px 0 0', lineHeight: 1.35 }}>Astuce : choisis un outil ⋮⋮/🪨/〰 ci-dessus pour graver le motif <b>à la main</b> localement.</p>
+            </details>
+            <details style={sect}><summary style={sum}>Matière</summary>{matiere}</details>
           </>}
 
           {mode === 'morph' && <>
@@ -948,9 +998,17 @@ export function SculptStudio() {
               <Field label="Type de bruit"><select value={noiseType} onChange={(e) => setNoiseType(e.target.value as NoiseType)} style={selStyle}>{NOISE_TYPES.map((n) => <option key={n.kind} value={n.kind}>{n.label}</option>)}</select></Field>
               <Field label={`Grain du bruit — ${noiseScale.toFixed(1)}`}><input type="range" min={0.5} max={10} step={0.5} value={noiseScale} onChange={(e) => setNoiseScale(+e.target.value)} style={rngStyle} /></Field>
             </>}
+            <details style={sect}><summary style={sum}>Texture de surface{surfPattern !== 'none' ? ' ●' : ''}</summary>
+          <Field label="Finition globale (tout d'un coup)"><select value={surfPattern} onChange={(e) => setSurfPattern(e.target.value as SurfPattern)} style={selStyle}>{SURF_PATTERNS.map((s) => <option key={s.kind} value={s.kind}>{s.label}</option>)}</select></Field>
+          <Field label={`Échelle du motif — ${Math.round(texScale * 100)}%`}><input type="range" min={0.1} max={1} step={0.05} value={texScale} onChange={(e) => setTexScale(+e.target.value)} style={rngStyle} /></Field>
+          <Field label={`Profondeur du relief — ${Math.round(texDepth * 100)}%`}><input type="range" min={0} max={1} step={0.05} value={texDepth} onChange={(e) => setTexDepth(+e.target.value)} style={rngStyle} /></Field>
+          <button onClick={() => { clearTexRef.current = true }} style={{ ...selStyle, marginBottom: 4, fontSize: 12 }}>🧽 Effacer la texture</button>
+          <p style={{ color: '#7a6a58', fontSize: 10, margin: '4px 0 0', lineHeight: 1.35 }}>Astuce : choisis un outil ⋮⋮/🪨/〰 ci-dessus pour graver le motif <b>à la main</b> localement.</p>
+            </details>
+            <details style={sect}><summary style={sum}>Matière</summary>{matiere}</details>
           </>}
 
-          {mode === 'organic' && <>
+          {mode === 'organic' && tab === 'idee' && <>
             <Field label="✨ Assistant IA — décris, ou montre une image">
               <textarea value={aiPrompt} onChange={(e) => setAiPrompt(e.target.value)} rows={2} placeholder="ex. « une goutte de récif couverte d'anémones, émail turquoise ». Tu peux aussi coller une image ici."
                 onPaste={(e) => { const f = Array.from(e.clipboardData.files).find((x) => x.type.startsWith('image/')); if (f) { e.preventDefault(); onAiImage(f) } }}
@@ -971,13 +1029,13 @@ export function SculptStudio() {
               {aiNote.includes('/admin') && <p style={{ fontSize: 10, margin: '4px 0 0' }}><Link to="/admin" style={{ color: '#8fd0ff' }}>→ Ouvrir /admin pour se connecter</Link></p>}
               <p style={{ color: '#7a6a58', fontSize: 10, margin: '6px 0 0', lineHeight: 1.35 }}>L'IA choisit des réglages du générateur, elle ne modèle pas elle-même : tout reste modifiable aux curseurs. Elle est réservée à l'admin connecté (appel payant) ; sans elle, un interprète local lit les mots-clés du texte.</p>
             </Field>
-
             <Field label="Pièces de départ">
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>{ORG_PRESETS.map((pr) => (
                 <button key={pr.name} onClick={() => applyPreset(pr)} style={{ ...selStyle, fontSize: 11, padding: '7px 6px', textAlign: 'left', fontWeight: 500, lineHeight: 1.2 }} title={pr.desc}>{pr.name}</button>
               ))}</div>
             </Field>
-
+          </>}
+          {mode === 'organic' && tab === 'forme' && <>
             <details open style={sect}><summary style={sum}>Corps</summary>
               <Field label="Forme"><select value={org.form} onChange={(e) => setOrgP('form', e.target.value as OrgForm)} style={selStyle}>{ORG_FORMS.map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</select></Field>
               {org.form === 'fleur' && <>
@@ -1007,8 +1065,19 @@ export function SculptStudio() {
                 {org.form === 'mesh' && !orgSourceName && <p style={{ ...hint, color: '#ffcf9a' }}>⚠ Corps « Ma forme » sélectionné mais aucune source : capture ta pâte ou importe un fichier.</p>}
               </Field>
             </details>
-
-            <details open={org.relief !== 'aucun'} style={sect}><summary style={sum}>Relief — ce qui s'ajoute{org.relief !== 'aucun' ? ' ●' : ''}</summary>
+            <details open style={sect}><summary style={sum}>Déformateurs{org.twist || org.taper || org.bend || org.noiseAmp ? ' ●' : ''}</summary>
+              <Field label={`Torsion — ${org.twist.toFixed(2)}`}><input type="range" min={-3.5} max={3.5} step={0.05} value={org.twist} onChange={(e) => setOrgP('twist', +e.target.value)} style={rngStyle} /></Field>
+              <Field label={`Effilé — ${org.taper.toFixed(2)}`}><input type="range" min={-0.8} max={0.8} step={0.02} value={org.taper} onChange={(e) => setOrgP('taper', +e.target.value)} style={rngStyle} /></Field>
+              <Field label={`Courbure — ${org.bend.toFixed(2)}`}><input type="range" min={-1.2} max={1.2} step={0.02} value={org.bend} onChange={(e) => setOrgP('bend', +e.target.value)} style={rngStyle} /></Field>
+              <Field label={`Grain de matière — ${org.noiseAmp.toFixed(3)}`}><input type="range" min={0} max={0.09} step={0.001} value={org.noiseAmp} onChange={(e) => setOrgP('noiseAmp', +e.target.value)} style={rngStyle} /></Field>
+              {org.noiseAmp > 0 && <>
+                <Field label="Type de grain"><select value={org.noiseType} onChange={(e) => setOrgP('noiseType', e.target.value as OrganicParams['noiseType'])} style={selStyle}>{[['fbm', '🌫 Fractal'], ['ridged', '⛰ Crêtes'], ['turbulence', '🌀 Turbulence'], ['worley', '🫧 Cellulaire'], ['value', '▫ Simple']].map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
+                <Field label={`Échelle — ${org.noiseFreq.toFixed(1)}`}><input type="range" min={0.5} max={8} step={0.5} value={org.noiseFreq} onChange={(e) => setOrgP('noiseFreq', +e.target.value)} style={rngStyle} /></Field>
+              </>}
+            </details>
+          </>}
+          {mode === 'organic' && tab === 'surface' && <>
+            <details open style={sect}><summary style={sum}>Relief — ce qui s'ajoute{org.relief !== 'aucun' ? ' ●' : ''}</summary>
               <Field label="Ornement"><select value={org.relief} onChange={(e) => setOrgP('relief', e.target.value as OrgRelief)} style={selStyle}>{ORG_RELIEFS.map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</select></Field>
               {org.relief !== 'aucun' && <>
                 <Field label={`${isScattered(org.relief) ? 'Éléments' : org.relief === 'cannelures' ? 'Côtes' : org.relief === 'ecailles' ? 'Colonnes' : 'Finesse'} — ${reliefCount(org)}`}><input type="range" min={0} max={1} step={0.01} value={org.reliefDensity} onChange={(e) => setOrgP('reliefDensity', +e.target.value)} style={rngStyle} /></Field>
@@ -1020,8 +1089,7 @@ export function SculptStudio() {
                 </>}
               </>}
             </details>
-
-            <details open={org.pore !== 'aucun'} style={sect}><summary style={sum}>Perforation — ce qui s'enlève{org.pore !== 'aucun' ? ' ●' : ''}</summary>
+            <details open style={sect}><summary style={sum}>Perforation — ce qui s'enlève{org.pore !== 'aucun' ? ' ●' : ''}</summary>
               <Field label="Ajour"><select value={org.pore} onChange={(e) => setOrgP('pore', e.target.value as OrgPore)} style={selStyle}>{ORG_PORES.map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</select></Field>
               {org.pore !== 'aucun' && org.pore !== 'lattice' && org.pore !== 'cellules' && <>
                 {(() => { const surf = org.pore === 'grille' || org.pore === 'alveoles' || org.pore === 'resille'; return <>
@@ -1044,24 +1112,17 @@ export function SculptStudio() {
               </>}
               {(org.pore === 'grille' || org.pore === 'alveoles' || org.pore === 'resille') && <p style={hint}>Motif tracé sur la surface et percé droit à travers la paroi : bords nets, une seule pièce quel que soit le réglage. Il lui faut une coque (épaisseur ci-dessous).</p>}
             </details>
-
             <details open style={sect}><summary style={sum}>Paroi et symétrie</summary>
               <Field label={`Épaisseur de coque — ${org.shell === 0 ? 'plein' : org.shell.toFixed(3)}`}><input type="range" min={0} max={0.16} step={0.005} value={org.shell} onChange={(e) => setOrgP('shell', +e.target.value)} style={rngStyle} /></Field>
               <Field label={`Fondu des jonctions — ${org.blend.toFixed(3)}`}><input type="range" min={0} max={0.22} step={0.005} value={org.blend} onChange={(e) => setOrgP('blend', +e.target.value)} style={rngStyle} /></Field>
               <label style={chkRow}><input type="checkbox" checked={org.mirror} onChange={(e) => setOrgP('mirror', e.target.checked)} style={{ accentColor: '#6fe0c8' }} /> 🦋 Miroir bilatéral</label>
             </details>
-
-            <details style={sect}><summary style={sum}>Déformateurs{org.twist || org.taper || org.bend || org.noiseAmp ? ' ●' : ''}</summary>
-              <Field label={`Torsion — ${org.twist.toFixed(2)}`}><input type="range" min={-3.5} max={3.5} step={0.05} value={org.twist} onChange={(e) => setOrgP('twist', +e.target.value)} style={rngStyle} /></Field>
-              <Field label={`Effilé — ${org.taper.toFixed(2)}`}><input type="range" min={-0.8} max={0.8} step={0.02} value={org.taper} onChange={(e) => setOrgP('taper', +e.target.value)} style={rngStyle} /></Field>
-              <Field label={`Courbure — ${org.bend.toFixed(2)}`}><input type="range" min={-1.2} max={1.2} step={0.02} value={org.bend} onChange={(e) => setOrgP('bend', +e.target.value)} style={rngStyle} /></Field>
-              <Field label={`Grain de matière — ${org.noiseAmp.toFixed(3)}`}><input type="range" min={0} max={0.09} step={0.001} value={org.noiseAmp} onChange={(e) => setOrgP('noiseAmp', +e.target.value)} style={rngStyle} /></Field>
-              {org.noiseAmp > 0 && <>
-                <Field label="Type de grain"><select value={org.noiseType} onChange={(e) => setOrgP('noiseType', e.target.value as OrganicParams['noiseType'])} style={selStyle}>{[['fbm', '🌫 Fractal'], ['ridged', '⛰ Crêtes'], ['turbulence', '🌀 Turbulence'], ['worley', '🫧 Cellulaire'], ['value', '▫ Simple']].map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></Field>
-                <Field label={`Échelle — ${org.noiseFreq.toFixed(1)}`}><input type="range" min={0.5} max={8} step={0.5} value={org.noiseFreq} onChange={(e) => setOrgP('noiseFreq', +e.target.value)} style={rngStyle} /></Field>
-              </>}
-            </details>
-
+          </>}
+          {mode === 'organic' && tab === 'matiere' && <>
+            {matiere}
+            <label style={chkRow} title="Une lumière chaude au cœur de la pièce : elle se voit à travers les ouvertures. Il faut une coque percée."><input type="checkbox" checked={lamp} onChange={(e) => setLamp(e.target.checked)} style={{ accentColor: '#ffc27a' }} /> 💡 Lumière intérieure (lampe)</label>
+          </>}
+          {mode === 'organic' && tab === 'finition' && <>
             <details open style={sect}><summary style={sum}>Définition et qualité</summary>
               <Field label={`Résolution — ${org.res}${org.res >= 130 ? ' (lent)' : ''}`}><input type="range" min={40} max={160} step={4} value={org.res} onChange={(e) => setOrgP('res', +e.target.value)} style={rngStyle} /></Field>
               <Field label={`Lissage — ${orgSmooth}`}><input type="range" min={0} max={6} step={1} value={orgSmooth} onChange={(e) => setOrgSmooth(+e.target.value)} style={rngStyle} /></Field>
@@ -1073,26 +1134,25 @@ export function SculptStudio() {
                 {orgStats.watertight ? ' · fermé, prêt à imprimer' : ''}
                 {orgStats.removed > 3 && <> — des détails plus fins que la maille se sont détachés : monte la <b>résolution</b>.</>}
               </p>}
-              {/* Progression réelle : le worker remonte l'avancement de l'échantillonnage
-                  du champ puis de la polygonisation (pas une animation décorative). */}
-              <div style={{ height: 6, borderRadius: 3, background: 'rgba(255,255,255,0.1)', overflow: 'hidden', margin: '6px 0 4px' }}>
-                <div style={{ height: '100%', width: `${orgBusy ? orgProgress : 100}%`, background: orgBusy ? 'linear-gradient(90deg,#6fe0c8,#a078ff)' : 'rgba(120,220,200,0.5)', transition: 'width 120ms linear' }} />
-              </div>
-              <p style={{ color: orgBusy ? '#ffcf9a' : '#7a6a58', fontSize: 10, margin: '0 0 6px', lineHeight: 1.35 }}>{orgBusy ? `⏳ Génération — ${orgProgress} %` : `✓ ${orgTris.toLocaleString('fr-FR')} triangles · exportable en STL/GLB`}</p>
             </details>
             <button onClick={() => { adoptRef.current = true; setMode('sculpt') }} disabled={orgBusy || orgTris === 0} style={{ ...selStyle, marginBottom: 4, fontSize: 12, opacity: orgBusy || orgTris === 0 ? 0.5 : 1, background: 'rgba(255,140,60,0.22)', borderColor: 'rgba(255,140,60,0.55)' }} title="Bascule cette forme générée dans le mode Sculpter : tu peux ensuite l'étirer, la pincer, la lisser à la main ou à la souris. L'historique repart à zéro (la topologie change).">🖐️ Retoucher cette pièce à la main</button>
           </>}
+          </div>
+        </div>
+      )}
 
-          {mode !== 'organic' && <>
-          <div style={{ fontSize: 10, color: '#ff8c3c', textTransform: 'uppercase', letterSpacing: 1, margin: '12px 0 6px' }}>Texture de surface</div>
-          <Field label="Finition globale (tout d'un coup)"><select value={surfPattern} onChange={(e) => setSurfPattern(e.target.value as SurfPattern)} style={selStyle}>{SURF_PATTERNS.map((s) => <option key={s.kind} value={s.kind}>{s.label}</option>)}</select></Field>
-          <Field label={`Échelle du motif — ${Math.round(texScale * 100)}%`}><input type="range" min={0.1} max={1} step={0.05} value={texScale} onChange={(e) => setTexScale(+e.target.value)} style={rngStyle} /></Field>
-          <Field label={`Profondeur du relief — ${Math.round(texDepth * 100)}%`}><input type="range" min={0} max={1} step={0.05} value={texDepth} onChange={(e) => setTexDepth(+e.target.value)} style={rngStyle} /></Field>
-          <button onClick={() => { clearTexRef.current = true }} style={{ ...selStyle, marginBottom: 4, fontSize: 12 }}>🧽 Effacer la texture</button>
-          <p style={{ color: '#7a6a58', fontSize: 10, margin: '4px 0 0', lineHeight: 1.35 }}>Astuce : choisis un outil ⋮⋮/🪨/〰 ci-dessus pour graver le motif <b>à la main</b> localement.</p>
-          </>}
+      {/* ── VOIR : la vue, les mains, le capteur ── */}
+      <div style={{ ...barStyle, top: 16, right: 16 }}>
+        <button onClick={() => setHandsPaused((v) => !v)} aria-pressed={handsPaused} style={barBtn(handsPaused, '90,200,255')} title="Fige le suivi des mains : la caméra n'agit plus sur la matière. Orbite, cadrage, souris et curseurs restent actifs. (Leap ou caméra)">{handsPaused ? '▶' : '⏸'}{narrow ? '' : handsPaused ? ' Mains en pause' : ' Mains'}</button>
+        <button onClick={() => setShowSkeleton((v) => !v)} aria-pressed={showSkeleton} style={barBtn(showSkeleton)} title="Afficher le squelette des mains">✋{narrow ? '' : ' Squelette'}</button>
+        {mode === 'organic' && <button onClick={() => setSpin((v) => !v)} aria-pressed={spin} style={barBtn(spin)} title="La pièce tourne lentement (présentation, vidéo)">🔄{narrow ? '' : ' Rotation'}</button>}
+        <select value={bgMode} onChange={(e) => setBgMode(e.target.value as 'webcam' | 'black' | 'studio')} title="Fond de la vue" style={{ ...selStyle, width: 'auto', padding: '7px 6px', fontSize: 12 }}><option value="studio">🏛 Studio</option><option value="black">⬛ Noir</option><option value="webcam">📷 Webcam</option></select>
+        <button onClick={() => setPop(pop === 'leap' ? null : 'leap')} aria-expanded={pop === 'leap'} style={barBtn(pop === 'leap')} title="Leap Motion : suivre les mains avec le capteur au lieu de la caméra">🛰{narrow ? '' : ' Leap'}</button>
+      </div>
+      {pop === 'leap' && <div style={{ ...popStyle, top: 70, right: 16, width: 'min(290px, calc(100vw - 32px))' }}><LeapToggle accent="#ff8c3c" /></div>}
 
-          <div style={{ fontSize: 10, color: '#ff8c3c', textTransform: 'uppercase', letterSpacing: 1, margin: '12px 0 6px' }}>Projets</div>
+      {/* ── FICHIER : faire entrer un objet, garder un projet, sortir une image ou un maillage ── */}
+      {pop === 'proj' && <div style={{ ...popStyle, bottom: 74, left: fileLeft, transform: 'translateX(-50%)', width: 'min(320px, calc(100vw - 32px))', maxHeight: '60vh', overflowY: 'auto' }}>
           <Field label="Nom du projet">
             <input value={projName} onChange={(e) => setProjName(e.target.value)} placeholder="mon-vase" style={{ width: '100%', background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', padding: 8, borderRadius: 6, fontSize: 12, fontFamily: 'inherit' }} />
             <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
@@ -1109,38 +1169,28 @@ export function SculptStudio() {
             ))}</div>}
             <p style={{ color: '#7a6a58', fontSize: 10, margin: '6px 0 0', lineHeight: 1.35 }}>Un projet enregistre les <b>réglages</b>, pas le maillage : la forme est régénérée à l'identique. Seule une forme source importée voyage avec (et alourdit le fichier).</p>
           </Field>
-
-          <div style={{ fontSize: 10, color: '#ff8c3c', textTransform: 'uppercase', letterSpacing: 1, margin: '12px 0 6px' }}>Matière</div>
-          <Field label="Matériau"><select value={material} onChange={(e) => setMaterial(e.target.value as MatKind)} style={selStyle}>{MATERIALS.map((m) => <option key={m.kind} value={m.kind}>{m.label}</option>)}</select></Field>
-          <Field label={mode === 'morph' ? 'Couleurs (dégradé par profondeur)' : mode === 'organic' ? 'Émail — corps · relief · creux' : 'Couleur'}><div style={{ display: 'flex', gap: 10, alignItems: 'center' }}><input type="color" value={colorA} onChange={(e) => setColorA(e.target.value)} title="Le corps" style={{ width: 40, height: 30, border: 'none', background: 'none', cursor: 'pointer' }} />{mode !== 'sculpt' && <input type="color" value={colorB} onChange={(e) => setColorB(e.target.value)} title="Ce qui est en relief" style={{ width: 40, height: 30, border: 'none', background: 'none', cursor: 'pointer' }} />}{mode === 'organic' && <input type="color" value={colorC} onChange={(e) => setColorC(e.target.value)} title="Les creux et l'intérieur" style={{ width: 40, height: 30, border: 'none', background: 'none', cursor: 'pointer' }} />}</div>
-            {mode === 'organic' && <>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>{PALETTES.map((q) => (
-                <button key={q.name} onClick={() => { setColorA(q.a); setColorB(q.b); setColorC(q.c) }} title={q.name} style={{ display: 'flex', alignItems: 'center', gap: 4, background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.18)', borderRadius: 12, padding: '3px 7px 3px 4px', color: '#ece2d8', fontSize: 10, cursor: 'pointer' }}>
-                  <span style={{ display: 'inline-flex', borderRadius: 8, overflow: 'hidden' }}>{[q.a, q.b, q.c].map((c) => <i key={c} style={{ width: 9, height: 14, background: c, display: 'block' }} />)}</span>{q.name}</button>
-              ))}</div>
-              <p style={{ color: '#7a6a58', fontSize: 10, margin: '6px 0 0', lineHeight: 1.35 }}>La couleur suit la matière : ce qui dépasse du corps prend la 2ᵉ, ce qui est creusé la 3ᵉ, et les recoins s'assombrissent. Elle part dans le fichier .glb.</p>
-            </>}
-          </Field>
-          {mode === 'organic' && <>
-            <label style={chkRow} title="Une lumière chaude au cœur de la pièce : elle se voit à travers les ouvertures. Il faut une coque percée."><input type="checkbox" checked={lamp} onChange={(e) => setLamp(e.target.checked)} style={{ accentColor: '#ffc27a' }} /> 💡 Lumière intérieure (lampe)</label>
-            <label style={chkRow}><input type="checkbox" checked={spin} onChange={(e) => setSpin(e.target.checked)} style={{ accentColor: '#ff8c3c' }} /> 🔄 Rotation lente (présentation, vidéo)</label>
-          </>}
-          <label style={chkRow}><input type="checkbox" checked={showSkeleton} onChange={(e) => setShowSkeleton(e.target.checked)} style={{ accentColor: '#ff8c3c' }} /> ✋ Squelette des mains</label>
-          <LeapToggle accent="#ff8c3c" />
-          <Field label="Fond"><select value={bgMode} onChange={(e) => setBgMode(e.target.value as 'webcam' | 'black' | 'studio')} style={selStyle}><option value="studio">🏛 Studio (gris clair)</option><option value="black">⬛ Noir</option><option value="webcam">📷 Webcam</option></select></Field>
-
-          <div style={{ fontSize: 10, color: '#ff8c3c', textTransform: 'uppercase', letterSpacing: 1, margin: '12px 0 6px' }}>Export</div>
-          <button onClick={() => { recording ? recCtl.current?.stop() : recCtl.current?.start() }} style={{ ...selStyle, marginBottom: 8, background: recording ? 'rgba(255,40,60,0.35)' : 'rgba(255,255,255,0.1)', borderColor: recording ? '#ff2840' : 'rgba(255,255,255,0.2)' }}>{recording ? '⏹ Arrêter l\'enregistrement' : '🔴 Enregistrer une vidéo'}</button>
-          <div style={{ display: 'flex', gap: 8 }}><button onClick={exportPng} style={{ ...selStyle, flex: 1 }}>📸 PNG</button><button onClick={() => { exportRef.current = 'glb' }} style={{ ...selStyle, flex: 1 }}>🗿 .glb</button><button onClick={() => { exportRef.current = 'stl' }} style={{ ...selStyle, flex: 1 }} title="Maillage pour impression 3D">🖨️ .stl</button></div>
-          <p style={{ color: '#7a6a58', fontSize: 10, marginTop: 10, marginBottom: 0, lineHeight: 1.4 }}>Souris : glisser = orbiter · molette = zoom.</p>
-        </div>
-      )}
+      </div>}
+      <div style={{ ...barStyle, bottom: 16, left: fileLeft, transform: 'translateX(-50%)', maxWidth: 'calc(100vw - 24px)' }}>
+        <label style={{ ...barBtn(false), background: 'rgba(120,220,200,0.18)', borderColor: 'rgba(120,220,200,0.5)' }} title={`STL, OBJ, GLB, PLY, 3MF ou SVG. ${mode === 'organic' ? "L'objet devient le corps : il reçoit relief, coque, ajours et déformations." : mode === 'morph' ? "L'objet prend la place de la pâte : il est répliqué et déformé." : "L'objet prend la place de la pâte : il se sculpte."}`}>
+          📥{narrow ? '' : ` Importer${mode === 'morph' ? ' à métamorphoser' : mode === 'sculpt' ? ' à sculpter' : ' comme corps'}`}
+          <input type="file" accept={IMPORT_ACCEPT} aria-label="Importer un objet 3D" onChange={(e) => { onImport(e.target.files?.[0] ?? null); e.currentTarget.value = '' }} style={{ display: 'none' }} />
+        </label>
+        <button onClick={() => setPop(pop === 'proj' ? null : 'proj')} aria-expanded={pop === 'proj'} style={barBtn(pop === 'proj')} title="Enregistrer, rouvrir ou partager les réglages d'une pièce">💾{narrow ? '' : ' Projets'}</button>
+        <span style={{ width: 1, alignSelf: 'stretch', background: 'rgba(255,255,255,0.18)', margin: '0 2px' }} />
+        <button onClick={exportPng} style={barBtn()} title="Image de la vue">📸{narrow ? '' : ' PNG'}</button>
+        <button onClick={() => { exportRef.current = 'glb' }} style={barBtn()} title="Maillage avec ses couleurs">🗿 .glb</button>
+        <button onClick={() => { exportRef.current = 'stl' }} style={barBtn()} title="Maillage pour impression 3D">🖨️ .stl</button>
+        <button onClick={() => { recording ? recCtl.current?.stop() : recCtl.current?.start() }} style={barBtn(recording, '255,40,60')} title="Enregistrer la vue en vidéo (WebM)">{recording ? '⏹' : '🔴'}{narrow ? '' : recording ? ' Arrêter' : ' Vidéo'}</button>
+      </div>
+      {!narrow && <div style={{ position: 'absolute', right: 20, top: 66, zIndex: 9, fontSize: 10, color: bgMode === 'studio' ? '#6f6a62' : '#8a8a8a', pointerEvents: 'none', textAlign: 'right', lineHeight: 1.4 }}>{mode === 'sculpt' ? 'clic gauche : sculpter · clic droit : tourner' : 'glisser : tourner'} · molette : zoom</div>}
     </div>
   )
 }
 
 function downloadBlob(blob: Blob, name: string) { const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1500) }
 const selStyle: React.CSSProperties = { width: '100%', background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', padding: 8, borderRadius: 6, cursor: 'pointer', fontWeight: 600, fontSize: 13 }
+const barStyle: React.CSSProperties = { position: 'absolute', zIndex: 10, display: 'flex', gap: 6, alignItems: 'center', background: 'rgba(12,9,8,0.88)', padding: 7, borderRadius: 14, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,140,60,0.22)', boxShadow: '0 8px 24px rgba(0,0,0,0.4)', color: '#ece2d8' }
+const popStyle: React.CSSProperties = { position: 'absolute', zIndex: 12, boxSizing: 'border-box', background: 'rgba(12,9,8,0.94)', padding: 14, borderRadius: 14, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,140,60,0.3)', boxShadow: '0 10px 30px rgba(0,0,0,0.5)', color: '#ece2d8' }
 const rngStyle: React.CSSProperties = { width: '100%', accentColor: '#ff8c3c' }
 const sect: React.CSSProperties = { borderTop: '1px solid rgba(255,255,255,0.12)', padding: '8px 0 2px', marginBottom: 4 }
 const sum: React.CSSProperties = { fontSize: 11, color: '#6fe0c8', textTransform: 'uppercase', letterSpacing: 1, cursor: 'pointer', marginBottom: 8, userSelect: 'none' }
