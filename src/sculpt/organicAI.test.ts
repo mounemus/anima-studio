@@ -119,6 +119,11 @@ describe('ornament, surface perforations and look : the wider vocabulary of the 
     expect(s.poreJitter).toBe(1); expect(s.open).toBe(0.7); expect(s.seed).toBe(9999)
     expect(s.petals).toBe(16); expect(s.curl).toBe(0); expect(s.stamens).toBe(40)
   })
+  it('clamps the generative-design options too', () => {
+    expect(sanitiseOrganic({ rim: 9, poreGrade: -7, layers: 5, layerTwist: 99, ruffle: 3, ruffleCount: 100 })).toEqual({ rim: 0.2, poreGrade: -1, layers: 2, layerTwist: 2, ruffle: 0.2, ruffleCount: 16 })
+    expect(sanitiseOrganic({ layers: 0, ruffleCount: 1, rim: -1 })).toEqual({ layers: 1, ruffleCount: 3, rim: 0 })
+    expect(sanitiseOrganic({ rim: 'x', layers: NaN } as never)).toEqual({})
+  })
   it('never lets the model pick « ma forme » (it needs a source mesh)', () => {
     expect(sanitiseOrganic({ form: 'mesh' }).form).toBeUndefined()
     expect(sanitiseOrganic({ form: 'fleur', pore: 'alveoles', relief: 'polypes' })).toEqual({ form: 'fleur', pore: 'alveoles', relief: 'polypes' })
@@ -139,6 +144,12 @@ describe('ornament, surface perforations and look : the wider vocabulary of the 
     ['gourde cannelée', { form: 'gourde', relief: 'cannelures' }],
     ['corail cerveau en méandres', { relief: 'meandres' }],
     ['panneau érodé', { form: 'dalle', pore: 'cellules' }],
+    ['un bracelet', { form: 'anneau', pore: 'alveoles' }],
+    ['un tore lisse', { form: 'tore' }],
+    ['une lampe en hyphes', { pore: 'alveoles', poreGrade: 0.55 }],
+    ['une cage à double paroi', { layers: 2, pore: 'resille' }],
+    ['une coupe à volants', { ruffle: 0.1, open: 0.5 }],
+    ['un vase en résille à bord plein', { pore: 'resille', rim: 0.07 }],
   ]
   for (const [prompt, want] of cases) {
     it(`"${prompt}" → ${JSON.stringify(want)}, and it meshes`, () => {

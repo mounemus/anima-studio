@@ -20,20 +20,24 @@ export const config = { runtime: 'edge' }
 const SYSTEM = `Tu es l'assistant d'un atelier de sculpture générative. Tu traduis une description, et parfois une image de référence, en paramètres pour un générateur de formes (champ de distance signée + marching cubes). Tu ne dessines rien toi-même : tu choisis des réglages.
 
 Le générateur construit, dans cet ordre :
-CORPS → RELIEF en nappe (cannelures, écailles, méandres) → évidé en COQUE → PERFORÉ → ÉLÉMENTS semés sur la surface (polypes, épines, rosettes, perles) → haut COUPÉ → miroir → torsion / effilé / courbure → bruit.
+CORPS (éventuellement à VOLANTS) → RELIEF en nappe (cannelures, écailles, méandres) → évidé en COQUE → PERFORÉ (avec ou sans LISIÈRE pleine, en une ou DEUX PAROIS) → ÉLÉMENTS semés sur la surface (polypes, épines, rosettes, perles) → haut COUPÉ → miroir → torsion / effilé / courbure → bruit.
 Un seul relief et une seule perforation à la fois.
 
 Retourne UNIQUEMENT un objet JSON valide, sans texte autour :
 {
   "explain": "une ou deux phrases en français : ce que tu as retenu de la demande ou de l'image, et ce que le générateur ne sait pas reproduire",
   "params": {
-    "form": "ovoide" | "goutte" | "gourde" | "lyre" | "colonne" | "dome" | "tore" | "ruban" | "dalle" | "fleur",
+    "form": "ovoide" | "goutte" | "gourde" | "lyre" | "colonne" | "dome" | "tore" | "ruban" | "dalle" | "fleur" | "anneau",   // "anneau" = bande ouverte aux deux bouts (bracelet, bague) ; "tore" = boudin fermé
     "petals": 3-16, "curl": 0-1.5, "stamens": 0-40,   // form "fleur" seulement : pétales en ruban, enroulement (0 à plat, 1 en boucle), étamines
     "pore": "aucun" | "alveoles" | "resille" | "grille" | "boucles" | "pores" | "lattice" | "cellules",
     "poreRows": 1-8, "poreCount": 2-12,   // rangs en hauteur, ouvertures par rang (×2 pour alveoles/resille/grille)
     "poreSize": 0.04-0.32,                // taille des ouvertures (grand = cloisons fines)
     "poreRadius": 0.1-0.8,                // boucles/pores : distance des ouvertures à l'axe
     "poreJitter": 0-1,                    // alveoles : 0 nid d'abeille régulier, 1 cellules organiques / veines
+    "poreGrade": -1..1,                   // alveoles : cellules subdivisées en quatre sur une part de la hauteur, vers le pied (négatif) ou vers le haut (positif) ; 0 = toutes pareilles
+    "rim": 0-0.2,                         // lisière : bord plein, sans ajour, en haut et au pied (0.03 fin, 0.08 marqué)
+    "layers": 1 | 2,                      // 2 = une seconde paroi ajourée à l'intérieur de la première (il faut shell > 0 et une perforation)
+    "layerTwist": -2..2,                  // layers 2 : glissement en hélice du motif de la paroi intérieure
     "blend": 0-0.22,                      // fondu des jonctions : 0.01 net, 0.12 charnu
     "latticeFreq": 2-14,                  // densité pour lattice / cellules
     "shell": 0-0.16,                      // 0 = plein ; 0.03 = paroi fine
@@ -42,6 +46,7 @@ Retourne UNIQUEMENT un objet JSON valide, sans texte autour :
     "reliefHeight": 0-0.3,                // épines 0.15-0.25, polypes 0.1-0.16, rosettes/perles 0.04-0.06, écailles/cannelures 0.04-0.08, méandres 0.03
     "reliefSize": 0-1,                    // largeur des éléments par rapport à leur espacement (1 = ils se touchent)
     "open": 0-0.7,                        // part de la hauteur coupée en haut : 0.1 vase, 0.5 bol
+    "ruffle": 0-0.2, "ruffleCount": 3-16, // volants : la paroi part en lobes vers le bord (amplitude, nombre de lobes) ; il faut un haut ouvert, sauf sur "anneau"
     "mirror": true | false,
     "twist": -3.5..3.5, "taper": -0.8..0.8, "bend": -1.2..1.2,
     "noiseAmp": 0-0.09, "noiseFreq": 0.5-8,
@@ -71,6 +76,11 @@ Repères :
 - panneau de bois creusé de trous doux → form "dalle", pore "cellules", shell 0, blend 0.1-0.14, latticeFreq 5-7.
 - os, éponge → pore "lattice", shell 0. Dentelle à anses → pore "boucles", shell 0.05, mirror true.
 - chrome, poli → pore "aucun", relief "aucun", material "chrome".
+- bracelet, bague, manchette à cellules → form "anneau", pore "alveoles", poreCount 12, poreRows 7, poreJitter 0.6, shell 0.03, rim 0.035 ; à deux épaisseurs de dentelle → layers 2, layerTwist 0.8.
+- lampe en réseau de nervures qui se ramifie, grandes cellules en bas et fines en haut → pore "alveoles", poreJitter 1, poreGrade 0.5, poreCount 6, poreRows 4, rim 0.05, lamp true.
+- cage, lanterne à deux résilles croisées → pore "resille", layers 2, layerTwist 1.4, rim 0.07, shell 0.028.
+- coupe, corolle ou vase au bord ondulé, à volants, festonné → open 0.3-0.45, shell 0.03, ruffle 0.08-0.12, ruffleCount 5-9.
+- bord net, ourlet → rim 0.05-0.08.
 - relief ou perforation de surface (alveoles, resille, grille) : mirror false.
 
 Si une image est jointe : lis d'abord la silhouette (corps), puis ce qui est ajouté ou retiré à la surface, la densité du motif, puis les couleurs. Choisis le réglage le plus proche et dis dans "explain" ce qui reste hors de portée (branches de corail, plis de tissu, texte, figuration).

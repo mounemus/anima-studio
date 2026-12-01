@@ -26,7 +26,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, ORG_PRESETS, reliefCount, isScattered, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
 import { textToOrganic, sanitiseOrganic, sanitiseLook, organicApiError, ORG_AI_HINTS, PALETTES, type OrgLook } from './organicAI'
 import { paletteColors } from './shade'
-import { importFile, geomToData, type MeshData } from '../morpho/imports'
+import { importFile, geomToData, dataToGeom, IMPORT_ACCEPT, type MeshData } from '../morpho/imports'
 import { type FinishStats } from './finish'
 import { makeProject, saveProject, loadProject, listProjects, deleteProject, projectToBlob, projectFromFile, type SculptProject, type ProjectMeta } from './project'
 
@@ -37,6 +37,7 @@ const FINGER_CHAINS = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [0, 9, 10, 11, 12], [0,
 const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
 const SUBDIV = 14         // icosphere detail → ~2300 welded verts (sculptable)
 const MCAP = 800          // metamorphose instance cap
+const MORPH_TRIS = 5_000_000   // triangles affichés au plus : un objet lourd a moins de copies
 
 type Tool = 'grab' | 'push' | 'pinch' | 'inflate' | 'smooth' | 'stipple' | 'cells' | 'groove'
 const FORM_TOOLS: Tool[] = ['grab', 'push', 'pinch', 'inflate', 'smooth']
@@ -158,6 +159,9 @@ export function SculptStudio() {
   const captureRef = useRef(false)                        // capture la pâte courante comme corps source
   const [orgSourceName, setOrgSourceName] = useState('')
   const [orgSourceVer, setOrgSourceVer] = useState(0)     // change ⇒ régénère
+  // Objet importé qui remplace la pâte : il se sculpte et se réplique (Métamorphoser).
+  const clayImportRef = useRef<{ data: MeshData; name: string } | null>(null)
+  const [clayName, setClayName] = useState('')           // '' = la boule de pâte
 
   const doSaveProject = () => {
     const p = makeProject(projName, { org, orgSmooth, mainOnly, material, colorA, colorB, colorC, lamp, sourceName: orgSourceName || undefined, source: orgSourceRef.current })
@@ -190,6 +194,8 @@ export function SculptStudio() {
     setStatus(`Import de ${f.name}…`)
     try {
       const { data, name, tris } = await importFile(f)
+      // Sculpter / Métamorphoser : l'objet prend la place de la pâte. Générative : il devient le corps.
+      if (mode !== 'organic') { clayImportRef.current = { data, name: `${name} · ${tris.toLocaleString('fr-FR')} tri` }; return }
       orgSourceRef.current = data
       setOrgSourceName(`${name} · ${tris.toLocaleString('fr-FR')} tri`)
       setOrgSourceVer((v) => v + 1)
@@ -399,6 +405,8 @@ export function SculptStudio() {
     // Gets its own PMREM environment so glossy glaze / chrome actually reflect something. ──
     const pmrem = new THREE.PMREMGenerator(renderer); let envTex: THREE.Texture | null = null
     try { envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture } catch { envTex = null }
+    // La pâte et les copies reflètent le même décor : sans lui un chrome est noir.
+    clayMat.envMap = envTex; clayMat.envMapIntensity = 0.3
     const orgMat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color('#ffffff'), vertexColors: true, roughness: 0.3, metalness: 0.1, clearcoat: 0.8, clearcoatRoughness: 0.16, side: THREE.DoubleSide, envMap: envTex, envMapIntensity: 1.1 })
     const orgMesh = new THREE.Mesh(new THREE.BufferGeometry(), orgMat); orgMesh.frustumCulled = false; orgMesh.visible = false; scene.add(orgMesh)
     orgMesh.castShadow = true; orgMesh.receiveShadow = true
@@ -449,10 +457,20 @@ export function SculptStudio() {
     }
 
     // Metamorphose instances (share the blob geometry so they reflect the sculpt live).
-    const instMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.2, side: THREE.DoubleSide, bumpMap: bumpTex, bumpScale: 0.6, displacementMap: bumpTex, displacementScale: 0, displacementBias: 0 })
+    // Pas de vertexColors : la géométrie n'a pas d'attribut de couleur, il vaudrait zéro et tout
+    // serait noir. La couleur de chaque copie vient de instanceColor, qui s'applique sans lui.
+    const instMat = new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.2, side: THREE.DoubleSide, envMap: envTex, envMapIntensity: 0.3, bumpMap: bumpTex, bumpScale: 0.6, displacementMap: bumpTex, displacementScale: 0, displacementBias: 0 })
+    // Une copie en miroir a ses faces retournées : le shader la prenait pour une face arrière
+    // et inversait sa normale, elle s'affichait presque noire. On lui dit que c'est un miroir.
+    instMat.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying float vMir;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\n#ifdef USE_INSTANCING\nvMir = determinant( mat3( instanceMatrix ) ) < 0.0 ? - 1.0 : 1.0;\n#else\nvMir = 1.0;\n#endif')
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vMir;')
+        .replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('gl_FrontFacing ? 1.0 : - 1.0', '( gl_FrontFacing ? 1.0 : - 1.0 ) * vMir'))
+    }
     // warpGeo : a deformed copy of the sculpted blob (generative deformers applied) used for
     // the metamorphose instances — keeps the editable blob geometry untouched.
-    const warpGeo = geo.clone()
+    let warpGeo = geo.clone()
     const inst = new THREE.InstancedMesh(warpGeo, instMat, MCAP)
     inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage); inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MCAP * 3), 3)
     inst.count = 0; inst.frustumCulled = false; inst.visible = false; scene.add(inst)
@@ -524,7 +542,20 @@ export function SculptStudio() {
     // ── Metamorphose : replicate + deform the sculpted blob ──
     const cA = new THREE.Color(), cB = new THREE.Color(), cTmp = new THREE.Color()
     const _rk = new THREE.Matrix4(), _mir = new THREE.Matrix4().makeScale(-1, 1, 1)
-    let lastSig = ''
+    let lastSig = '', capNote = ''
+    // La pâte change de maillage (objet importé, pièce générée adoptée, boule neuve) : tout ce
+    // qui est rangé par sommet repart de zéro — l'historique, et la copie déformée que les
+    // instances de la métamorphose affichent (elle gardait sinon l'ancienne topologie).
+    let foreign = false
+    const swapClay = (src: THREE.BufferGeometry, isForeign: boolean) => {
+      const old = blob.geometry
+      installSculptGeo(src)
+      blob.geometry = geo
+      if (old !== geo) old.dispose()
+      past.length = 0; future = []
+      warpGeo.dispose(); warpGeo = geo.clone(); inst.geometry = warpGeo
+      lastSig = ''; foreign = isForeign
+    }
     // Generative deformers baked into warpGeo (twist around Y, taper, 3D-noise displacement).
     const buildWarp = (dTwist: number, dTaper: number, dNoise: number, nScale: number, nType: NoiseType) => {
       const src = geo.getAttribute('position').array as Float32Array
@@ -583,11 +614,17 @@ export function SculptStudio() {
       const nodes = placement(p, tw, sp, cs)
       cA.set(p.colorA); cB.set(p.colorB)
       const bb = new THREE.Box3(), pv = new THREE.Vector3(), maxD = Math.max(1, p.morphStyle === 'fractal' ? p.depth : 4)
+      // Un objet importé peut peser 30 000 triangles : 800 copies ne s'afficheraient plus.
+      const tris = (warpGeo.getIndex()?.count ?? warpGeo.getAttribute('position').count) / 3
+      const cap = Math.max(12, Math.min(MCAP, Math.floor(MORPH_TRIS / Math.max(1, tris))))
+      const wanted = nodes.length * (p.mirror && p.morphStyle !== 'grid' ? 2 : 1)
+      const note = wanted > cap && cap < MCAP ? `Objet lourd (${Math.round(tris).toLocaleString('fr-FR')} triangles) : ${cap} copies affichées sur ${wanted}.` : ''
+      if (note !== capNote) { capNote = note; if (note) setStatus(note) }
       let idx = 0
       for (const node of nodes) {
         const variants = p.mirror && p.morphStyle !== 'grid' ? [node.mat, new THREE.Matrix4().multiplyMatrices(_mir, node.mat)] : [node.mat]
-        for (const mm of variants) { if (idx >= MCAP) break; inst.setMatrixAt(idx, mm); cTmp.copy(cA).lerp(cB, clamp(0, 1, node.d / maxD)); inst.setColorAt(idx, cTmp); pv.setFromMatrixPosition(mm); bb.expandByPoint(pv); idx++ }
-        if (idx >= MCAP) break
+        for (const mm of variants) { if (idx >= cap) break; inst.setMatrixAt(idx, mm); cTmp.copy(cA).lerp(cB, clamp(0, 1, node.d / maxD)); inst.setColorAt(idx, cTmp); pv.setFromMatrixPosition(mm); bb.expandByPoint(pv); idx++ }
+        if (idx >= cap) break
       }
       inst.count = idx; inst.instanceMatrix.needsUpdate = true; if (inst.instanceColor) inst.instanceColor.needsUpdate = true
       if (idx > 0) { const c = bb.getCenter(new THREE.Vector3()), sz = bb.getSize(new THREE.Vector3()); const ext = Math.max(sz.x, sz.y, sz.z, 1); const sc = 3.4 / (ext + 1.6); inst.scale.setScalar(sc); inst.position.set(-c.x * sc, -c.y * sc, -c.z * sc) }
@@ -597,7 +634,7 @@ export function SculptStudio() {
       const p = paramsRef.current
       let merged: THREE.BufferGeometry | null
       if (p.mode === 'organic') { const og = orgMesh.geometry; merged = og.getAttribute('position')?.count ? og.clone() : null; if (!merged) { setStatus('Rien à exporter — génère d\'abord une forme.'); return } }
-      else if (p.mode === 'morph' && inst.count > 0) { const geoms: THREE.BufferGeometry[] = []; const m4 = new THREE.Matrix4(); const n = Math.min(inst.count, 400); for (let i = 0; i < n; i++) { inst.getMatrixAt(i, m4); const g = warpGeo.clone().applyMatrix4(m4); geoms.push(g) } merged = mergeGeometries(geoms, false); geoms.forEach((g) => g.dispose()) }
+      else if (p.mode === 'morph' && inst.count > 0) { const geoms: THREE.BufferGeometry[] = []; const m4 = new THREE.Matrix4(); const wt = (warpGeo.getIndex()?.count ?? warpGeo.getAttribute('position').count) / 3; const n = Math.min(inst.count, 400, Math.max(1, Math.floor(3_000_000 / Math.max(1, wt)))); for (let i = 0; i < n; i++) { inst.getMatrixAt(i, m4); const g = warpGeo.clone().applyMatrix4(m4); geoms.push(g) } merged = mergeGeometries(geoms, false); geoms.forEach((g) => g.dispose()) }
       else merged = geo.clone()
       if (!merged) { setStatus('Export impossible.'); return }
       if (fmt === 'stl') { const stl = new STLExporter().parse(new THREE.Mesh(merged, new THREE.MeshStandardMaterial()), { binary: false }); downloadBlob(new Blob([stl], { type: 'model/stl' }), `sculpt-${Date.now()}.stl`); merged.dispose(); setStatus('Export STL.') }
@@ -628,10 +665,10 @@ export function SculptStudio() {
       const p = paramsRef.current
       const nowT = performance.now(), dt = clamp(0.001, 0.05, (nowT - lastT) / 1000); lastT = nowT
       if (exportRef.current) { doExport(exportRef.current); exportRef.current = null }
-      if (resetRef.current) { pushHistory(); (posAttr.array as Float32Array).set(rest); posAttr.needsUpdate = true; geo.computeVertexNormals(); resetRef.current = false; setStatus('Boule de pâte réinitialisée.') }
+      if (resetRef.current) { resetRef.current = false; if (foreign) { swapClay(mergeVertices(new THREE.IcosahedronGeometry(1, SUBDIV)), false); setClayName(''); setStatus('Boule de pâte neuve.') } else { pushHistory(); (posAttr.array as Float32Array).set(rest); posAttr.needsUpdate = true; geo.computeVertexNormals(); setStatus('Boule de pâte réinitialisée.') } }
       if (undoRef.current) { undoRef.current = false; if (past.length) { future.push(new Float32Array(posAttr.array as Float32Array)); restore(past.pop()!); setStatus('↶ Annulé.') } else setStatus('Rien à annuler.') }
       if (redoRef.current) { redoRef.current = false; if (future.length) { past.push(new Float32Array(posAttr.array as Float32Array)); restore(future.pop()!); setStatus('↷ Refait.') } else setStatus('Rien à refaire.') }
-      { const m = MATERIALS.find((x) => x.kind === p.material)!; clayMat.metalness = m.metal; clayMat.roughness = m.rough; clayMat.color.set(p.colorA) }
+      { const m = MATERIALS.find((x) => x.kind === p.material)!; clayMat.metalness = m.metal; clayMat.roughness = m.rough; clayMat.color.set(p.colorA); clayMat.envMapIntensity = m.metal > 0.2 ? 1.1 : 0.3 }
       // Reinforced texture : stronger bump (fine shading) + real geometry displacement
       // (silhouette relief), both driven by the depth slider. displacementBias centres the
       // grey (128) canvas so flat areas don't inflate.
@@ -666,13 +703,20 @@ export function SculptStudio() {
         adoptRef.current = false
         const src = orgMesh.geometry
         if (src.getAttribute('position')?.count) {
-          const old = blob.geometry
-          installSculptGeo(src.clone())
-          blob.geometry = geo
-          if (old !== geo) old.dispose()
-          past.length = 0; future = []
-          setStatus(`Forme adoptée — ${V.toLocaleString('fr-FR')} sommets sculptables. Travaille-la à la main ou à la souris.`)
-        } else setStatus('Génère d\'abord une forme avant de la sculpter.')
+          swapClay(src.clone(), true)
+          setClayName(`pièce générée · ${V.toLocaleString('fr-FR')} sommets`)
+          setStatus(`Forme adoptée — ${V.toLocaleString('fr-FR')} sommets. ${p.mode === 'morph' ? 'Elle est répliquée et déformée.' : 'Travaille-la à la main ou à la souris.'}`)
+        } else setStatus('Génère d\'abord une forme avant de la reprendre.')
+      }
+      // Objet importé : il devient la pâte, donc la forme que Métamorphoser réplique.
+      if (clayImportRef.current) {
+        const { data, name } = clayImportRef.current
+        clayImportRef.current = null
+        try {
+          swapClay(dataToGeom(data), true)
+          setClayName(name)
+          setStatus(`${name} importé — ${p.mode === 'morph' ? 'répliqué et déformé par la métamorphose' : 'il se sculpte comme la pâte'}.`)
+        } catch (e) { setStatus(`Import impossible : ${(e as Error).message}`) }
       }
       if (p.mode === 'organic') {
         const m = MATERIALS.find((x) => x.kind === p.material)!
@@ -855,7 +899,11 @@ export function SculptStudio() {
             <button onClick={() => setMode('morph')} style={{ ...selStyle, flex: 1, background: mode === 'morph' ? 'rgba(255,140,60,0.3)' : 'rgba(255,255,255,0.08)', borderColor: mode === 'morph' ? 'rgba(255,140,60,0.6)' : 'rgba(255,255,255,0.18)' }}>🧬 Métamorphoser</button>
           </div>
           <button onClick={() => setMode('organic')} style={{ ...selStyle, marginBottom: 6, background: mode === 'organic' ? 'rgba(120,220,200,0.28)' : 'rgba(255,255,255,0.08)', borderColor: mode === 'organic' ? 'rgba(120,220,200,0.6)' : 'rgba(255,255,255,0.18)' }} title="Génère des formes organiques-paramétriques continues : coques perforées, boucles, lattices — impossibles à obtenir par réplication d'instances.">🪸 Générative (organique paramétrique)</button>
-          <button onClick={() => setHandsPaused((v) => !v)} style={{ ...selStyle, marginBottom: 10, background: handsPaused ? 'rgba(90,200,255,0.28)' : 'rgba(255,255,255,0.08)', borderColor: handsPaused ? '#5ac8ff' : 'rgba(255,255,255,0.18)' }} title="Fige le suivi des mains : la caméra n'agit plus sur la matière. Orbite, cadrage, souris et curseurs restent actifs.">{handsPaused ? '▶ Reprendre les mains' : '⏸ Pause des mains (figer la sculpture)'}</button>
+          <button onClick={() => setHandsPaused((v) => !v)} style={{ ...selStyle, marginBottom: 6, background: handsPaused ? 'rgba(90,200,255,0.28)' : 'rgba(255,255,255,0.08)', borderColor: handsPaused ? '#5ac8ff' : 'rgba(255,255,255,0.18)' }} title="Fige le suivi des mains : la caméra n'agit plus sur la matière. Orbite, cadrage, souris et curseurs restent actifs.">{handsPaused ? '▶ Reprendre les mains' : '⏸ Pause des mains (figer la sculpture)'}</button>
+          <label style={{ ...selStyle, display: 'block', textAlign: 'center', boxSizing: 'border-box', marginBottom: 10, background: 'rgba(120,220,200,0.16)', borderColor: 'rgba(120,220,200,0.45)' }} title="STL, OBJ, GLB, PLY, 3MF ou SVG. Dans Sculpter et Métamorphoser, l'objet prend la place de la pâte : il se sculpte et se réplique. Dans Générative, il devient le corps qui reçoit relief, coque, ajours et déformations.">
+            📥 Importer un objet 3D{mode === 'morph' ? ' à métamorphoser' : mode === 'sculpt' ? ' à sculpter' : ' comme corps'}
+            <input type="file" accept={IMPORT_ACCEPT} onChange={(e) => { onImport(e.target.files?.[0] ?? null); e.currentTarget.value = '' }} style={{ display: 'none' }} />
+          </label>
 
           {mode === 'sculpt' && <>
             <div style={{ fontSize: 10, color: '#ffcf9a', marginBottom: 10, lineHeight: 1.35, background: 'rgba(255,140,0,0.08)', padding: 7, borderRadius: 6 }}>☝️ <b>Pince</b> pouce+index pour toucher la pâte, puis <b>bouge le doigt</b> pour la travailler. Deux mains = deux outils.<br />🖱️/👆 <b>Sans caméra</b> : 1 doigt / clic gauche = <b>sculpter</b> · clic droit ou 2 doigts = <b>tourner + zoom</b>.</div>
@@ -874,7 +922,14 @@ export function SculptStudio() {
           </>}
 
           {mode === 'morph' && <>
-            <div style={{ fontSize: 10, color: '#ffcf9a', marginBottom: 10, lineHeight: 1.35, background: 'rgba(255,140,0,0.08)', padding: 7, borderRadius: 6 }}>✋ Ta forme sculptée est répliquée + déformée. <b>Écarte</b> les mains = déploie · <b>hauteur</b> = torsion. Ou règle aux curseurs.</div>
+            <div style={{ fontSize: 10, color: '#ffcf9a', marginBottom: 10, lineHeight: 1.35, background: 'rgba(255,140,0,0.08)', padding: 7, borderRadius: 6 }}>✋ La forme (pâte sculptée, objet importé ou pièce générée) est répliquée + déformée. <b>Écarte</b> les mains = déploie · <b>hauteur</b> = torsion. Ou règle aux curseurs.</div>
+            <Field label="Forme à répliquer">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                <button onClick={() => { adoptRef.current = true }} disabled={orgTris === 0} style={{ ...selStyle, fontSize: 11, padding: 7, opacity: orgTris === 0 ? 0.5 : 1 }} title="Prend la dernière pièce du mode Générative comme forme à répliquer.">🪸 Pièce générée</button>
+                <button onClick={() => { resetRef.current = true }} style={{ ...selStyle, fontSize: 11, padding: 7 }} title="Revient à la boule de pâte.">⚪ Boule de pâte</button>
+              </div>
+              <p style={{ ...hint, color: '#a8f0e0', marginTop: 6 }}>Forme actuelle : {clayName || 'boule de pâte (sculpte-la dans « Sculpter »)'}. Pour un fichier : « Importer un objet 3D » ci-dessus.</p>
+            </Field>
             <Field label="Style de placement"><select value={morphStyle} onChange={(e) => setMorphStyle(e.target.value as MorphStyle)} style={selStyle}>{MORPH_STYLES.map((s) => <option key={s.kind} value={s.kind}>{s.label}</option>)}</select></Field>
             <label style={chkRow}><input type="checkbox" checked={handDrive} onChange={(e) => setHandDrive(e.target.checked)} style={{ accentColor: '#ff8c3c' }} /> ✋ Piloter aux mains</label>
             {morphStyle === 'grid' && <Field label={`Taille de la grille — ${gridN * 2 + 1}³`}><input type="range" min={0} max={4} step={1} value={gridN} onChange={(e) => setGridN(+e.target.value)} style={rngStyle} /></Field>}
@@ -932,13 +987,20 @@ export function SculptStudio() {
                 <p style={hint}>Couleurs : pétales = corps, étamines = relief, roue dentée = creux. Les rubans sont fins : monte la résolution (120 et plus) pour des bords nets.</p>
               </>}
               {org.form !== 'fleur' && <Field label={`Ouverture du haut — ${org.open === 0 ? 'fermé' : Math.round(org.open * 100) + ' %'}`}><input type="range" min={0} max={0.7} step={0.01} value={org.open} onChange={(e) => setOrgP('open', +e.target.value)} style={rngStyle} /></Field>}
+              {org.form !== 'fleur' && <>
+                <Field label={`Volants du bord — ${org.ruffle === 0 ? 'aucun' : org.ruffle.toFixed(3)}`}><input type="range" min={0} max={0.2} step={0.005} value={org.ruffle} onChange={(e) => setOrgP('ruffle', +e.target.value)} style={rngStyle} /></Field>
+                {org.ruffle > 0 && <>
+                  <Field label={`Lobes — ${org.ruffleCount}`}><input type="range" min={3} max={16} step={1} value={org.ruffleCount} onChange={(e) => setOrgP('ruffleCount', +e.target.value)} style={rngStyle} /></Field>
+                  <p style={hint}>La paroi part en lobes de la mi-hauteur jusqu'au bord{org.form === 'anneau' ? ' (sur toute la bande pour un anneau)' : ''}. {org.open === 0 && org.form !== 'anneau' ? 'Ouvre le haut pour voir le bord onduler.' : ''}</p>
+                </>}
+              </>}
               {/* Ces deux actions basculent elles-mêmes le corps sur « Ma forme ». */}
               <Field label="Partir de MA forme (sculptée ou importée)">
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
                   <button onClick={() => { captureRef.current = true }} style={{ ...selStyle, fontSize: 11, padding: 7, background: 'rgba(255,140,60,0.18)', borderColor: 'rgba(255,140,60,0.45)' }} title="Prend la pâte actuellement sculptée comme corps : elle reçoit relief, coque, perforations et déformations.">🖐️ Ma pâte</button>
-                  <label style={{ ...selStyle, fontSize: 11, padding: 7, display: 'block', textAlign: 'center', background: 'rgba(120,220,200,0.18)', borderColor: 'rgba(120,220,200,0.45)', boxSizing: 'border-box' }} title="STL, OBJ ou SVG. Le modèle est recentré, mis à l'échelle, puis converti en champ de distance signée (grille 56³).">
+                  <label style={{ ...selStyle, fontSize: 11, padding: 7, display: 'block', textAlign: 'center', background: 'rgba(120,220,200,0.18)', borderColor: 'rgba(120,220,200,0.45)', boxSizing: 'border-box' }} title="STL, OBJ, GLB, PLY, 3MF ou SVG. Le modèle est recentré, mis à l'échelle, puis converti en champ de distance signée (grille 56³).">
                     📥 Importer
-                    <input type="file" accept=".stl,.obj,.svg" onChange={(e) => { onImport(e.target.files?.[0] ?? null); e.currentTarget.value = '' }} style={{ display: 'none' }} />
+                    <input type="file" accept={IMPORT_ACCEPT} onChange={(e) => { onImport(e.target.files?.[0] ?? null); e.currentTarget.value = '' }} style={{ display: 'none' }} />
                   </label>
                 </div>
                 {orgSourceName && <p style={{ ...hint, color: '#a8f0e0' }}>✓ Source : {orgSourceName}{org.form === 'mesh' ? '' : ' (choisis « Ma forme » comme corps pour l\'utiliser)'}</p>}
@@ -971,6 +1033,15 @@ export function SculptStudio() {
                 {(org.pore === 'pores' || org.pore === 'boucles') && <Field label={`Écartement à l'axe — ${org.poreRadius.toFixed(2)}`}><input type="range" min={0.1} max={0.8} step={0.02} value={org.poreRadius} onChange={(e) => setOrgP('poreRadius', +e.target.value)} style={rngStyle} /></Field>}
               </>}
               {(org.pore === 'lattice' || org.pore === 'cellules') && <Field label={`Densité du réseau — ${org.latticeFreq.toFixed(1)}`}><input type="range" min={2} max={14} step={0.5} value={org.latticeFreq} onChange={(e) => setOrgP('latticeFreq', +e.target.value)} style={rngStyle} /></Field>}
+              {org.pore !== 'aucun' && <>
+                {org.pore === 'alveoles' && <Field label={`Subdivision des cellules — ${Math.abs(org.poreGrade) < 0.03 ? 'aucune' : `${org.poreGrade > 0 ? 'vers le haut' : 'vers le pied'} (${Math.round(Math.abs(org.poreGrade) * 100)} %)`}`}><input type="range" min={-1} max={1} step={0.05} value={org.poreGrade} onChange={(e) => setOrgP('poreGrade', +e.target.value)} style={rngStyle} /></Field>}
+                <Field label={`Bord plein (lisière) — ${org.rim === 0 ? 'aucun' : org.rim.toFixed(3)}`}><input type="range" min={0} max={0.2} step={0.005} value={org.rim} onChange={(e) => setOrgP('rim', +e.target.value)} style={rngStyle} /></Field>
+                <label style={chkRow} title="Une seconde paroi ajourée à l'intérieur de la première, réunies par leurs lisières. Il faut une coque."><input type="checkbox" checked={org.layers >= 2} onChange={(e) => setOrgP('layers', e.target.checked ? 2 : 1)} style={{ accentColor: '#6fe0c8' }} /> 🧅 Deux parois emboîtées</label>
+                {org.layers >= 2 && <>
+                  <Field label={`Glissement de la paroi intérieure — ${org.layerTwist.toFixed(2)}`}><input type="range" min={-2} max={2} step={0.05} value={org.layerTwist} onChange={(e) => setOrgP('layerTwist', +e.target.value)} style={rngStyle} /></Field>
+                  <p style={{ ...hint, color: org.shell === 0 && org.form !== 'anneau' ? '#ffcf9a' : hint.color }}>{org.shell === 0 && org.form !== 'anneau' ? '⚠ Il faut une coque (épaisseur ci-dessous) : sur un corps plein, il n\'y a qu\'une paroi.' : 'La paroi intérieure prend la couleur des creux. Les deux tiennent par un bord plein en haut et au pied (0,06 au moins).'}</p>
+                </>}
+              </>}
               {(org.pore === 'grille' || org.pore === 'alveoles' || org.pore === 'resille') && <p style={hint}>Motif tracé sur la surface et percé droit à travers la paroi : bords nets, une seule pièce quel que soit le réglage. Il lui faut une coque (épaisseur ci-dessous).</p>}
             </details>
 

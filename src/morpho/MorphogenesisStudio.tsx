@@ -20,7 +20,7 @@ import { lerpGraph, crossGraph, sameStructure } from './morphospace'
 import { analyze, repair, type MeshStats } from './mesh'
 import { PRESETS } from './presets'
 import { textToGraph, llmToGraph, applyCommand, QUICK_COMMANDS, EXAMPLE_PROMPTS, type Built } from './assistant'
-import { importFile } from './imports'
+import { importFile, IMPORT_ACCEPT } from './imports'
 
 const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
 type MatKind = 'clay' | 'matte' | 'chrome' | 'gloss' | 'translucent'
@@ -261,7 +261,7 @@ export function MorphogenesisStudio() {
         <button onClick={redo} style={btn} title="Rétablir">↷</button>
         <button onClick={mutate} style={{ ...btn, borderColor: '#8b6df0' }}>🧬 Muter</button>
         <button onClick={computeHD} style={{ ...btn, borderColor: '#4fd1a5' }}>⬆ HD</button>
-        <input ref={importInputRef} type="file" accept=".stl,.obj,.svg" onChange={onImport} style={{ display: 'none' }} />
+        <input ref={importInputRef} type="file" accept={IMPORT_ACCEPT} onChange={onImport} style={{ display: 'none' }} />
         <button onClick={() => importInputRef.current?.click()} style={{ ...btn, borderColor: '#e6e05a' }} title="Importer un maillage STL/OBJ ou un contour SVG">⬇ Import</button>
         <button onClick={() => setRepairExport((v) => !v)} title="Avant export : souder les sommets, boucher les trous (maillage étanche imprimable) et lisser la surface" style={{ ...btn, borderColor: repairExport ? '#4fd1a5' : '#2a3140', background: repairExport ? '#16241f' : '#161a22', color: repairExport ? '#7ee7c0' : '#8a93a5' }}>{repairExport ? '🔧 Réparer & lisser ✓' : '🔧 Réparer & lisser'}</button>
         <button onClick={() => { exportRef.current = 'stl'; setGraph((g) => ({ ...g })) }} style={btn}>STL</button>

@@ -72,6 +72,12 @@ export function sanitiseOrganic(raw: Partial<OrganicParams> | null | undefined):
   const pt = num(o.petals); if (pt !== undefined) out.petals = Math.round(clamp(3, 16, pt))
   const cu = num(o.curl); if (cu !== undefined) out.curl = clamp(0, 1.5, cu)
   const st = num(o.stamens); if (st !== undefined) out.stamens = Math.round(clamp(0, 40, st))
+  const rm = num(o.rim); if (rm !== undefined) out.rim = clamp(0, 0.2, rm)
+  const pg = num(o.poreGrade); if (pg !== undefined) out.poreGrade = clamp(-1, 1, pg)
+  const ly = num(o.layers); if (ly !== undefined) out.layers = ly >= 1.5 ? 2 : 1
+  const lt = num(o.layerTwist); if (lt !== undefined) out.layerTwist = clamp(-2, 2, lt)
+  const rf = num(o.ruffle); if (rf !== undefined) out.ruffle = clamp(0, 0.2, rf)
+  const rc = num(o.ruffleCount); if (rc !== undefined) out.ruffleCount = Math.round(clamp(3, 16, rc))
   // Garde-fou de COMBINAISON : chaque valeur peut être dans ses bornes et l'ensemble
   // produire quand même du vide — des ouvertures plus larges que leur espacement se
   // rejoignent et sectionnent le corps entier. Le modèle ne peut pas anticiper cette
@@ -131,7 +137,8 @@ export function textToOrganic(prompt: string, seed = 0): { params: Partial<Organ
   else if (has('panneau', 'dalle', 'plaque', 'bas-relief', 'panel', 'mural', 'claustra')) { p.form = 'dalle'; why.push('panneau') }
   else if (has('vase', 'urne', 'amphore', 'lyre', 'buste', 'torse', 'corps', 'vessel', 'jarre', 'calice', 'silhouette')) { p.form = 'lyre'; why.push('corps en lyre') }
   else if (has('colonne', 'totem', 'tour', 'pilier', 'élancé', 'elance', 'column', 'obélisque', 'obelisque', 'stèle', 'stele', 'vertical')) { p.form = 'colonne'; why.push('colonne élancée') }
-  else if (has('anneau', 'tore', 'torus', 'donut', 'couronne', 'bague', 'cercle', 'bracelet')) { p.form = 'tore'; why.push('tore') }
+  else if (has('bracelet', 'manchette', 'jonc', 'bague', 'alliance', 'cuff', 'bangle')) { p.form = 'anneau'; p.shell = 0.03; p.rim = 0.035; p.mirror = false; why.push('anneau (bande ouverte)') }
+  else if (has('anneau', 'tore', 'torus', 'donut', 'couronne', 'cercle')) { p.form = 'tore'; why.push('tore') }
   else if (has('ruban', 'ribbon', 'nœud', 'noeud', 'knot', 'boucle infinie', 'vague', 'wave', 'flamme', 'plat')) { p.form = 'ruban'; why.push('ruban plat') }
   else if (has('œuf', 'oeuf', 'egg', 'ovale', 'ovoïde', 'ovoide', 'graine', 'seed', 'galet', 'cocon', 'bulbe', 'boule', 'sphère', 'sphere', 'oursin', 'urchin')) { p.form = 'ovoide'; why.push('ovoïde') }
 
@@ -154,6 +161,14 @@ export function textToOrganic(prompt: string, seed = 0): { params: Partial<Organ
   else if (has('cannel', 'côtel', 'cotel', 'godron', 'strié', 'strie', 'ribbed', 'flute', 'coquill')) { p.relief = 'cannelures'; p.reliefHeight = 0.05; p.reliefDensity = 0.4; p.reliefSize = 0.5; why.push('cannelures') }
   else if (has('méandre', 'meandre', 'cerveau', 'brain', 'labyrinth', 'sinueu')) { p.relief = 'meandres'; p.reliefHeight = 0.035; p.reliefDensity = 0.5; why.push('méandres') }
   if (p.relief && p.pore === undefined) { p.pore = 'aucun'; p.shell = p.relief === 'polypes' ? 0.04 : 0 }
+  // Un bracelet sans autre précision : des cellules, le motif pour lequel il est fait.
+  if (p.form === 'anneau' && p.pore === undefined) { p.pore = 'alveoles'; p.poreCount = 12; p.poreRows = 7; p.poreSize = 0.27; p.poreJitter = 0.6; p.blend = 0.012; why.push('cellules') }
+
+  // — ce qui vient des ateliers de design génératif : cellules subdivisées, parois doubles, lisière, volants —
+  if (has('hyphe', 'hyphae', 'subdivis', 'ramifi', 'nervures qui', 'cellules de plus en plus')) { p.pore = 'alveoles'; p.poreJitter = 1; p.poreGrade = has('vers le bas', 'vers le pied') ? -0.55 : 0.55; p.shell = p.shell || 0.03; p.rim = 0.05; p.poreCount = p.poreCount ?? 6; p.poreRows = p.poreRows ?? 4; p.poreSize = 0.28; p.blend = 0.014; p.mirror = false; why.push('cellules subdivisées') }
+  if (has('double couche', 'deux couches', 'double paroi', 'deux parois', 'double peau', 'emboît', 'emboit')) { p.layers = 2; p.layerTwist = 1; p.shell = p.shell || 0.028; if (p.pore === undefined || p.pore === 'aucun') { p.pore = 'resille'; p.poreCount = 8; p.poreRows = 6; p.poreSize = 0.24; p.blend = 0.01 } p.mirror = false; why.push('deux parois emboîtées') }
+  if (has('bord plein', 'lisière', 'lisiere', 'ourlet', 'bord net')) { p.rim = 0.07; why.push('lisière pleine') }
+  if (has('volant', 'froufrou', 'festonn', 'ruffle', 'ondulé', 'ondule')) { p.ruffle = 0.1; p.ruffleCount = 7; p.shell = p.shell || 0.03; if (p.form !== 'anneau' && p.open === undefined) p.open = 0.4; why.push('bord à volants') }
 
   // — ouverture / lumière —
   if (has('bol', 'coupe ', 'bowl')) { p.open = 0.5; p.shell = p.shell || 0.04; why.push('coupe ouverte') }
@@ -233,4 +248,4 @@ export function textToOrganic(prompt: string, seed = 0): { params: Partial<Organ
 }
 
 /** Vocabulary hint shown when nothing was recognised — so the box isn't a black one. */
-export const ORG_AI_HINTS = 'fleur mécanique · goutte · gourde · dôme · panneau · vase · totem · polypes · épines · rosettes · perles · écailles · cannelures · méandres · nid d\'abeille · résille · dentelle · os · corail · lampe · torsadé · effilé · dense · aéré · turquoise · porcelaine · bleu · lilas'
+export const ORG_AI_HINTS = 'fleur mécanique · goutte · gourde · dôme · panneau · vase · totem · polypes · épines · rosettes · perles · écailles · cannelures · méandres · nid d\'abeille · résille · dentelle · os · corail · bracelet · hyphes · double paroi · bord plein · volants · lampe · torsadé · effilé · dense · aéré · turquoise · porcelaine · bleu · lilas'

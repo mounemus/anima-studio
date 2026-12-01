@@ -207,7 +207,7 @@ export function plantElements(p: OrganicParams, anchors: Anchor[], spacing: numb
   const Ro = R * 0.82, rr = Math.min(Ro * 0.3, 0.02), Ri = Math.min(Ro * 0.6, Ro - 2 * vox), bored = Ri > 1.2 * vox
   const boreFrom = p.shell > 0.001 ? -(2 * p.shell + 0.04) : H - Math.min(H * 0.75, 0.14)
   // épines : cône à bout rond. Une pointe plus fine qu'une maille s'émiette (56 fragments mesurés).
-  const Rs = R * 0.55, rt = Math.min(Rs, Math.max(0.014, R * 0.12)), cosA = H / Math.hypot(H, Rs - rt)
+  const Rs = R * 0.55, rt = Math.min(Rs, Math.max(0.014, R * 0.12, 0.75 * vox)), cosA = H / Math.hypot(H, Rs - rt)
   const rp = R * 0.85, hc = Math.max(H - rp, -rp * 0.5)   // perles
 
   return (base) => (x, y, z) => {
