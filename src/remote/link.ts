@@ -66,23 +66,12 @@ export async function androidMajor(): Promise<number> {
   } catch { return 0 }
 }
 
-/** Depuis Android 17, une application ne joint les appareils du Wi-Fi qu'avec cette autorisation ; Chrome ne la
- *  demande pas de lui-même pour une liaison directe, et sans elle rien ne sort ni n'entre, sans message. */
-export const NEARBY = 'Paramètres du téléphone → Applications → Chrome → Autorisations → Appareils à proximité → Autoriser, puis ferme et rouvre Chrome.'
-
-/** Quoi faire après un échec. `hereIp` et `thereIp` : adresses locales en clair annoncées de chaque côté ;
- *  `android` : version d'Android de cet appareil (0 = autre chose, un PC par exemple) ; `lan` : autorisation
- *  « réseau local » que le navigateur donne au site. */
-export function advice({ sent, got, heard }: Tally, hereIp: number, thereIp: number, android: number, lan: string, relay: boolean): string {
+/** Quoi faire quand ni le direct ni le secours par le serveur n'ont abouti. `lan` : autorisation « réseau local »
+ *  que le navigateur donne au site. (Sur Android 17, autoriser « Appareils à proximité » à Chrome n'a pas débloqué
+ *  le direct lors de l'essai réel du 2026-11-30 : ne pas le conseiller.) */
+export function advice(lan: string): string {
   if (lan === 'denied') return "Ce site n'a pas le droit de joindre les appareils du réseau local : cadenas à gauche de l'adresse → Paramètres du site → Accès au réseau local → Autoriser, puis recharge."
-  // les deux se donnent leur adresse sur le Wi-Fi, celui-ci essaie, et rien ne passe dans aucun sens
-  if (!relay && hereIp > 0 && thereIp > 0 && sent > 0 && got === 0 && heard === 0) {
-    if (android >= 17) return `Android ${android} empêche Chrome de joindre les appareils du Wi-Fi tant qu'il n'y est pas autorisé. ${NEARBY}`
-    const wifi = "vérifie que les deux appareils sont sur le même Wi-Fi (pas un réseau « invité »)."
-    return android ? `Rien ne passe entre les deux appareils : ${wifi}`
-      : `Rien ne passe entre les deux appareils. Si le téléphone ou la tablette est sous Android 17 ou plus récent, Chrome doit y être autorisé : ${NEARBY} Sinon, ${wifi}`
-  }
-  return relay ? 'La liaison ne passe ni en direct ni par le relais.' : "Les deux appareils ne se joignent pas en direct sur ce réseau, et aucun relais n'est configuré."
+  return "Ni la liaison directe ni le secours par le serveur n'ont abouti : vérifie la connexion Internet des deux appareils, puis redemande un code."
 }
 
 export interface Tally { sent: number; got: number; heard: number }
@@ -182,7 +171,7 @@ export function relayLink(room: string, me: Side, on: { msg(raw: string): void; 
   }
 }
 
-function wire(pc: RTCPeerConnection, h: Handlers, relay: boolean, me: Side) {
+function wire(pc: RTCPeerConnection, h: Handlers, me: Side) {
   let ch: RTCDataChannel | null = null, dead = false, on = false, failed = '', lan = '?', android = 0
   let via: ReturnType<typeof relayLink> | null = null
   void androidMajor().then((v) => { android = v })
@@ -199,16 +188,14 @@ function wire(pc: RTCPeerConnection, h: Handlers, relay: boolean, me: Side) {
   }
   pc.addEventListener('connectionstatechange', () => {
     if (pc.connectionState !== 'failed') return
-    const ip = (sdp?: string) => addressKinds(sdp ?? '').ip
-    const why = advice(seen, ip(pc.localDescription?.sdp), ip(pc.remoteDescription?.sdp), android, lan, relay)
-    failed = `${why} ${diagnose(pc, seen, lan, android)}`
+    failed = `${advice(lan)} ${diagnose(pc, seen, lan, android)}`
     if (!via) close(failed)   // sinon le secours par le serveur tient la liaison, ou a jusqu'à son délai pour l'établir
   })
   /** Ouvre le secours par le serveur, en même temps que l'essai direct. Sans liaison au bout de 25 s : échec. */
   const backup = (room: string | null) => {
     if (!room || dead || via) return
     via = relayLink(room, me, { msg: h.onMsg, ready: up, lost: () => close('Liaison coupée.') })
-    setTimeout(() => { if (!on) close(failed || "Ni la liaison directe ni le relais du serveur n'ont abouti.") }, 25_000)
+    setTimeout(() => { if (!on) close(failed || advice(lan)) }, 25_000)
   }
   const link: Link = { send: (m) => { const s = JSON.stringify(m); if (ch?.readyState === 'open') ch.send(s); else if (via?.ready()) via.send(s) }, close: () => close() }
   return { link, attach, close, backup, isDead: () => dead, isOn: () => on }
@@ -221,7 +208,7 @@ export async function hostLink(h: Handlers & { onCode(code: string): void }): Pr
   let w: ReturnType<typeof wire> | null = null
   try {
     const net = await network(), pc = new RTCPeerConnection(net.config)
-    w = wire(pc, h, net.relay, 'pc')
+    w = wire(pc, h, 'pc')
     w.attach(pc.createDataChannel('digiart'))
     await pc.setLocalDescription(await pc.createOffer()); await gathered(pc)
     const { code } = await signal({ op: 'offer', sdp: pc.localDescription!.sdp })
@@ -261,7 +248,7 @@ export async function joinLink(code: string, h: Handlers): Promise<Link> {
     // sans relais, adresse locale cachée : on demande au navigateur de la donner, puis on refait la réponse avec elle
     const k = addressKinds(pc.localDescription!.sdp)
     if (!net.relay && k.ip === 0 && k.name > 0 && await revealLocalAddress()) { pc.close(); pc = await answerTo() }
-    const live = pc, lw = w = wire(live, h, net.relay, 'tel'); live.ondatachannel = (e) => lw.attach(e.channel)
+    const live = pc, lw = w = wire(live, h, 'tel'); live.ondatachannel = (e) => lw.attach(e.channel)
     await signal({ op: 'answer', code, sdp: live.localDescription!.sdp })
     lw.backup(roomOf(offer))
     setTimeout(() => { if (!lw.isOn()) lw.close('Le PC ne répond pas : son code est-il toujours affiché ?') }, 30_000)

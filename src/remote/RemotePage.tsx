@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { joinLink, androidMajor, NEARBY, type Link as Wire, type LinkState } from './link'
+import { joinLink, type Link as Wire, type LinkState } from './link'
 import { parseHello, padRect, padToView, moveCursor, type Hello, type Msg } from './protocol'
 import { devicePose, twoFinger } from '../spatial/tablet'
 import { codeFromSearch } from './Qr'
@@ -52,10 +52,7 @@ export function RemotePage() {
       onMsg: (raw) => { const h = parseHello(raw); if (h) setHello(h) },
     })
   }
-  useEffect(() => () => wire.current?.close(), [])
-  const [android, setAndroid] = useState(0)
-  useEffect(() => { void androidMajor().then(setAndroid) }, [])
-  // arrivé par le QR code : la liaison part toute seule, et le code quitte l'adresse (il ne sert qu'une fois)
+  useEffect(() => () => wire.current?.close(), [])  // arrivé par le QR code : la liaison part toute seule, et le code quitte l'adresse (il ne sert qu'une fois)
   const scanned = useRef(false)
   useEffect(() => {
     if (scanned.current || code.length !== 6) return
@@ -191,9 +188,6 @@ export function RemotePage() {
         <p style={{ margin: 0, fontSize: 12, lineHeight: 1.45, color: '#8d8d99' }}>
           Si le navigateur demande l'accès au <b>micro</b>, accepte : rien n'est écouté ni enregistré. Sans cet accord, il cache l'adresse de cet appareil sur le Wi-Fi et le PC ne peut pas le trouver.
         </p>
-        {android >= 17 && <p style={{ margin: 0, fontSize: 13, lineHeight: 1.45, color: '#ffd200' }}>
-          <b>Android {android}</b> : avant de relier, autorise Chrome à joindre les appareils du Wi-Fi, sinon rien ne passe : {NEARBY}
-        </p>}
         <input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" aria-label="Code à six chiffres affiché sur le PC" placeholder="000000"
           style={{ fontSize: 34, letterSpacing: 8, textAlign: 'center', padding: 12, borderRadius: 12, border: '1px solid rgba(255,255,255,0.25)', background: 'rgba(255,255,255,0.08)', color: '#fff', fontVariantNumeric: 'tabular-nums' }} />
         <button type="submit" disabled={code.length !== 6 || state === 'waiting'} style={{ ...btn, padding: 14, fontSize: 16, background: '#00f0ff', color: '#04121a', opacity: code.length === 6 && state !== 'waiting' ? 1 : 0.45 }}>
