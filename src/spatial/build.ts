@@ -26,6 +26,8 @@ export interface Obj {
   pts2?: P3[]
   /** Ruban : normale de la paume à chaque point (oriente le plat du ruban). */
   nrm?: P3[]
+  /** Trait au stylet : facteur d'épaisseur en chaque point (pression). Ignoré s'il n'y en a pas un par point. */
+  w?: number[]
   /** Rayon du trait / demi-largeur du ruban. */
   size: number
   section: Section
@@ -94,7 +96,8 @@ function sectionRing(section: Section): [number, number][] {
 
 /** Balaye une section le long de la courbe passant par `pts` : tube rond, barre carrée ou
  *  ruban plat, effilé aux bouts si `taper` > 0, fermé par deux fonds (maillage étanche). */
-export function sweep(pts: P3[], r: number, section: Section = 'round', taper = 0, normals?: P3[]): THREE.BufferGeometry {
+export function sweep(pts: P3[], r: number, section: Section = 'round', taper = 0, normals?: P3[], widths?: number[]): THREE.BufferGeometry {
+  const wide = widths && widths.length === pts.length && pts.length >= 2 ? widths : null
   if (pts.length < 2) {
     const s = new THREE.SphereGeometry(Math.max(1e-4, r), 14, 10)
     if (pts[0]) s.translate(pts[0][0], pts[0][1], pts[0][2])
@@ -116,7 +119,8 @@ export function sweep(pts: P3[], r: number, section: Section = 'round', taper = 
       U.crossVectors(frames.tangents[i], N)
       if (U.lengthSq() > 1e-6) { U.normalize(); W.crossVectors(U, frames.tangents[i]).normalize() } else U.copy(frames.normals[i])
     }
-    const ri = r * (1 - taper + taper * Math.sin(Math.PI * t))
+    let ri = r * (1 - taper + taper * Math.sin(Math.PI * t))
+    if (wide) { const u = t * (wide.length - 1), a = Math.floor(u), b = Math.min(wide.length - 1, a + 1); ri *= Math.max(0.05, wide[a] + (wide[b] - wide[a]) * (u - a)) }
     for (const [cu, cv] of ring) pos.push(P.x + (U.x * cu + W.x * cv) * ri, P.y + (U.y * cu + W.y * cv) * ri, P.z + (U.z * cu + W.z * cv) * ri)
   }
   for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
@@ -192,7 +196,7 @@ export function primitive(kind: Prim, a: P3, b: P3): THREE.BufferGeometry {
 
 export function buildGeometry(o: Obj): THREE.BufferGeometry | null {
   switch (o.kind) {
-    case 'stroke': return o.pts.length ? sweep(o.pts, o.size, o.section, o.taper, o.nrm) : null
+    case 'stroke': return o.pts.length ? sweep(o.pts, o.size, o.section, o.taper, o.nrm, o.w) : null
     case 'revolve': return revolve(o.pts, o.axisO ?? [0, 0, 0], o.axisD ?? [0, 1, 0], o.sides, o.sweep)
     case 'surface': return o.pts2 ? surface(o.pts, o.pts2) : null
     case 'prim': return o.pts.length >= 2 ? primitive(o.prim ?? 'sphere', o.pts[0], o.pts[1]) : null

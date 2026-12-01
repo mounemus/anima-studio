@@ -37,3 +37,26 @@ export function twoFinger(a0: Pt, b0: Pt, a1: Pt, b1: Pt): { dx: number; dy: num
 /** Épaisseur du trait selon la pression moyenne du stylet (0..1) : léger = plus fin, appuyé = plus épais.
  *  Un stylet sans capteur de pression annonce 0,5 : le trait garde alors l'épaisseur réglée. */
 export const pressureScale = (mean: number) => 0.55 + 0.9 * Math.max(0, Math.min(1, mean))
+
+/** Épaisseur du trait en un point selon la pression du stylet à cet instant : ×0,35 effleuré, ×1 à mi-pression
+ *  (ce qu'annonce un stylet sans capteur), ×1,65 appuyé à fond. Le trait a des pleins et des déliés. */
+export const pressureWidth = (p: number) => 0.35 + 1.3 * Math.max(0, Math.min(1, p))
+
+/** Largeurs lissées le long du trait (moyenne glissante 1-2-1, trois passes) : la main ne fait pas de bosses. */
+export function smoothWidths(w: number[]): number[] {
+  let a = w.slice()
+  for (let pass = 0; pass < 3 && a.length > 2; pass++) a = a.map((v, i) => (i === 0 || i === a.length - 1 ? v : (a[i - 1] + 2 * v + a[i + 1]) / 4))
+  return a.map((v) => Math.round(v * 100) / 100)   // deux décimales suffisent, et le projet enregistré reste léger
+}
+
+/** Les mêmes largeurs réparties sur `n` points : le trait a été nettoyé ou remplacé par une forme, ses pleins et
+ *  ses déliés restent à la même place le long du tracé. */
+export function stretch(w: number[], n: number): number[] {
+  if (w.length === n || !w.length) return w.slice(0, n)
+  if (n < 2 || w.length < 2) return Array.from({ length: n }, () => w[0])
+  return Array.from({ length: n }, (_, i) => { const t = (i / (n - 1)) * (w.length - 1), a = Math.floor(t), b = Math.min(w.length - 1, a + 1); return w[a] + (w[b] - w[a]) * (t - a) })
+}
+
+/** Gyroscope à embrayage : de combien tourner la vue entre deux poses de l'appareil. Mêmes sens que la vue qui suit
+ *  la tablette : se tourner vers la gauche fait tourner autour du dessin, coucher l'appareil mène vers la vue de dessus. */
+export const steerDelta = (prev: { heading: number; tilt: number }, cur: { heading: number; tilt: number }) => ({ yaw: -angleDiff(cur.heading, prev.heading), pitch: cur.tilt - prev.tilt })

@@ -24,7 +24,7 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js'
 import { pollHands, handClock, autoConnectLeap, leapWidthPerMm, isPinching, type LeapHand, type HandFrame } from '../senses/Leap'
 import { recognize, dehook, snapEnds, pathLen, handScale, depthFromScale, deadzone, type Guess } from './assist'
-import { devicePose, angleDiff, twoFinger, pressureScale } from './tablet'
+import { devicePose, angleDiff, twoFinger, pressureScale, pressureWidth, smoothWidths, stretch } from './tablet'
 import { hostLink, type Link as RemoteLink, type LinkState } from '../remote/link'
 import { parse as parseRemote, type Msg as RemoteMsg } from '../remote/protocol'
 import { Qr, pairUrl } from '../remote/Qr'
@@ -178,6 +178,7 @@ export function SpatialStudio() {
   // ───────── télécommande : une tablette ou un téléphone pilote cette page (tablette de dessin, souris, commande) ─────────
   const [remote, setRemote] = useState<{ state: LinkState; code?: string; note?: string }>({ state: 'off' })
   const remoteLink = useRef<RemoteLink | null>(null), remoteIn = useRef<(m: RemoteMsg | 'off') => void>(() => {})
+  const remoteLive = useRef({ on: false, shot: '' })   // télécommande reliée, et dernier aperçu qui lui a été envoyé
   const remoteHello = () => remoteLink.current?.send({ t: 'hello', aspect: window.innerWidth / window.innerHeight, tool: paramsRef.current.tool, tools: TOOLS.map(({ id, icon, label }) => ({ id, icon, label })) })
   const toggleRemote = () => {
     if (remote.state !== 'off') { remoteLink.current?.close(); return }
@@ -185,6 +186,7 @@ export function SpatialStudio() {
     void hostLink({
       onCode: (code) => setRemote((r) => ({ ...r, code })),
       onState: (state, note) => {
+        remoteLive.current = { on: state === 'on', shot: '' }
         if (state === 'off') { remoteIn.current('off'); setRemote({ state, note }) } else setRemote((r) => ({ ...r, state }))
         if (state === 'on') { remoteHello(); setStatus('Tablette reliée : elle pilote le pointeur et la vue de cette page.') }
       },
@@ -414,7 +416,7 @@ export function SpatialStudio() {
     // stylet n'a été vu), deux doigts zooment, déplacent et pivotent, un toucher bref choisit un objet.
     let drag: null | 'draw' | 'orbit' | 'pan' = null, lastPtr = { x: 0, y: 0 }
     const touches = new Map<number, { x: number; y: number; x0: number; y0: number; t0: number }>()
-    const pen = { down: false, pressure: 0, n: 0 }   // pression cumulée du trait en cours
+    const pen = { down: false, pressure: 0, n: 0, now: 0.5 }   // pression cumulée du trait en cours, et pression à l'instant
     let two: { a: { x: number; y: number }; b: { x: number; y: number }; spread: number; twist: number; zooming: boolean; turning: boolean; pivot: THREE.Vector3 } | null = null
     let multi = false, dropStroke = false             // geste à plusieurs doigts en cours ; trait à jeter (c'était un toucher ou un début de pincement)
     const ptrNdc = (e: { clientX: number; clientY: number }) => slots[2].ndc.set((e.clientX / window.innerWidth) * 2 - 1, -((e.clientY / window.innerHeight) * 2 - 1))
@@ -445,7 +447,7 @@ export function SpatialStudio() {
       try { el.setPointerCapture?.(e.pointerId) } catch { /* pointeur déjà relâché */ }
       if (e.pointerType === 'pen') {
         // un stylet est là : il dessine, les doigts ne servent plus qu'à manier l'espace
-        pen.down = true; pen.pressure = e.pressure || 0.5; pen.n = 1
+        pen.down = true; pen.pressure = pen.now = e.pressure || 0.5; pen.n = 1
         touches.clear(); two = null
         if (paramsRef.current.fingerDraws) setFingerDraws(false)
       }
@@ -474,7 +476,7 @@ export function SpatialStudio() {
         }
         return
       }
-      if (e.pointerType === 'pen' && pen.down) { pen.pressure += e.pressure || 0.5; pen.n++ }
+      if (e.pointerType === 'pen' && pen.down) { pen.now = e.pressure || 0.5; pen.pressure += pen.now; pen.n++ }
       const dx = e.clientX - lastPtr.x, dy = e.clientY - lastPtr.y; lastPtr = { x: e.clientX, y: e.clientY }
       ptrNdc(e); slots[2].scr = { x: e.clientX, y: e.clientY }
       if (drag === 'orbit') { orbitBy(dx * 0.006, dy * 0.006, dragPivot); viewGoal = null }
@@ -518,17 +520,15 @@ export function SpatialStudio() {
       orbitBy(dYaw * 0.22, dTilt * 0.22, gy.pivot); gy.last += angleDiff(gy.heading, gy.last) * 0.22   // un cinquième du chemin par image : pas de saut
     }
     // ───────── télécommande : la tablette ou le téléphone pilote la case 2, comme la souris et le stylet ─────────
-    const rem = { down: false, hover: false, navAt: 0, pivot: new THREE.Vector3() }
+    const rem = { down: false, hover: false, navAt: 0, pivot: new THREE.Vector3(), inbox: [] as Extract<RemoteMsg, { t: 'ptr' }>[], seenAt: 0, shotAt: 0 }
     const remAt = (m: { x: number; y: number }) => ({ clientX: m.x * window.innerWidth, clientY: m.y * window.innerHeight })
     const remPoint = (m: { x: number; y: number }) => { const e = remAt(m); ptrNdc(e); slots[2].scr = { x: e.clientX, y: e.clientY } }
     const remUp = (drop: boolean) => { if (!rem.down) return; rem.down = false; pen.down = false; stopDraw(drop) }
     remoteIn.current = (m) => {
-      if (m === 'off') { remUp(false); if (rem.hover) { rem.hover = false; slots[2].has = false } gy.remote = false; gy.has = false; return }
-      if (m.t === 'ptr') {
-        if (m.d && !rem.down) { rem.down = true; pen.down = m.p >= 0; pen.pressure = Math.max(0, m.p); pen.n = 1; startDraw(remAt(m)) }
-        else if (m.d) { remPoint(m); if (m.p >= 0) { pen.pressure += m.p; pen.n++ } }
-        else { remUp(m.c); remPoint(m); rem.hover = true }             // levé : le curseur reste visible là où pointe la télécommande
-      } else if (m.t === 'tap') {
+      if (m === 'off') { rem.inbox.length = 0; remUp(false); if (rem.hover) { rem.hover = false; slots[2].has = false } gy.remote = false; gy.has = false; return }
+      rem.seenAt = performance.now()
+      if (m.t === 'ptr') rem.inbox.push(m)                              // lu par la boucle d'image (`drainRemote`)
+      else if (m.t === 'tap') {
         remPoint(m); const o = pick(slots[2]); select(o ? o.id : null)
         setStatus(o ? 'Objet choisi : ses points sont affichés, le panneau peut lui appliquer les réglages ou le supprimer.' : 'Rien sous le pointeur.')
       } else if (m.t === 'nav') {
@@ -583,7 +583,8 @@ export function SpatialStudio() {
 
     // ───────── action en cours (de la pince au relâchement) ─────────
     let draft: Obj | null = null, draftNode: THREE.Group | null = null
-    const showDraft = () => { if (draftNode) disposeNode(draftNode); draftNode = draft ? buildNode(draft) : null; if (draftNode) content.add(draftNode) }
+    let quiet = false, stale = false   // plusieurs points d'un coup : le brouillon n'est redessiné qu'une fois, à la fin
+    const showDraft = () => { if (quiet) { stale = true; return } if (draftNode) disposeNode(draftNode); draftNode = draft ? buildNode(draft) : null; if (draftNode) content.add(draftNode) }
     interface Act { tool: Tool; slot: number; railB: P3[]; ts: number[]; obj?: Obj; start?: P3; pos0?: P3; two?: { a0: THREE.Vector3; b0: THREE.Vector3; m0: THREE.Matrix4 }; handle?: number; pts0?: P3; changed?: boolean; pen?: boolean }
     let act: Act | null = null
     let pendingRail: P3[] | null = null, railNode: THREE.Group | null = null
@@ -600,7 +601,7 @@ export function SpatialStudio() {
     }
     /** Bouts des traits déjà posés, dans le repère dessiné : là où un nouveau trait peut venir s'accrocher. */
     const anchors = (): P3[] => objs.filter((o) => o.kind === 'stroke' && o.pts.length >= 2 && usable(o)).flatMap((o) => { const m = objMatrix(o); return [o.pts[0], o.pts[o.pts.length - 1]].map((q) => tmp.fromArray(q).applyMatrix4(m).toArray() as P3) })
-    const thin = (o: Obj, eps: number) => { const keep = simplify(o.pts, eps); if (o.nrm) o.nrm = keep.map((i) => o.nrm![i]); o.pts = keep.map((i) => o.pts[i]) }
+    const thin = (o: Obj, eps: number) => { const keep = simplify(o.pts, eps); if (o.nrm) o.nrm = keep.map((i) => o.nrm![i]); if (o.w && o.w.length === o.pts.length) o.w = keep.map((i) => o.w![i]); o.pts = keep.map((i) => o.pts[i]) }
 
     const begin = (i: number, p: typeof P) => {
       const s = slots[i], cur = toLocal(s.p), r = Math.max(0.002, p.size * 0.004) * k
@@ -608,7 +609,7 @@ export function SpatialStudio() {
       const lay = layerOf(p.activeLayer)
       if (creating && (!lay || !lay.visible || lay.locked)) { setStatus('Le calque actif est masqué ou verrouillé : choisis-en un autre pour dessiner.'); return }
       act = { tool: p.tool, slot: i, railB: [], ts: [performance.now()], pen: i === 2 && pen.down }; if (i < 2) lastHand = i
-      if (p.tool === 'stroke') draft = newObj('stroke', { pts: [cur], nrm: [palmNormal(s)], size: r })
+      if (p.tool === 'stroke') draft = newObj('stroke', { pts: [cur], nrm: [palmNormal(s)], size: r, ...(act.pen ? { w: [pressureWidth(pen.now)] } : null) })   // au stylet, l'épaisseur suit la pression point par point
       else if (p.tool === 'revolve') { const o2 = other(i); if (o2?.has && !o2.pinch && o2.fist < FIST_MS) axisO = toLocal(o2.p); draft = newObj('revolve', { pts: [cur], axisO, axisD: [0, 1, 0], sides: p.sides, sweep: p.sweepDeg }) }
       else if (p.tool === 'surface') draft = newObj('stroke', { pts: [cur], size: 0.008 * k, section: 'round', taper: 0 })
       else if (p.tool === 'prim') draft = newObj('prim', { prim: p.prim, pts: [cur, cur] })
@@ -636,9 +637,9 @@ export function SpatialStudio() {
           const a0 = draft.pts[0], v = [cur[0] - a0[0], cur[1] - a0[1], cur[2] - a0[2]], len = Math.hypot(v[0], v[1], v[2])
           let end = cur
           if (p.snap && len > 1e-6) { const ax = v.map((x) => Math.abs(x) / len), m = ax.indexOf(Math.max(...ax)); if (ax[m] > Math.cos(12 * Math.PI / 180)) { end = [...a0] as P3; end[m] = cur[m] } }
-          draft.pts = [a0, end]; draft.nrm = [draft.nrm![0], draft.nrm![0]]; showDraft()
+          draft.pts = [a0, end]; draft.nrm = [draft.nrm![0], draft.nrm![0]]; delete draft.w; showDraft()
         } else if (d3(cur, last) > step && !s.hold) {
-          draft.pts.push(cur); draft.nrm?.push(palmNormal(s)); a.ts.push(performance.now())
+          draft.pts.push(cur); draft.nrm?.push(palmNormal(s)); draft.w?.push(pressureWidth(pen.now)); a.ts.push(performance.now())
           if (a.tool === 'surface' && o2?.has && o2.pinch) { a.railB.push(toLocal(o2.p)); if (a.railB.length >= 2) { draft.kind = 'surface'; draft.pts2 = a.railB } }
           showDraft()
           if (p.assist && a.tool !== 'surface' && draft.pts.length >= 6 && performance.now() - ghostAt > 120) {
@@ -694,7 +695,7 @@ export function SpatialStudio() {
           d.pts.length = n; if (d.nrm) d.nrm.length = n
         }
         note.n1 = d.pts.length
-        const drawn = { pts: d.pts.slice(), nrm: d.nrm?.slice() }, drawnLen = pathLen(drawn.pts)   // le geste tel qu'il a été fait
+        const drawn = { pts: d.pts.slice(), nrm: d.nrm?.slice(), w: d.w?.slice() }, drawnLen = pathLen(drawn.pts)   // le geste tel qu'il a été fait
         const sound = (q: P3[]) => q.length >= 2 && q.every((v) => v.every(Number.isFinite)) && pathLen(q) >= drawnLen * 0.4
         const pa = paramsRef.current, soften = Math.round(pa.smooth * 3)
         const helped = !!pa.assist && d.kind !== 'surface' && d.kind !== 'prim' && (a.tool === 'revolve' || (a.tool === 'stroke' && !pa.straight)) && d.pts.length >= 4
@@ -715,14 +716,15 @@ export function SpatialStudio() {
           const len = d.pts.reduce((e, q, i) => (i ? e + d3(q, d.pts[i - 1]) : 0), 0)
           note.len = len; note.size = d.size
           if (a.slot < 2 && len < d.size * 4) { note.out = 'trop bref'; setStatus('Pince trop brève : rien de tracé.'); return }
-          if (a.pen && pen.n > 3) d.size *= pressureScale(pen.pressure / pen.n)   // stylet : appuyer épaissit le trait
+          // stylet : appuyer épaissit le trait, point par point (pleins et déliés) ; trait droit ou trop bref : pression moyenne
+          if (a.pen && pen.n > 3) { if (d.w) d.w = smoothWidths(stretch(d.w, d.pts.length)); else d.size *= pressureScale(pen.pressure / pen.n) } else delete d.w
           if (d.pts.length > 2) thin(d, d.size * 0.25)
           // garde-fou : si le nettoyage a abîmé le trait (points confondus, valeurs impossibles), on pose le geste d'origine
-          if (!sound(d.pts)) { d.pts = drawn.pts; d.nrm = drawn.nrm; note.sauve = true }
+          if (!sound(d.pts)) { d.pts = drawn.pts; d.nrm = drawn.nrm; if (d.w) d.w = drawn.w; note.sauve = true }
           commit(d)
           if (shaped) {   // le trait d'origine est posé, puis remplacé : un « Annuler » le rend tel qu'il a été dessiné
             pushHistory(); const n0 = d.nrm?.[0]
-            d.pts = shaped.pts; if (n0) d.nrm = shaped.pts.map(() => n0)
+            d.pts = shaped.pts; if (n0) d.nrm = shaped.pts.map(() => n0); if (d.w) d.w = stretch(d.w, d.pts.length)
             refresh(d); autosave(); setStatus(`Assistant : ${shaped.label}. « Annuler » rend ton trait d'origine.`)
           }
           note.out = 'posé'; note.n3 = d.pts.length; note.fini = d.pts.every((q) => q.every(Number.isFinite)); note.long = d.pts.reduce((e, q, i) => (i ? e + d3(q, d.pts[i - 1]) : 0), 0)
@@ -868,6 +870,31 @@ export function SpatialStudio() {
 
     // ───────── boucle ─────────
     let layerSig = ''
+    /** Les positions de la télécommande arrivent par paquets (plusieurs par image, surtout par le serveur) : chaque
+     *  point posé entre dans le trait, pas seulement le dernier de l'image. Poser et lever le stylet prennent chacun
+     *  une image, pour que la pince soit vue se fermer puis s'ouvrir même quand tout arrive d'un coup. */
+    const drainRemote = (p: typeof P) => {
+      while (rem.inbox.length) {
+        const m = rem.inbox.shift()!
+        if (m.d && !rem.down) { rem.down = true; pen.down = m.p >= 0; pen.pressure = Math.max(0, m.p); pen.n = 1; pen.now = m.p >= 0 ? m.p : 0.5; startDraw(remAt(m)); break }
+        if (!m.d) { const was = rem.down; remUp(m.c); remPoint(m); rem.hover = true; if (was) break; continue }   // levé : le curseur reste visible là où pointe la télécommande
+        remPoint(m); if (m.p >= 0) { pen.now = m.p; pen.pressure += m.p; pen.n++ }
+        if (act && act.slot === 2 && rem.inbox.length) { pointAt(slots[2].ndc, planeZ, slots[2].p); quiet = true; update(p); quiet = false }   // le dernier point suit le chemin normal de l'image
+      }
+      if (stale) { stale = false; showDraft() }
+    }
+    /** Aperçu pour la télécommande : la scène en petit (sans l'image de la caméra), assez légère pour passer en un message. */
+    const shotCanvas = document.createElement('canvas'), shotCtx = shotCanvas.getContext('2d')
+    const snapshot = (): string => {
+      const src = renderer.domElement
+      if (!shotCtx || !src.width || !src.height) return ''
+      const w = 360, h = clamp(60, 640, Math.round(w * src.height / src.width))
+      if (shotCanvas.width !== w || shotCanvas.height !== h) { shotCanvas.width = w; shotCanvas.height = h }
+      shotCtx.fillStyle = '#0a0c12'; shotCtx.fillRect(0, 0, w, h); shotCtx.drawImage(src, 0, 0, w, h)
+      for (const q of [0.55, 0.35, 0.2]) { const s = shotCanvas.toDataURL('image/jpeg', q); if (s.length <= 12_000) return s }
+      return ''
+    }
+
     const loop = () => {
       if (!running) return
       const p = paramsRef.current, now = performance.now()
@@ -883,6 +910,7 @@ export function SpatialStudio() {
       if (res) readHands(res, p, now)
       for (let i = 0; i < 2; i++) if (slots[i].has && now - slots[i].seen > 350) dropSlot(slots[i])
       if (lastHand >= 0 && !slots[lastHand].has) lastHand = -1   // la main qui dessinait est sortie du champ : la palette peut s'ouvrir sur n'importe laquelle
+      drainRemote(p)
       if (rem.hover && !drag) slots[2].has = true                    // télécommande en survol : son curseur se montre
       if (drag === 'draw' || rem.hover) { pointAt(slots[2].ndc, planeZ, slots[2].p); slots[2].cur = slots[2].scr }
 
@@ -945,6 +973,13 @@ export function SpatialStudio() {
           renderer.setScissorTest(false); renderer.setViewport(0, 0, W, H); renderer.setClearColor(0x000000, 0)
           planeFill.visible = eyeLines.visible = false; cursors.forEach((c, n) => c.scale.setScalar(sizes[n]))
           inset = { x: ix, y: H - iy - ih, w: iw, h: ih }
+        } }
+      // télécommande : elle reçoit l'aperçu de la scène, seulement quand il a changé (vite pendant qu'elle agit, lentement sinon)
+      { const live = remoteLive.current
+        if (live.on && now - rem.shotAt > (now - rem.seenAt < 2500 ? 400 : 2000)) {
+          rem.shotAt = now
+          const img = snapshot()
+          if (img && img !== live.shot) { live.shot = img; remoteLink.current?.send({ t: 'view', img }) }
         } }
 
       // surimpression 2D : squelettes, curseurs, palette

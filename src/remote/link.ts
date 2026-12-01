@@ -104,14 +104,17 @@ export function roomOf(sdp: string): string | null {
  *  passer à une file avec accusé de réception si des traits restent accrochés. */
 export function relayLink(room: string, me: Side, on: { msg(raw: string): void; ready(): void; lost(): void }) {
   const to: Side = me === 'pc' ? 'tel' : 'pc', out: string[] = [], open = new Set<AbortController>()
-  let dead = false, ready = false, greeted = false, busy = false, seq = 0, last = 0, heardAt = Date.now(), cur: AbortController | null = null
+  let dead = false, ready = false, greeted = false, busy = false, seq = 0, last = 0, fails = 0, heardAt = Date.now(), cur: AbortController | null = null
   const post = (body: object, signal?: AbortSignal) => fetch('/api/pair?relais', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal })
   const push = (data: object) => post({ op: 'push', room, to, data: JSON.stringify(data) })
   const say = (data: object) => { void push(data).catch(() => { /* réseau : le prochain passera */ }) }
   const flush = async () => {
     if (busy || dead || !out.length) return
     busy = true
-    const batch = { n: ++seq, m: out.splice(0, 80) }
+    // un paquet tient dans un envoi : 80 messages au plus, et pas plus de 15 000 caractères (un aperçu en fait 12 000)
+    const m: string[] = []
+    for (let size = 0; out.length && m.length < 80 && (!m.length || size + out[0].length <= 15_000);) { size += out[0].length; m.push(out.shift()!) }
+    const batch = { n: ++seq, m }
     for (let i = 0; i < 3 && !dead; i++) {
       try { if ((await push(batch)).ok) break } catch { /* réseau : on réessaie */ }
       await sleep(200)
@@ -144,7 +147,7 @@ export function relayLink(room: string, me: Side, on: { msg(raw: string): void; 
         for (let i = 0; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
           const line = buf.slice(0, i)
           if (line.startsWith('data: subscribe,')) {
-            const old = cur; cur = ac; old?.abort()               // la nouvelle écoute est en place : l'ancienne s'arrête
+            const old = cur; cur = ac; old?.abort(); fails = 0    // la nouvelle écoute est en place : l'ancienne s'arrête
             renew = setTimeout(() => void listen(), 100_000)      // le serveur coupe une écoute longue : la suivante la recouvre
             if (!greeted) { greeted = true; say({ hi: 1 }) }
           } else if (line.startsWith('data: message,')) take(line.slice(line.indexOf(',', 14) + 1))
@@ -153,7 +156,7 @@ export function relayLink(room: string, me: Side, on: { msg(raw: string): void; 
     } catch { /* coupée, refusée, ou remplacée */ }
     clearTimeout(renew); open.delete(ac)
     if (dead || (cur && cur !== ac)) return                       // une autre écoute a pris la suite
-    cur = null; await sleep(600)
+    cur = null; await sleep(Math.min(15_000, 600 * 2 ** fails++))     // serveur en panne : on insiste de moins en moins
     if (!dead && !cur) void listen()
   }
   // un battement toutes les 20 s ; long silence = écoute peut-être morte (on la refait), puis appareil parti

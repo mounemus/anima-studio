@@ -6,8 +6,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { joinLink, type Link as Wire, type LinkState } from './link'
-import { parseHello, padRect, padToView, moveCursor, type Hello, type Msg } from './protocol'
-import { devicePose, twoFinger } from '../spatial/tablet'
+import { parseHello, parseView, padRect, padToView, moveCursor, type Hello, type Msg } from './protocol'
+import { devicePose, twoFinger, steerDelta } from '../spatial/tablet'
 import { codeFromSearch } from './Qr'
 
 type Mode = 'tablet' | 'mouse' | 'pad'
@@ -31,25 +31,50 @@ export function RemotePage() {
   const [fingerDraws, setFingerDraws] = useState(true)   // un doigt dessine ; dès qu'un stylet est vu, un doigt tourne la vue
   const [hold, setHold] = useState<Hold>('')
   const [box, setBox] = useState({ w: 0, h: 0 })
-  const wire = useRef<Wire | null>(null), surface = useRef<HTMLDivElement>(null)
+  const [view, setView] = useState('')                   // aperçu de la scène, envoyé par le PC
+  const [steer, setSteer] = useState(false)              // bouton tenu : le gyroscope oriente le plan de dessin
+  const wire = useRef<Wire | null>(null), surface = useRef<HTMLDivElement>(null), inkRef = useRef<HTMLCanvasElement>(null)
   const g = useRef({
     touches: new Map<number, { x: number; y: number; x0: number; y0: number; t0: number }>(),
     two: null as null | { a: Pt; b: Pt; spread: number; twist: number; zooming: boolean; turning: boolean },
     drawing: false, orbit: false, multi: false, penDown: false, cur: { x: 0.5, y: 0.5 }, hold: '' as Hold,
+    inkLast: null as Pt | null, inkTimer: 0, seen: false, steerHeld: false, tablet: true,
   }).current
+  g.tablet = mode === 'tablet'
   const aspect = hello?.aspect ?? 16 / 9
 
   const send = (m: Msg) => wire.current?.send(m)
-  const ptr = (v: Pt, d: boolean, p = -1, c = false) => send({ t: 'ptr', x: v.x, y: v.y, d, p, c })
+  /** L'encre sous le stylet, tout de suite : le trait du PC met un instant à revenir dans l'aperçu. Elle s'efface
+   *  une fois l'aperçu à jour (ou tout de suite si le trait est jeté). */
+  const clearInk = () => { const c = inkRef.current; c?.getContext('2d')?.clearRect(0, 0, c.width, c.height) }
+  const ink = (v: Pt, d: boolean, p: number, dropped: boolean) => {
+    const c = inkRef.current, ctx = g.tablet ? c?.getContext('2d') : null
+    if (!c || !ctx) { g.inkLast = null; return }
+    if (d) {
+      clearTimeout(g.inkTimer)
+      const a = g.inkLast ?? v
+      ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(0,240,255,0.9)'; ctx.lineWidth = (c.width / 180) * (p >= 0 ? 0.35 + 1.3 * p : 1)
+      ctx.beginPath(); ctx.moveTo(a.x * c.width, a.y * c.height); ctx.lineTo(v.x * c.width, v.y * c.height); ctx.stroke()
+      g.inkLast = v
+    } else if (g.inkLast) {
+      g.inkLast = null
+      if (dropped) clearInk(); else g.inkTimer = window.setTimeout(() => { if (!g.drawing && g.seen) clearInk() }, 1200)
+    }
+  }
+  const ptr = (v: Pt, d: boolean, p = -1, c = false) => { ink(v, d, p, c); send({ t: 'ptr', x: v.x, y: v.y, d, p, c }) }
   const nav = (o: Partial<Extract<Msg, { t: 'nav' }>>) => send({ t: 'nav', dx: 0, dy: 0, s: 1, r: 0, yaw: 0, pitch: 0, cx: 0.5, cy: 0.5, end: false, ...o })
   const cmd = (name: string, data?: unknown) => send({ t: 'cmd', name, data } as Msg)
 
   const join = async () => {
     if (code.length !== 6 || state === 'waiting') return
-    setNote(''); setHello(null)
+    setNote(''); setHello(null); setView(''); g.seen = false
     wire.current = await joinLink(code, {
-      onState: (s, n) => { setState(s); if (s === 'off') { setGyro(false); setNote(n ?? '') } },
-      onMsg: (raw) => { const h = parseHello(raw); if (h) setHello(h) },
+      onState: (s, n) => { setState(s); if (s === 'off') { setGyro(false); setSteer(false); setNote(n ?? '') } },
+      onMsg: (raw) => {
+        const v = parseView(raw)
+        if (v) { g.seen = true; setView(v); return }
+        const h = parseHello(raw); if (h) setHello(h)
+      },
     })
   }
   useEffect(() => () => wire.current?.close(), [])  // arrivé par le QR code : la liaison part toute seule, et le code quitte l'adresse (il ne sert qu'une fois)
@@ -72,14 +97,41 @@ export function RemotePage() {
   }, [state, mode])
 
   /** Le gyroscope ne se lit qu'après un geste, et sur iPhone et iPad après accord. */
+  const askGyro = async (): Promise<boolean> => {
+    const D = (window as any).DeviceOrientationEvent
+    if (!D) { setNote("Cet appareil n'a pas de gyroscope lisible par le navigateur."); return false }
+    try { if (typeof D.requestPermission === 'function' && (await D.requestPermission()) !== 'granted') { setNote('Accès au gyroscope refusé : autorise « Mouvement et orientation » pour ce site.'); return false } }
+    catch { setNote("Le navigateur n'a pas voulu ouvrir l'accès au gyroscope."); return false }
+    setNote(''); return true
+  }
   const toggleGyro = async () => {
     if (gyro) { setGyro(false); return }
-    const D = (window as any).DeviceOrientationEvent
-    if (!D) { setNote("Cet appareil n'a pas de gyroscope lisible par le navigateur."); return }
-    try { if (typeof D.requestPermission === 'function' && (await D.requestPermission()) !== 'granted') { setNote('Accès au gyroscope refusé : autorise « Mouvement et orientation » pour ce site.'); return } }
-    catch { setNote("Le navigateur n'a pas voulu ouvrir l'accès au gyroscope."); return }
-    setNote(''); setGyro(true)
+    if (await askGyro()) setGyro(true)
   }
+  /** Embrayage : tant que le bouton est tenu, tourner ou pencher l'appareil oriente le plan de dessin du PC ;
+   *  le relâcher fixe le plan là où il est. On peut s'y reprendre à plusieurs fois, comme avec une clé à cliquet. */
+  const steerDown = async (e: React.PointerEvent) => {
+    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* pointeur déjà relâché */ }
+    g.steerHeld = true
+    if (!(await askGyro()) || !g.steerHeld) return
+    setGyro(false); setSteer(true); navigator.vibrate?.(10)
+  }
+  const steerUp = () => { if (g.steerHeld && steer) navigator.vibrate?.(10); g.steerHeld = false; setSteer(false) }
+  useEffect(() => {
+    if (!steer) return
+    let prev: { heading: number; tilt: number } | null = null, yaw = 0, pitch = 0
+    const on = (e: DeviceOrientationEvent) => {
+      if (e.alpha == null || e.beta == null || e.gamma == null) return
+      const cur = devicePose(e.alpha, e.beta, e.gamma, screen.orientation?.angle ?? 0)
+      if (prev && !g.drawing) {   // pendant un trait, le plan ne bouge pas
+        const d = steerDelta(prev, cur); yaw += d.yaw; pitch += d.pitch
+        if (Math.abs(yaw) > 0.004 || Math.abs(pitch) > 0.004) { nav({ yaw, pitch }); yaw = pitch = 0 }   // en dessous, c'est la main qui tremble
+      }
+      prev = cur
+    }
+    window.addEventListener('deviceorientation', on)
+    return () => { window.removeEventListener('deviceorientation', on); nav({ end: true }) }
+  }, [steer])
   useEffect(() => {
     if (!gyro) return
     const on = (e: DeviceOrientationEvent) => {
@@ -216,12 +268,20 @@ export function RemotePage() {
       {mode !== 'pad' && <>
         <div ref={surface} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} aria-label={mode === 'tablet' ? "Surface de dessin : le cadre est l'écran du PC" : 'Pavé tactile'}
           style={{ flex: 1, position: 'relative', touchAction: 'none', minHeight: 0, background: mode === 'mouse' ? 'rgba(255,255,255,0.04)' : 'transparent' }}>
-          {mode === 'tablet' && <div style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, boxSizing: 'border-box', border: '1px solid rgba(0,240,255,0.6)', borderRadius: 6, background: 'rgba(0,240,255,0.05)', pointerEvents: 'none' }} />}
+          {view && <img src={view} alt="Aperçu de la scène du PC" draggable={false} style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, borderRadius: 6, pointerEvents: 'none', opacity: mode === 'tablet' ? 1 : 0.6 }} />}
+          {mode === 'tablet' && <canvas ref={inkRef} width={Math.round(rect.w * 2)} height={Math.round(rect.h * 2)} style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, pointerEvents: 'none' }} />}
+          {mode === 'tablet' && <div style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, boxSizing: 'border-box', border: `1px solid ${steer ? '#ffd200' : 'rgba(0,240,255,0.6)'}`, borderRadius: 6, background: view ? 'transparent' : 'rgba(0,240,255,0.05)', pointerEvents: 'none' }} />}
           <div style={{ position: 'absolute', left: 10, right: 10, bottom: 8, fontSize: 11, lineHeight: 1.4, color: '#8d8d99', pointerEvents: 'none', textAlign: 'center' }}>
             {mode === 'tablet'
-              ? <>Le cadre est l'écran du PC. Le stylet dessine (appuyer épaissit le trait). Deux doigts : déplacer, zoomer, pivoter. Toucher bref : choisir un objet.</>
+              ? <>Le cadre montre l'écran du PC. Le stylet dessine : appuyer épaissit le trait, effleurer l'affine. Deux doigts : déplacer, zoomer, pivoter. Toucher bref : choisir un objet.</>
               : <>Glisse un doigt : le curseur bouge sur le PC. Toucher bref : choisir l'objet sous le curseur. Deux doigts : déplacer, zoomer, pivoter.</>}
           </div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, padding: '8px 8px 0' }}>
+          <button onClick={() => cmd('undo')} aria-label="Annuler" style={{ ...btn, minWidth: 52, fontSize: 20 }}>↶</button>
+          <button onClick={() => cmd('redo')} aria-label="Refaire" style={{ ...btn, minWidth: 52, fontSize: 20 }}>↷</button>
+          <button onPointerDown={(e) => void steerDown(e)} onPointerUp={steerUp} onPointerCancel={steerUp} aria-pressed={steer} title="Tiens ce bouton et tourne ou penche l'appareil : le plan de dessin du PC suit. Relâche : il reste où il est."
+            style={{ ...btn, flex: 1, touchAction: 'none', ...(steer ? { ...warm, background: 'rgba(255,210,0,0.18)' } : null) }}>{steer ? '🧭 Tourne ou penche… relâche pour fixer' : '🧭 Tenir : orienter le plan'}</button>
         </div>
         <div style={{ display: 'flex', gap: 8, padding: 8 }}>
           {mode === 'tablet'

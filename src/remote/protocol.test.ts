@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { parse, parseHello, padRect, padToView, moveCursor } from './protocol'
+import { parse, parseHello, parseView, padRect, padToView, moveCursor } from './protocol'
 import { addressKinds, advice, roomOf, relayLink } from './link'
 import { pairUrl, codeFromSearch } from './Qr'
 
@@ -52,6 +52,12 @@ describe('télécommande : messages reçus par le PC', () => {
     const h = parseHello(JSON.stringify({ t: 'hello', aspect: 1.6, tool: 'stroke', tools: [{ id: 'stroke', icon: '✏️', label: 'Trait' }, { id: 5 }, null] }))!
     expect(h.aspect).toBe(1.6); expect(h.tools).toEqual([{ id: 'stroke', icon: '✏️', label: 'Trait' }])
     expect(parseHello({ t: 'hello' })).toBeNull(); expect(parseHello('pas du json')).toBeNull()
+  })
+  it('aperçu de la scène : seulement une petite image JPEG en URL de données', () => {
+    const img = 'data:image/jpeg;base64,' + 'A'.repeat(4000)
+    expect(parseView(JSON.stringify({ t: 'view', img }))).toBe(img)
+    for (const bad of [{ t: 'view', img: 'https://exemple.test/x.jpg' }, { t: 'view', img: 'data:text/html;base64,AAAA' }, { t: 'view', img: 'data:image/jpeg;base64,AA"onerror="x' }, { t: 'view', img: 'data:image/jpeg;base64,' + 'A'.repeat(15_000) }, { t: 'hello', img }, { t: 'view' }]) expect(parseView(JSON.stringify(bad))).toBeNull()
+    expect(parseView('pas du json')).toBeNull()
   })
 })
 
@@ -108,6 +114,11 @@ describe('liaison de secours par le serveur', () => {
       const again = sent.filter(([c, d]) => c === 'c:pc' && d.includes('"n"')).pop()!
       deliver(again[0], again[1]); await new Promise((r) => setTimeout(r, 30))   // le même paquet une seconde fois
       expect(got.pc).toEqual(['a', 'b', 'c'])
+      // deux aperçus de 12 000 caractères ne partent pas dans le même envoi (le serveur refuse au-delà de 20 000)
+      const big = 'x'.repeat(12_000), before = sent.length
+      pc.send(big + '1'); pc.send(big + '2'); pc.send('petit')
+      await vi.waitFor(() => expect(got.tel.slice(-3)).toEqual([big + '1', big + '2', 'petit']))
+      expect(sent.slice(before).every(([, d]) => d.length <= 20_000)).toBe(true)
       tel.close()
       await vi.waitFor(() => expect(lost).toBe(1))
       pc.close()

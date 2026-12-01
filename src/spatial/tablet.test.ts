@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { devicePose, angleDiff, twoFinger, pressureScale } from './tablet'
+import { devicePose, angleDiff, twoFinger, pressureScale, pressureWidth, smoothWidths, stretch, steerDelta } from './tablet'
 
 const deg = (r: number) => r * 180 / Math.PI
 
@@ -48,5 +48,26 @@ describe('tablette : gestes à deux doigts et stylet', () => {
   it('pression du stylet : léger = plus fin, appuyé = plus épais, sans capteur = inchangé', () => {
     expect(pressureScale(0.5)).toBeCloseTo(1); expect(pressureScale(0.1)).toBeLessThan(0.7); expect(pressureScale(1)).toBeGreaterThan(1.4)
     expect(pressureScale(7)).toBe(pressureScale(1))
+  })
+  it('pleins et déliés : la largeur suit la pression en chaque point, sans capteur = inchangé, valeurs folles bornées', () => {
+    expect(pressureWidth(0.5)).toBeCloseTo(1); expect(pressureWidth(0)).toBeCloseTo(0.35); expect(pressureWidth(1)).toBeCloseTo(1.65)
+    expect(pressureWidth(-3)).toBe(pressureWidth(0)); expect(pressureWidth(9)).toBe(pressureWidth(1))
+  })
+  it('largeurs lissées : une bosse isolée s\'aplatit, les bouts et un trait régulier ne changent pas', () => {
+    const s = smoothWidths([1, 1, 1, 1.6, 1, 1, 1])
+    expect(s[3]).toBeLessThan(1.3); expect(s[3]).toBeGreaterThan(1); expect(s[0]).toBe(1); expect(s[6]).toBe(1)
+    expect(smoothWidths([0.8, 0.8, 0.8, 0.8])).toEqual([0.8, 0.8, 0.8, 0.8]); expect(smoothWidths([0.5, 1.5])).toEqual([0.5, 1.5]); expect(smoothWidths([])).toEqual([])
+  })
+  it('largeurs réparties sur un autre nombre de points : mêmes bouts, même milieu', () => {
+    expect(stretch([0.4, 1, 1.6], 5)).toEqual([0.4, 0.7, 1, 1.3, 1.6])
+    expect(stretch([0.4, 0.7, 1, 1.3, 1.6], 3)).toEqual([0.4, 1, 1.6])
+    expect(stretch([1, 2], 2)).toEqual([1, 2]); expect(stretch([1.2], 3)).toEqual([1.2, 1.2, 1.2]); expect(stretch([], 3)).toEqual([])
+  })
+  it('gyroscope à embrayage : mêmes sens que la vue qui suit la tablette, et rien si l\'appareil ne bouge pas', () => {
+    const a = { heading: 0.2, tilt: 0.3 }
+    expect(steerDelta(a, a)).toEqual({ yaw: -0, pitch: 0 })
+    const d = steerDelta(a, { heading: 0.5, tilt: 0.1 })
+    expect(d.yaw).toBeCloseTo(-0.3); expect(d.pitch).toBeCloseTo(-0.2)                     // tourné de 0,3 rad, redressé de 0,2 rad
+    expect(steerDelta({ heading: 3.1, tilt: 0 }, { heading: -3.1, tilt: 0 }).yaw).toBeCloseTo(-(2 * Math.PI - 6.2))   // passage par ±π : le petit côté
   })
 })

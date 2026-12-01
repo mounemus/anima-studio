@@ -5,6 +5,21 @@ import { sweep, revolve, surface, primitive, simplify, relax, symMatrices, bakeF
 const arc: P3[] = Array.from({ length: 12 }, (_, i) => [Math.cos(i / 6), Math.sin(i / 6), i * 0.05])
 const finite = (g: THREE.BufferGeometry) => Array.from(g.getAttribute('position').array as Float32Array).every(Number.isFinite)
 
+describe('trait au stylet : épaisseur selon la pression', () => {
+  const line: P3[] = Array.from({ length: 9 }, (_, i) => [i * 0.1, 0, 0])
+  /** Rayon du tube autour de l'abscisse x (le trait est sur l'axe des x). */
+  const radiusAt = (g: THREE.BufferGeometry, x: number) => { const p = g.getAttribute('position'); let r = 0; for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i) - x) < 0.02) r = Math.max(r, Math.hypot(p.getY(i), p.getZ(i))); return r }
+  it('fin là où le stylet effleure, épais là où il appuie, et toujours un maillage sain', () => {
+    const w = [0.4, 0.4, 0.4, 0.4, 1, 1.6, 1.6, 1.6, 1.6], g = sweep(line, 0.05, 'round', 0, undefined, w)
+    expect(finite(g)).toBe(true)
+    expect(radiusAt(g, 0.1)).toBeCloseTo(0.02, 2); expect(radiusAt(g, 0.7)).toBeCloseTo(0.08, 2)
+  })
+  it('une largeur par point, sinon elles sont ignorées : le trait garde son épaisseur réglée', () => {
+    const plain = sweep(line, 0.05, 'round', 0), odd = sweep(line, 0.05, 'round', 0, undefined, [0.4, 1.6])
+    expect(radiusAt(odd, 0.1)).toBeCloseTo(radiusAt(plain, 0.1), 5); expect(radiusAt(plain, 0.4)).toBeCloseTo(0.05, 3)
+  })
+})
+
 /** Étanche = chaque arête est partagée par exactement deux triangles. */
 function watertight(g: THREE.BufferGeometry) {
   const ix = g.index!.array, edges = new Map<string, number>()

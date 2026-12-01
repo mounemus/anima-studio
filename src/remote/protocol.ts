@@ -68,6 +68,13 @@ export function parseHello(raw: unknown): Hello | null {
   return { t: 'hello', aspect, tool: typeof m.tool === 'string' ? m.tool : '', tools }
 }
 
+/** L'aperçu de la scène envoyé par le PC (`{ t: 'view', img }`) : une petite image JPEG en URL de données, ou `null`. */
+export function parseView(raw: unknown): string | null {
+  let m: any = raw
+  if (typeof raw === 'string') { if (raw.length > 16_000 || !raw.includes('"view"')) return null; try { m = JSON.parse(raw) } catch { return null } }
+  return m && m.t === 'view' && typeof m.img === 'string' && m.img.length <= 14_000 && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.img) ? m.img : null
+}
+
 export interface Rect { x: number; y: number; w: number; h: number }
 
 /** Le cadre de la vue du PC inscrit dans la surface tactile, aux mêmes proportions : un cercle tracé reste un cercle. */
