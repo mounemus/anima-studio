@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { joinLink, type Link as Wire, type LinkState } from './link'
+import { joinLink, resumeLink, type Link as Wire, type LinkState } from './link'
 import { parseHello, parseView, padRect, padToView, moveCursor, MAX_VIEWS, type Hello, type Msg } from './protocol'
 import { devicePose, twoFinger, steerDelta, penRubber } from '../spatial/tablet'
 import { codeFromSearch } from './Qr'
@@ -41,6 +41,7 @@ export function RemotePage() {
   const [wide, setWide] = useState(() => window.innerWidth > window.innerHeight * 1.15)   // appareil couché : boutons sur les côtés
   const [full, setFull] = useState(false)
   const [help, setHelp] = useState(false)
+  const [palette, setPalette] = useState(false)          // réglages du trait ouverts par-dessus le cadre
   const [flip, setFlip] = useState(() => { try { return localStorage.getItem('digiart:remote-cotes') === 'inverses' } catch { return false } })   // gaucher : les colonnes s'échangent
   const canFull = typeof document.documentElement.requestFullscreen === 'function'
   const toggleFull = () => { if (document.fullscreenElement) void document.exitFullscreen(); else document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => setNote('Le navigateur a refusé le plein écran.')) }
@@ -61,7 +62,7 @@ export function RemotePage() {
     two: null as null | { a: Pt; b: Pt; spread: number; twist: number; zooming: boolean; turning: boolean },
     drawing: false, orbit: false, multi: false, penDown: false, cur: { x: 0.5, y: 0.5 }, hold: '' as Hold,
     inkLast: null as Pt | null, inkTimer: 0, seen: false, tablet: true, erasing: false,
-    held: null as null | { id: number; what: Held; t0: number; latched: boolean }, noteTimer: 0, viewIdx: 0,
+    held: null as null | { id: number; what: Held; t0: number; latched: boolean }, noteTimer: 0, viewIdx: 0, tilt: { x: 0, y: 0 }, lastTap: { t: 0, x: 0, y: 0 },
   }).current
   g.tablet = mode === 'tablet'
   const aspect = hello?.aspect ?? 16 / 9
@@ -84,7 +85,7 @@ export function RemotePage() {
       if (dropped) clearInk(); else g.inkTimer = window.setTimeout(() => { if (!g.drawing && g.seen) clearInk() }, 1200)
     }
   }
-  const ptr = (v: Pt, d: boolean, p = -1, c = false) => { ink(v, d, p, c); send({ t: 'ptr', x: v.x, y: v.y, d, p, c, e: d && g.erasing }) }
+  const ptr = (v: Pt, d: boolean, p = -1, c = false) => { ink(v, d, p, c); send({ t: 'ptr', x: v.x, y: v.y, d, p, c, e: d && g.erasing, tx: p >= 0 ? g.tilt.x : 0, ty: p >= 0 ? g.tilt.y : 0 }) }
   const nav = (o: Partial<Extract<Msg, { t: 'nav' }>>) => send({ t: 'nav', dx: 0, dy: 0, s: 1, r: 0, yaw: 0, pitch: 0, cx: 0.5, cy: 0.5, end: false, ...o })
   const cmd = (name: string, data?: unknown) => send({ t: 'cmd', name, data } as Msg)
   /** Un mot qui s'affiche puis s'efface tout seul. */
@@ -93,20 +94,25 @@ export function RemotePage() {
   const join = async () => {
     if (code.length !== 6 || state === 'waiting') return
     setNote(''); setHello(null); setView(''); g.seen = false
-    wire.current = await joinLink(code, {
-      onState: (s, n) => { setState(s); if (s === 'off') { g.held = null; g.hold = ''; setHold(''); setLatched(false); setGyro(false); setSteer(false); clearTimeout(g.noteTimer); setNote(n ?? '') } },
-      onMsg: (raw) => {
+    wire.current = await joinLink(code, handlers)
+  }
+  const handlers = {
+      onState: (s: LinkState, n?: string) => { setState(s); if (s === 'off') { g.held = null; g.hold = ''; setHold(''); setLatched(false); setGyro(false); setSteer(false); clearTimeout(g.noteTimer); setNote(n ?? '') } },
+      onMsg: (raw: string) => {
         const v = parseView(raw)
         if (v) { g.seen = true; setView(v); return }
         const h = parseHello(raw); if (h) setHello(h)
       },
-    })
   }
   useEffect(() => () => wire.current?.close(), [])  // arrivé par le QR code : la liaison part toute seule, et le code quitte l'adresse (il ne sert qu'une fois)
   const scanned = useRef(false)
   useEffect(() => {
-    if (scanned.current || code.length !== 6) return
-    scanned.current = true; history.replaceState(null, '', location.pathname); void join()
+    if (code.length === 6) { if (scanned.current) return; scanned.current = true; history.replaceState(null, '', location.pathname); void join(); return }
+    // page rechargée pendant une liaison : elle reprend toute seule, sans nouveau code, si le PC écoute encore.
+    // Lancée après coup et annulable : en développement React monte la page, la démonte et la remonte, et une
+    // reprise lancée au premier montage serait fermée aussitôt (avec un « au revoir » qui couperait le PC).
+    const t = window.setTimeout(() => { const again = resumeLink(handlers); if (again) wire.current = again }, 0)
+    return () => clearTimeout(t)
   }, [])
   // l'écran ne se met pas en veille pendant qu'on pilote le PC
   useEffect(() => {
@@ -232,7 +238,7 @@ export function RemotePage() {
       return
     }
     const pen = e.pointerType === 'pen'
-    if (pen) { g.penDown = true; g.erasing = penRubber(e); g.touches.clear(); g.two = null; if (fingerDraws) setFingerDraws(false) }   // le stylet dessine, les doigts manient l'espace
+    if (pen) { g.penDown = true; g.erasing = penRubber(e); g.tilt = { x: e.tiltX || 0, y: e.tiltY || 0 }; g.touches.clear(); g.two = null; if (fingerDraws) setFingerDraws(false) }   // le stylet dessine, les doigts manient l'espace
     g.drawing = true; ptr(where(e.clientX, e.clientY), true, pen ? e.pressure || 0.5 : -1)
   }
   const onMove = (e: React.PointerEvent) => {
@@ -259,6 +265,7 @@ export function RemotePage() {
       return
     }
     // stylet ou souris : posé, il trace ; en survol, il montre le curseur sur le PC
+    if (e.pointerType === 'pen') g.tilt = { x: e.tiltX || 0, y: e.tiltY || 0 }   // le ruban penche comme le stylet
     ptr(where(e.clientX, e.clientY), g.drawing, g.drawing && e.pointerType === 'pen' ? e.pressure || 0.5 : -1)
   }
   const onUp = (e: React.PointerEvent) => {
@@ -271,7 +278,13 @@ export function RemotePage() {
       if (g.drawing) { g.drawing = false; ptr(v, false, -1, tap) }
       if (g.orbit) { g.orbit = false; if (!tap) nav({ end: true }) }
       if (g.two && g.touches.size < 2) { g.two = null; nav({ end: true }) }
-      if (tap) send({ t: 'tap', x: v.x, y: v.y })
+      if (tap) {
+        send({ t: 'tap', x: v.x, y: v.y })
+        // second toucher au même endroit : le plan de dessin vient se poser sur l'objet qu'on vient de choisir
+        const now = performance.now(), l = g.lastTap, twice = now - l.t < 400 && Math.hypot(e.clientX - l.x, e.clientY - l.y) < 30
+        g.lastTap = { t: twice ? 0 : now, x: e.clientX, y: e.clientY }
+        if (twice) { cmd('onobj'); flash("Plan de dessin posé sur l'objet.") }
+      }
       return
     }
     if (e.pointerType === 'pen') g.penDown = false
@@ -326,7 +339,6 @@ export function RemotePage() {
     {wide && mode === 'tablet' && <button onClick={() => setFingerDraws((v) => !v)} aria-pressed={!fingerDraws} aria-label={fingerDraws ? 'Un doigt dessine' : 'Un doigt tourne la vue'} style={small}>{lab('☝️', fingerDraws ? 'dessine' : 'tourne')}</button>}
     {canFull && <button onClick={toggleFull} aria-pressed={full} aria-label={full ? 'Quitter le plein écran' : 'Plein écran'} style={{ ...small, ...(full ? on : null) }}>{lab('⛶', 'Écran')}</button>}
     <button onClick={() => setHelp(true)} aria-label="Aide" style={small}>{lab('?', 'Aide')}</button>
-    {wide && <button onClick={swapSides} aria-pressed={flip} aria-label="Inverser les côtés : gaucher ou droitier" style={small}>{lab('⇄', 'Côtés')}</button>}
     <button onClick={() => wire.current?.close()} aria-label="Quitter" style={small}>{lab('✕', 'Quitter')}</button>
   </>
   const four: React.CSSProperties = { ...btn, flex: 1, minWidth: 0, padding: '8px 4px' }
@@ -360,9 +372,30 @@ export function RemotePage() {
   const memorize = () => { if (nViews >= MAX_VIEWS) return flash(`Déjà ${MAX_VIEWS} vues mémorisées : oublies-en une dans « Commande ».`, 4000); cmd('mem'); flash(`Vue ${nViews + 1} mémorisée.`) }
   const goView = (i: number) => { cmd('view', i); g.viewIdx = i; flash(`Vue ${i + 1} sur ${nViews}.`) }
   const nextView = () => { if (nViews) goView((g.viewIdx + 1) % nViews) }
+  const strokeEl = <>
+    <Group label="Couleur">
+      {(hello?.swatches ?? []).map((c) => <button key={c} onClick={() => cmd('color', c)} aria-label={`Couleur ${c}`} aria-pressed={hello?.color === c} style={{ ...btn, minHeight: 48, background: c, borderColor: hello?.color === c ? '#fff' : 'rgba(255,255,255,0.25)', borderWidth: hello?.color === c ? 3 : 1 }} />)}
+      <label style={{ ...btn, ...key, minHeight: 48, position: 'relative', boxSizing: 'border-box' }}>Autre<input type="color" value={hello?.color ?? '#00f0ff'} onChange={(e) => cmd('color', e.target.value)} aria-label="Autre couleur" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0 }} /></label>
+    </Group>
+    <div role="group" aria-label="Épaisseur">
+      <div style={{ color: '#00f0ff', fontSize: 11, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>Épaisseur — {hello?.size ?? 8}</div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <button onClick={() => cmd('size', Math.max(1, (hello?.size ?? 8) - 1))} aria-label="Trait plus fin" style={{ ...btn, minWidth: 52, fontSize: 20 }}>−</button>
+        <input type="range" min={1} max={40} value={hello?.size ?? 8} onChange={(e) => cmd('size', +e.target.value)} aria-label="Épaisseur du trait" style={{ flex: 1, minWidth: 0, height: 44, accentColor: '#00f0ff' }} />
+        <button onClick={() => cmd('size', Math.min(40, (hello?.size ?? 8) + 1))} aria-label="Trait plus épais" style={{ ...btn, minWidth: 52, fontSize: 20 }}>+</button>
+      </div>
+    </div>
+    <Group label="Section du trait">
+      {(hello?.sections ?? []).map((c) => <button key={c.id} onClick={() => cmd('section', c.id)} aria-pressed={hello?.section === c.id} style={{ ...btn, ...key, minHeight: 48, ...(hello?.section === c.id ? on : null) }}>{c.label}</button>)}
+    </Group>
+    <Group label="Matière">
+      {(hello?.mats ?? []).map((c) => <button key={c.id} onClick={() => cmd('mat', c.id)} aria-pressed={hello?.mat === c.id} style={{ ...btn, ...key, minHeight: 48, ...(hello?.mat === c.id ? on : null) }}>{c.label}</button>)}
+    </Group>
+  </>
   const extras = <>
-    <button onClick={nextSym} aria-pressed={sym !== 'none'} aria-label={`Symétrie : ${symName}`} title="Symétrie du dessin : aucune, miroir, radiale" style={{ ...(wide ? cell : four), ...(sym !== 'none' ? on : null) }}>{wide ? lab(sym === 'radial' ? '✳️' : '🪞', sym === 'none' ? 'Sym.' : sym === 'mirror' ? 'Miroir' : `× ${symN}`) : `🪞 ${sym === 'none' ? 'Symétrie' : sym === 'mirror' ? 'Miroir' : `Radiale × ${symN}`}`}</button>
-    <button onClick={memorize} aria-label="Mémoriser la vue" title="Mémoriser la vue en cours (orientation, position et zoom)" style={wide ? cell : four}>{wide ? lab('📌', 'Mémo') : '📌 Mémoriser'}</button>
+    <button onClick={nextSym} aria-pressed={sym !== 'none'} aria-label={`Symétrie : ${symName}`} title="Symétrie du dessin : aucune, miroir, radiale" style={{ ...(wide ? cell : four), ...(sym !== 'none' ? on : null) }}>{wide ? lab(sym === 'radial' ? '✳️' : '🪞', sym === 'none' ? 'Sym.' : sym === 'mirror' ? 'Miroir' : `× ${symN}`) : sym === 'none' ? '🪞 Sym.' : sym === 'mirror' ? '🪞 Miroir' : `✳️ × ${symN}`}</button>
+    <button onClick={() => setPalette(true)} aria-label="Réglages du trait" title="Couleur, épaisseur, section et matière du trait" style={wide ? cell : four}>{wide ? lab('🎨', 'Trait') : <><span style={{ display: 'inline-block', width: 12, height: 12, borderRadius: 6, background: hello?.color ?? '#00f0ff', marginRight: 5 }} />Trait</>}</button>
+    <button onClick={memorize} aria-label="Mémoriser la vue" title="Mémoriser la vue en cours (orientation, position et zoom)" style={wide ? cell : four}>{wide ? lab('📌', 'Mémo') : '📌 Mémo'}</button>
     <button onClick={nextView} disabled={!nViews} aria-label="Vue mémorisée suivante" title="Passer à la vue mémorisée suivante" style={{ ...(wide ? cell : four), opacity: nViews ? 1 : 0.4 }}>{wide ? lab('👁', nViews ? `Vue ${(g.viewIdx + 1) % nViews + 1}/${nViews}` : 'Vue') : nViews ? `👁 Vue ${(g.viewIdx + 1) % nViews + 1}/${nViews}` : '👁 Vue'}</button>
   </>
   const fingerBtn = mode === 'tablet' && <button onClick={() => setFingerDraws((v) => !v)} aria-pressed={!fingerDraws} style={{ ...btn, minHeight: 56 }}>{fingerDraws ? '☝️ dessine' : '☝️ tourne'}</button>
@@ -387,10 +420,12 @@ export function RemotePage() {
         <button onClick={() => cmd('redo')} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>↷</span>Refaire</button>
         <button onClick={() => cmd('delete')} style={{ ...btn, ...key, color: '#ff8a8a' }}><span style={{ fontSize: 22 }}>🗑</span>Objet choisi</button>
       </Group>
+      {strokeEl}
       <Group label="Plan de dessin">
         {PLANES.map(([id, label]) => <button key={id} onClick={() => cmd('plane', id)} style={{ ...btn, ...key }}>{label}</button>)}
         <button onClick={() => cmd('depth', -1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>Reculer</button>
         <button onClick={() => cmd('depth', 1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>+</span>Avancer</button>
+        <button onClick={() => cmd('onobj')} title="Le plan passe par le centre de l'objet choisi" style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>🎯</span>Sur l'objet</button>
       </Group>
       <Group label={`Symétrie du dessin — ${symName}`}>
         <button onClick={() => cmd('sym', 'none')} aria-pressed={sym === 'none'} style={{ ...btn, ...key, ...(sym === 'none' ? on : null) }}><span style={{ fontSize: 22 }}>∅</span>Aucune</button>
@@ -420,6 +455,14 @@ export function RemotePage() {
   )
   const overlays = <>
     {note && <div role="status" style={{ position: 'absolute', top: wide ? 8 : 62, left: '50%', transform: 'translateX(-50%)', zIndex: 4, maxWidth: '80%', padding: '6px 12px', borderRadius: 8, background: 'rgba(20,18,4,0.92)', border: '1px solid rgba(255,210,0,0.5)', fontSize: 12, color: '#ffd200', pointerEvents: 'none' }}>{note}</div>}
+    {palette && (
+      <div role="dialog" aria-label="Réglages du trait" onClick={() => setPalette(false)} style={{ position: 'absolute', inset: 0, zIndex: 5, background: 'rgba(7,8,13,0.9)', overflowY: 'auto', padding: 14, display: 'flex' }}>
+        <div onClick={(e) => e.stopPropagation()} style={{ margin: 'auto', width: 'min(560px, 100%)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {strokeEl}
+          <button onClick={() => setPalette(false)} style={{ ...btn, ...on }}>Fermer</button>
+        </div>
+      </div>
+    )}
     {help && (
       <div role="dialog" aria-label="Aide de la télécommande" onClick={() => setHelp(false)} style={{ position: 'absolute', inset: 0, zIndex: 5, background: 'rgba(7,8,13,0.94)', overflowY: 'auto', padding: 20, display: 'flex' }}>
         <div style={{ margin: 'auto', maxWidth: 520, fontSize: 14, lineHeight: 1.55, color: '#ddd' }}>
@@ -427,7 +470,9 @@ export function RemotePage() {
           {mode !== 'pad' && <p style={{ margin: '8px 0' }}>{tip}</p>}
           <p style={{ margin: '8px 0' }}><b>↶ ↷</b> annuler, refaire. <b>Plan − / Plan +</b> reculer ou avancer le plan de dessin. <b>🧭 Tenir</b> : tant que le bouton est tenu, tourner ou pencher l'appareil oriente le plan ; relâcher le fixe. Un toucher bref le <b>verrouille</b> : il reste enclenché jusqu'au toucher suivant.</p>
           <p style={{ margin: '8px 0' }}><b>🪞 Symétrie</b> : aucune, miroir, puis radiale ; elle vaut pour les traits qui suivent. <b>📌 Mémo</b> garde la vue en cours, <b>👁 Vue</b> passe à la vue mémorisée suivante. Le détail (répétitions, oublier une vue) est dans « Commande ».</p>
-          <p style={{ margin: '8px 0' }}><b>📱 Gyro</b> : la vue suit l'appareil en continu. <b>⛶</b> plein écran. Téléphone couché : le cadre est plus grand, et <b>⇄</b> échange les deux colonnes de boutons (gaucher ou droitier).</p>
+          <p style={{ margin: '8px 0' }}><b>📱 Gyro</b> : la vue suit l'appareil en continu. <b>⛶</b> plein écran : l'affichage ne pivote plus. Téléphone couché : le cadre est plus grand.</p>
+          <p style={{ margin: '8px 0' }}><b>🎨 Trait</b> : couleur, épaisseur, section et matière des traits suivants. <b>Deux touchers</b> sur un objet : le plan de dessin vient se poser dessus.</p>
+          {wide && <button onClick={(e) => { e.stopPropagation(); swapSides() }} aria-pressed={flip} aria-label="Inverser les côtés : gaucher ou droitier" style={{ ...btn, marginTop: 6 }}>⇄ Échanger les deux colonnes de boutons</button>}
           <p style={{ margin: '12px 0 0', color: '#8d8d99', fontSize: 12 }}>Touche l'écran pour fermer.</p>
         </div>
       </div>

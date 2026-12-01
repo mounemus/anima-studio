@@ -24,9 +24,9 @@ describe('liaison : adresses annoncées par un appareil', () => {
 
 describe('télécommande : messages reçus par le PC', () => {
   it('pointeur : remis dans le cadre, pression bornée, sans stylet = −1', () => {
-    expect(parse({ t: 'ptr', x: 0.25, y: 0.5, d: true, p: 0.8 })).toEqual({ t: 'ptr', x: 0.25, y: 0.5, d: true, p: 0.8, c: false, e: false })
-    expect(parse(JSON.stringify({ t: 'ptr', x: 7, y: -3, d: 1, p: 9 }))).toEqual({ t: 'ptr', x: 1, y: 0, d: false, p: 1, c: false, e: false })   // `d: 1` n'est pas `true`
-    expect(parse({ t: 'ptr', x: 0.1, y: 0.1, d: false, c: true })).toEqual({ t: 'ptr', x: 0.1, y: 0.1, d: false, p: -1, c: true, e: false })
+    expect(parse({ t: 'ptr', x: 0.25, y: 0.5, d: true, p: 0.8 })).toEqual({ t: 'ptr', x: 0.25, y: 0.5, d: true, p: 0.8, c: false, e: false, tx: 0, ty: 0 })
+    expect(parse(JSON.stringify({ t: 'ptr', x: 7, y: -3, d: 1, p: 9 }))).toEqual({ t: 'ptr', x: 1, y: 0, d: false, p: 1, c: false, e: false, tx: 0, ty: 0 })   // `d: 1` n'est pas `true`
+    expect(parse({ t: 'ptr', x: 0.1, y: 0.1, d: false, c: true })).toEqual({ t: 'ptr', x: 0.1, y: 0.1, d: false, p: -1, c: true, e: false, tx: 0, ty: 0 })
     expect(parse({ t: 'ptr', x: 0.1, y: 0.1, d: true, p: 0.4, e: true })).toMatchObject({ e: true }); expect(parse({ t: 'ptr', x: 0.1, y: 0.1, d: true, e: 1 })).toMatchObject({ e: false })   // bouton du stylet : gomme, seulement si c'est bien vrai
   })
   it('refuse ce qui n\'est pas un message : texte quelconque, nombres absents ou infinis, type inconnu', () => {
@@ -44,6 +44,17 @@ describe('télécommande : messages reçus par le PC', () => {
     expect(parse({ t: 'cmd', name: 'orbit', data: [0.2, -9] })).toEqual({ t: 'cmd', name: 'orbit', data: [0.2, -1.6] })
     expect(parse({ t: 'cmd', name: 'depth', data: 1 })).toEqual({ t: 'cmd', name: 'depth', data: 1 }); expect(parse({ t: 'cmd', name: 'depth', data: -99 })).toEqual({ t: 'cmd', name: 'depth', data: -5 }); expect(parse({ t: 'cmd', name: 'depth' })).toBeNull()   // plan avancé ou reculé, en pas entiers bornés
     for (const bad of [{ t: 'cmd', name: 'clearAll' }, { t: 'cmd', name: 'load', data: {} }, { t: 'cmd', name: 'tool', data: '__proto__' }, { t: 'cmd', name: 'tool', data: 7 }, { t: 'cmd', name: 'orbit', data: 'x' }, { t: 'cmd', name: 'zoom' }]) expect(parse(bad)).toBeNull()
+  })
+  it('stylet : inclinaison bornée à ±90°, nulle si elle manque', () => {
+    expect(parse({ t: 'ptr', x: 0.5, y: 0.5, d: true, p: 0.5, tx: 30, ty: -200 })).toMatchObject({ tx: 30, ty: -90 })
+    expect(parse({ t: 'ptr', x: 0.5, y: 0.5, d: true, p: 0.5, tx: 'penché' })).toMatchObject({ tx: 0, ty: 0 })
+  })
+  it('réglages du trait et plan sur l\'objet : couleur en #rrggbb, épaisseur de 1 à 40, noms simples', () => {
+    expect(parse({ t: 'cmd', name: 'color', data: '#FF2D78' })).toEqual({ t: 'cmd', name: 'color', data: '#ff2d78' })
+    for (const bad of ['rouge', '#fff', '#12345g', 'url(x)', 7]) expect(parse({ t: 'cmd', name: 'color', data: bad })).toBeNull()
+    expect(parse({ t: 'cmd', name: 'size', data: 12.4 })).toEqual({ t: 'cmd', name: 'size', data: 12 }); expect(parse({ t: 'cmd', name: 'size', data: 999 })).toEqual({ t: 'cmd', name: 'size', data: 40 }); expect(parse({ t: 'cmd', name: 'size' })).toBeNull()
+    expect(parse({ t: 'cmd', name: 'section', data: 'ribbon' })).toEqual({ t: 'cmd', name: 'section', data: 'ribbon' }); expect(parse({ t: 'cmd', name: 'mat', data: '<b>' })).toBeNull()
+    expect(parse({ t: 'cmd', name: 'onobj' })).toEqual({ t: 'cmd', name: 'onobj' })
   })
   it('symétrie et vues mémorisées : valeurs de la liste, rangs et répétitions bornés', () => {
     expect(parse({ t: 'cmd', name: 'sym', data: 'mirror' })).toEqual({ t: 'cmd', name: 'sym', data: 'mirror' })
@@ -64,6 +75,9 @@ describe('télécommande : messages reçus par le PC', () => {
     expect(h).toMatchObject({ sym: 'none', symN: 6, views: 0 })                                   // un PC d'avant ces réglages : rien d'enclenché
     expect(parseHello({ t: 'hello', aspect: 1.6, sym: 'radial', symN: 8, views: 3 })).toMatchObject({ sym: 'radial', symN: 8, views: 3 })
     expect(parseHello({ t: 'hello', aspect: 1.6, sym: 'spirale', symN: 400, views: -2 })).toMatchObject({ sym: 'none', symN: 24, views: 0 })
+    expect(h).toMatchObject({ color: '#00f0ff', size: 8, section: 'round', mat: 'matte', sections: [], mats: [], swatches: [] })   // réglages du trait absents : valeurs de départ
+    const full = parseHello({ t: 'hello', aspect: 1.6, color: '#FFD200', size: 99, section: 'ribbon', mat: 'neon', sections: [{ id: 'round', label: 'Tube rond' }, { id: 'x y', label: 'refusé' }], mats: [{ id: 'neon', label: 'Néon' }, null], swatches: ['#00F0FF', 'javascript:alert(1)', '#ff2d78'] })!
+    expect(full).toMatchObject({ color: '#ffd200', size: 40, section: 'ribbon', mat: 'neon', sections: [{ id: 'round', label: 'Tube rond' }], mats: [{ id: 'neon', label: 'Néon' }], swatches: ['#00f0ff', '#ff2d78'] })
     expect(parseHello({ t: 'hello' })).toBeNull(); expect(parseHello('pas du json')).toBeNull()
   })
   it('aperçu de la scène : seulement une petite image JPEG en URL de données', () => {
@@ -116,7 +130,8 @@ describe('liaison de secours par le serveur', () => {
       return new Response(body)
     })
     const got = { pc: [] as string[], tel: [] as string[] }; let ready = 0, lost = 0
-    const side = (me: 'pc' | 'tel') => relayLink('ab'.repeat(32), me, { msg: (m) => got[me].push(m), ready: () => ready++, lost: () => lost++ })
+    let back = 0
+    const side = (me: 'pc' | 'tel') => relayLink('ab'.repeat(32), me, { msg: (m) => got[me].push(m), ready: () => ready++, lost: () => lost++, back: () => { if (me === 'pc') back++ } })
     try {
       const tel = side('tel')                                   // le téléphone écoute d'abord : son salut ne trouve personne
       await vi.waitFor(() => expect(sent.length).toBe(1))
@@ -132,8 +147,14 @@ describe('liaison de secours par le serveur', () => {
       pc.send(big + '1'); pc.send(big + '2'); pc.send('petit')
       await vi.waitFor(() => expect(got.tel.slice(-3)).toEqual([big + '1', big + '2', 'petit']))
       expect(sent.slice(before).every(([, d]) => d.length <= 20_000)).toBe(true)
+      // la page du téléphone est rechargée : une liaison neuve sur le même canal, dont les paquets repartent de 1
+      const backBefore = back, tel2 = side('tel')
+      await vi.waitFor(() => expect(back).toBe(backBefore + 1))                  // le PC sait qu'il doit tout lui redire
+      tel2.send('après rechargement')
+      await vi.waitFor(() => expect(got.pc.at(-1)).toBe('après rechargement'))   // et il n'écarte pas ses paquets comme déjà reçus
       tel.close()
-      await vi.waitFor(() => expect(lost).toBe(1))
+      await vi.waitFor(() => expect(lost).toBeGreaterThanOrEqual(1))
+      tel2.close()
       pc.close()
     } finally { spy.mockRestore() }
   })
@@ -226,6 +247,16 @@ describe('appairage : échange de départ par le serveur', () => {
       })
       expect(asked.url).toBe('https://rtc.live.cloudflare.com/v1/turn/keys/id/credentials/generate-ice-servers')
       expect(asked.auth).toBe('Bearer jeton'); expect(asked.body.ttl).toBeGreaterThan(3600)
+    })
+    it('relais à identifiants fixes (ExpressTURN, Metered, coturn) : remis tels quels, adresses douteuses écartées', async () => {
+      P.env.TURN_URLS = 'turn:relais.exemple.test:3478, turns:relais.exemple.test:443?transport=tcp, http://pas-un-relais, turn:relais.exemple.test:53'; P.env.TURN_USERNAME = 'nom'; P.env.TURN_CREDENTIAL = 'secret'
+      try {
+        const { json } = await call({ op: 'ice' })
+        expect(json.relay).toBe(true)
+        expect(json.iceServers.at(-1)).toEqual({ urls: ['turn:relais.exemple.test:3478', 'turns:relais.exemple.test:443?transport=tcp'], username: 'nom', credential: 'secret' })
+        delete P.env.TURN_CREDENTIAL
+        expect((await call({ op: 'ice' })).json.relay).toBe(false)              // incomplet : pas de relais annoncé
+      } finally { delete P.env.TURN_URLS; delete P.env.TURN_USERNAME; delete P.env.TURN_CREDENTIAL }
     })
     it('relais en panne ou clé refusée : on retombe sur la liaison directe, sans erreur pour l\'utilisateur', async () => {
       for (const impl of [async () => new Response('non', { status: 401 }), async () => { throw new Error('réseau') }, async () => new Response(JSON.stringify({ iceServers: [{ urls: ['stun:stun.cloudflare.com:3478'] }] }), { status: 201 })]) {

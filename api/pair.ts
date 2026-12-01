@@ -34,12 +34,18 @@ const channel = (room: string, side: string) => `anima:relay:${room}:${side}`
 
 /** Serveurs de liaison. Sans relais, deux appareils ne se joignent que si le réseau les laisse se parler en direct ;
  *  avec un relais TURN (Cloudflare Realtime, variables TURN_KEY_ID et TURN_KEY_API_TOKEN), ils passent par lui quand
- *  le direct échoue. Les identifiants du relais sont à durée limitée et fabriqués ici : la clé ne quitte pas le serveur. */
+ *  le direct échoue. Les identifiants du relais sont à durée limitée et fabriqués ici : la clé ne quitte pas le serveur.
+ *  Autre possibilité, pour un relais à identifiants fixes (ExpressTURN, Metered, un coturn à soi) : TURN_URLS (adresses
+ *  séparées par des virgules), TURN_USERNAME et TURN_CREDENTIAL ; ils sont alors remis tels quels aux deux appareils. */
 const STUN = [{ urls: ['stun:stun.l.google.com:19302'] }]
 const env = (name: string): string | undefined => (globalThis as any).process?.env?.[name]
 async function iceServers(): Promise<{ iceServers: { urls: string[]; username?: string; credential?: string }[]; relay: boolean }> {
   const id = env('TURN_KEY_ID'), token = env('TURN_KEY_API_TOKEN')
-  if (!id || !token) return { iceServers: STUN, relay: false }
+  if (!id || !token) {
+    const urls = (env('TURN_URLS') ?? '').split(',').map((u) => u.trim()).filter((u) => /^turns?:[^\s]+$/.test(u) && !/:53(\?|$)/.test(u)).slice(0, 8)
+    const username = env('TURN_USERNAME'), credential = env('TURN_CREDENTIAL')
+    return urls.length && username && credential ? { iceServers: [...STUN, { urls, username, credential }], relay: true } : { iceServers: STUN, relay: false }
+  }
   try {
     const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(id)}/credentials/generate-ice-servers`, {
       method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ttl: 43200 }),

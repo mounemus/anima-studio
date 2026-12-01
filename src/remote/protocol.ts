@@ -6,17 +6,21 @@
 export type Msg =
   /** pointeur dans la vue du PC (0..1 depuis le coin haut gauche), posé ou non ; pression du stylet, −1 sans stylet ;
    *  `c` : en levant, jeter le trait (c'était un toucher ou le début d'un geste à deux doigts) ;
-   *  `e` : bouton du stylet tenu, ce geste efface au lieu de tracer */
-  | { t: 'ptr'; x: number; y: number; d: boolean; p: number; c: boolean; e: boolean }
+   *  `e` : bouton du stylet tenu, ce geste efface au lieu de tracer ;
+   *  `tx`, `ty` : inclinaison du stylet en degrés (0 sans stylet, ou s'il ne la mesure pas) */
+  | { t: 'ptr'; x: number; y: number; d: boolean; p: number; c: boolean; e: boolean; tx: number; ty: number }
   /** toucher bref : choisir l'objet sous le pointeur */
   | { t: 'tap'; x: number; y: number }
   /** manier l'espace : glisser (en largeurs de vue), zoom autour de (cx, cy), pivoter, tourner ; `end` clôt le geste */
   | { t: 'nav'; dx: number; dy: number; s: number; r: number; yaw: number; pitch: number; cx: number; cy: number; end: boolean }
   /** pose de l'appareil : cap et inclinaison en radians (`on: false` : le gyroscope est coupé) */
   | { t: 'gyro'; on: boolean; h: number; tilt: number }
-  /** `mem` : mémoriser la vue en cours */
-  | { t: 'cmd'; name: 'undo' | 'redo' | 'fit' | 'recenter' | 'delete' | 'mem' }
-  | { t: 'cmd'; name: 'plane' | 'tool'; data: string }
+  /** `mem` : mémoriser la vue en cours ; `onobj` : faire passer le plan de dessin par l'objet choisi */
+  | { t: 'cmd'; name: 'undo' | 'redo' | 'fit' | 'recenter' | 'delete' | 'mem' | 'onobj' }
+  /** `section` et `mat` : section et matière du trait ; `color` : sa couleur (#rrggbb) */
+  | { t: 'cmd'; name: 'plane' | 'tool' | 'section' | 'mat' | 'color'; data: string }
+  /** épaisseur du trait, de 1 à 40 */
+  | { t: 'cmd'; name: 'size'; data: number }
   /** symétrie du dessin : aucune, miroir, ou radiale autour de l'axe vertical */
   | { t: 'cmd'; name: 'sym'; data: 'none' | 'mirror' | 'radial' }
   /** `symn` : répétitions de la symétrie radiale ; `view` : revenir à la vue mémorisée de ce rang (0 = la première) ; `forget` : l'oublier */
@@ -26,15 +30,20 @@ export type Msg =
   | { t: 'cmd'; name: 'depth'; data: number }
   | { t: 'cmd'; name: 'orbit'; data: [number, number] }
 
-/** Ce que le PC annonce à la télécommande : proportions de sa vue, outil en cours, liste des outils, symétrie du dessin
- *  et nombre de vues mémorisées. */
-export interface Hello { t: 'hello'; aspect: number; tool: string; tools: { id: string; icon: string; label: string }[]; sym: 'none' | 'mirror' | 'radial'; symN: number; views: number }
+export interface Choice { id: string; label: string }
+/** Ce que le PC annonce à la télécommande : proportions de sa vue, outil en cours, liste des outils, symétrie du dessin,
+ *  nombre de vues mémorisées, et réglages du trait (couleur, épaisseur, section, matière) avec leurs choix. */
+export interface Hello {
+  t: 'hello'; aspect: number; tool: string; tools: { id: string; icon: string; label: string }[]; sym: 'none' | 'mirror' | 'radial'; symN: number; views: number
+  color: string; size: number; section: string; mat: string; sections: Choice[]; mats: Choice[]; swatches: string[]
+}
 
 const clamp = (lo: number, hi: number, v: number) => Math.min(hi, Math.max(lo, v))
 const num = (v: unknown, lo: number, hi: number): number | null => typeof v === 'number' && Number.isFinite(v) ? clamp(lo, hi, v) : null
 const or = (v: unknown, lo: number, hi: number, dflt: number) => num(v, lo, hi) ?? dflt
 const word = (v: unknown): string | null => typeof v === 'string' && /^[a-z0-9-]{1,16}$/.test(v) ? v : null
-const SIMPLE = ['undo', 'redo', 'fit', 'recenter', 'delete', 'mem'] as const
+const hex = (v: unknown): string | null => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null
+const SIMPLE = ['undo', 'redo', 'fit', 'recenter', 'delete', 'mem', 'onobj'] as const
 export const SYMS = ['none', 'mirror', 'radial'] as const
 export const MAX_VIEWS = 12
 
@@ -46,7 +55,7 @@ export function parse(raw: unknown): Msg | null {
   switch (m.t) {
     case 'ptr': case 'tap': {
       const x = num(m.x, 0, 1), y = num(m.y, 0, 1); if (x === null || y === null) return null
-      return m.t === 'tap' ? { t: 'tap', x, y } : { t: 'ptr', x, y, d: m.d === true, p: or(m.p, -1, 1, -1), c: m.c === true, e: m.e === true }
+      return m.t === 'tap' ? { t: 'tap', x, y } : { t: 'ptr', x, y, d: m.d === true, p: or(m.p, -1, 1, -1), c: m.c === true, e: m.e === true, tx: or(m.tx, -90, 90, 0), ty: or(m.ty, -90, 90, 0) }
     }
     case 'nav': return {
       t: 'nav', dx: or(m.dx, -1, 1, 0), dy: or(m.dy, -1, 1, 0), s: or(m.s, 0.5, 2, 1), r: or(m.r, -1, 1, 0),
@@ -59,7 +68,9 @@ export function parse(raw: unknown): Msg | null {
     }
     case 'cmd': {
       if ((SIMPLE as readonly string[]).includes(m.name)) return { t: 'cmd', name: m.name }
-      if (m.name === 'plane' || m.name === 'tool') { const data = word(m.data); return data ? { t: 'cmd', name: m.name, data } : null }
+      if (m.name === 'plane' || m.name === 'tool' || m.name === 'section' || m.name === 'mat') { const data = word(m.data); return data ? { t: 'cmd', name: m.name, data } : null }
+      if (m.name === 'color') { const data = hex(m.data); return data ? { t: 'cmd', name: 'color', data } : null }
+      if (m.name === 'size') { const data = num(m.data, 1, 40); return data === null ? null : { t: 'cmd', name: 'size', data: Math.round(data) } }
       if (m.name === 'zoom') { const data = num(m.data, 0.5, 2); return data === null ? null : { t: 'cmd', name: 'zoom', data } }
       if (m.name === 'sym') return (SYMS as readonly string[]).includes(m.data) ? { t: 'cmd', name: 'sym', data: m.data } : null
       if (m.name === 'symn') { const data = num(m.data, 2, 24); return data === null ? null : { t: 'cmd', name: 'symn', data: Math.round(data) } }
@@ -80,7 +91,12 @@ export function parseHello(raw: unknown): Hello | null {
   const aspect = num(m.aspect, 0.2, 5); if (aspect === null) return null
   const tools = (Array.isArray(m.tools) ? m.tools : []).filter((t: any) => t && typeof t.id === 'string' && typeof t.icon === 'string' && typeof t.label === 'string').slice(0, 16)
     .map((t: any) => ({ id: t.id, icon: t.icon, label: t.label }))
-  return { t: 'hello', aspect, tool: typeof m.tool === 'string' ? m.tool : '', tools, sym: (SYMS as readonly string[]).includes(m.sym) ? m.sym : 'none', symN: Math.round(or(m.symN, 2, 24, 6)), views: Math.round(or(m.views, 0, MAX_VIEWS, 0)) }
+  const choices = (a: unknown): Choice[] => (Array.isArray(a) ? a : []).filter((c: any) => c && word(c.id) && typeof c.label === 'string' && c.label.length <= 40).slice(0, 12).map((c: any) => ({ id: c.id, label: c.label }))
+  return {
+    t: 'hello', aspect, tool: typeof m.tool === 'string' ? m.tool : '', tools, sym: (SYMS as readonly string[]).includes(m.sym) ? m.sym : 'none', symN: Math.round(or(m.symN, 2, 24, 6)), views: Math.round(or(m.views, 0, MAX_VIEWS, 0)),
+    color: hex(m.color) ?? '#00f0ff', size: Math.round(or(m.size, 1, 40, 8)), section: word(m.section) ?? 'round', mat: word(m.mat) ?? 'matte', sections: choices(m.sections), mats: choices(m.mats),
+    swatches: (Array.isArray(m.swatches) ? m.swatches : []).map(hex).filter((c: string | null): c is string => !!c).slice(0, 12),
+  }
 }
 
 /** L'aperçu de la scène envoyé par le PC (`{ t: 'view', img }`) : une petite image JPEG en URL de données, ou `null`. */

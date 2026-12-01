@@ -100,9 +100,11 @@ export function roomOf(sdp: string): string | null {
 /** Liaison de secours par le serveur. Chaque appareil écoute son canal en flux et publie sur celui de l'autre.
  *  Les messages partent par paquets numérotés, un envoi à la fois : l'ordre est gardé, un paquet renvoyé ou reçu
  *  deux fois est ignoré. Prête dès que l'autre appareil a été entendu.
+ *  Elle survit à une absence : un appareil silencieux (page à l'arrière-plan, réseau coupé) n'est déclaré parti
+ *  qu'après dix minutes, et un appareil qui revient après un rechargement de sa page est repris tel quel (`back`).
  *  ponytail: un message publié pendant que l'écoute de l'autre est coupée (panne de réseau) est perdu ;
  *  passer à une file avec accusé de réception si des traits restent accrochés. */
-export function relayLink(room: string, me: Side, on: { msg(raw: string): void; ready(): void; lost(): void }) {
+export function relayLink(room: string, me: Side, on: { msg(raw: string): void; ready(): void; lost(): void; back?(): void }) {
   const to: Side = me === 'pc' ? 'tel' : 'pc', out: string[] = [], open = new Set<AbortController>()
   let dead = false, ready = false, greeted = false, busy = false, seq = 0, last = 0, fails = 0, heardAt = Date.now(), cur: AbortController | null = null
   const post = (body: object, signal?: AbortSignal) => fetch('/api/pair?relais', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal })
@@ -127,7 +129,10 @@ export function relayLink(room: string, me: Side, on: { msg(raw: string): void; 
     if (!b || dead) return
     heardAt = Date.now()
     if (b.bye) return on.lost()
-    if (b.hi === 1) say({ hi: 2 })                              // l'autre vient d'arriver : il saura qu'on l'entend
+    if (b.hi === 1) {                                           // l'autre vient d'arriver : il saura qu'on l'entend
+      if (ready) { last = 0; on.back?.() }                      // il était déjà là : sa page a été rechargée, ses paquets repartent de 1
+      say({ hi: 2 })
+    }
     if (!ready) { ready = true; on.ready() }
     if (typeof b.n !== 'number' || b.n <= last) return          // salut, battement, ou paquet déjà reçu
     last = b.n
@@ -159,19 +164,39 @@ export function relayLink(room: string, me: Side, on: { msg(raw: string): void; 
     cur = null; await sleep(Math.min(15_000, 600 * 2 ** fails++))     // serveur en panne : on insiste de moins en moins
     if (!dead && !cur) void listen()
   }
-  // un battement toutes les 20 s ; long silence = écoute peut-être morte (on la refait), puis appareil parti
+  // un battement toutes les 20 s ; long silence = écoute peut-être morte (on la refait) ; dix minutes = appareil parti
   const beat = setInterval(() => {
     const quiet = Date.now() - heardAt
-    if (ready && quiet > 90_000) return on.lost()
+    if (ready && quiet > 600_000) return on.lost()
     if (ready && quiet > 45_000) cur?.abort()
     say({ k: 1 })
   }, 20_000)
+  // la page revient au premier plan : son écoute a pu être gelée entre-temps, on la refait tout de suite
+  const wake = () => { if (!dead && ready && document.visibilityState === 'visible') { cur?.abort(); say({ k: 1 }) } }
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', wake)
   void listen()
   return {
     ready: () => ready,
     send: (raw: string) => { out.push(raw); void flush() },
-    close: () => { if (dead) return; dead = true; clearInterval(beat); open.forEach((a) => a.abort()); say({ bye: 1 }) },
+    close: () => { if (dead) return; dead = true; clearInterval(beat); if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', wake); open.forEach((a) => a.abort()); say({ bye: 1 }) },
   }
+}
+
+const ROOM_KEY = 'digiart:remote-salon'
+const remember = (room: string | null) => { try { if (room) sessionStorage.setItem(ROOM_KEY, room); else sessionStorage.removeItem(ROOM_KEY) } catch { /* stockage fermé : pas de reprise */ } }
+const savedRoom = (): string | null => { try { const r = sessionStorage.getItem(ROOM_KEY); return r && /^[0-9a-f]{64}$/.test(r) ? r : null } catch { return null } }
+
+/** Côté tablette, quand sa page a été rechargée : reprend la liaison par le serveur, sans nouveau code, si le PC
+ *  écoute encore (il répond en quelques dixièmes de seconde ; sans réponse au bout de 8 s, retour à l'appairage).
+ *  `null` s'il n'y a rien à reprendre. */
+export function resumeLink(h: Handlers): Link | null {
+  const room = savedRoom(); if (!room) return null
+  let dead = false, on = false
+  const close = (note?: string) => { if (dead) return; dead = true; via.close(); remember(null); h.onState('off', note) }
+  h.onState('waiting')
+  const via = relayLink(room, 'tel', { msg: h.onMsg, ready: () => { if (!dead && !on) { on = true; h.onState('on') } }, lost: () => close('Liaison coupée.') })
+  setTimeout(() => { if (!on) close('') }, 8000)
+  return { send: (m) => { if (via.ready()) via.send(JSON.stringify(m)) }, close: () => close() }
 }
 
 function wire(pc: RTCPeerConnection, h: Handlers, me: Side) {
@@ -181,7 +206,7 @@ function wire(pc: RTCPeerConnection, h: Handlers, me: Side) {
   const seen: Tally = { sent: 0, got: 0, heard: 0 }
   const watch = setInterval(() => { if (pc.connectionState === 'connected') clearInterval(watch); else void tally(pc, seen) }, 1500)
   navigator.permissions?.query({ name: 'local-network' as PermissionName }).then((s) => { lan = s.state }, () => { /* navigateur sans cette autorisation */ })
-  const close = (note?: string) => { if (dead) return; dead = true; clearInterval(watch); via?.close(); try { ch?.close() } catch { /* déjà fermé */ } try { pc.close() } catch { /* déjà fermé */ } h.onState('off', note) }
+  const close = (note?: string) => { if (dead) return; dead = true; if (me === 'tel') remember(null); clearInterval(watch); via?.close(); try { ch?.close() } catch { /* déjà fermé */ } try { pc.close() } catch { /* déjà fermé */ } h.onState('off', note) }
   const up = () => { if (!dead && !on) { on = true; h.onState('on') } }   // par le direct ou par le serveur, le premier prêt
   const attach = (c: RTCDataChannel) => {
     ch = c
@@ -197,7 +222,8 @@ function wire(pc: RTCPeerConnection, h: Handlers, me: Side) {
   /** Ouvre le secours par le serveur, en même temps que l'essai direct. Sans liaison au bout de 25 s : échec. */
   const backup = (room: string | null) => {
     if (!room || dead || via) return
-    via = relayLink(room, me, { msg: h.onMsg, ready: up, lost: () => close('Liaison coupée.') })
+    via = relayLink(room, me, { msg: h.onMsg, ready: up, lost: () => close('Liaison coupée.'), back: () => { if (!dead && on) h.onState('on') } })   // l'autre a rechargé sa page : on lui redit tout
+    if (me === 'tel') remember(room)
     setTimeout(() => { if (!on) close(failed || advice(lan)) }, 25_000)
   }
   const link: Link = { send: (m) => { const s = JSON.stringify(m); if (ch?.readyState === 'open') ch.send(s); else if (via?.ready()) via.send(s) }, close: () => close() }

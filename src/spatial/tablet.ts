@@ -57,6 +57,15 @@ export function stretch(w: number[], n: number): number[] {
   return Array.from({ length: n }, (_, i) => { const t = (i / (n - 1)) * (w.length - 1), a = Math.floor(t), b = Math.min(w.length - 1, a + 1); return w[a] + (w[b] - w[a]) * (t - a) })
 }
 
+/** Direction du stylet d'après son inclinaison (`tiltX`, `tiltY` des évènements de pointeur, en degrés), dans le repère
+ *  de l'écran : x vers la droite, y vers le haut, z vers soi. Stylet droit, ou appareil sans mesure d'inclinaison :
+ *  (0, 0, 1). C'est la normale du plat d'un ruban : il penche du côté où penche le stylet. Bornée à 60°. */
+export function penNormal(tiltX: number, tiltY: number): [number, number, number] {
+  const lim = (d: number) => Math.tan(Math.max(-60, Math.min(60, Number.isFinite(d) ? d : 0)) * Math.PI / 180)
+  const x = lim(tiltX), y = -lim(tiltY) || 0, l = Math.hypot(x, y, 1)   // `|| 0` : pas de zéro négatif
+  return [x / l, y / l, 1 / l]
+}
+
 /** Bouton du stylet tenu (bouton latéral : 2 ; côté gomme : 32 ou bouton 5) : le geste efface au lieu de tracer. */
 export const penRubber = (e: { pointerType: string; buttons: number; button: number }) => e.pointerType === 'pen' && ((e.buttons & 34) !== 0 || e.button === 2 || e.button === 5)
 

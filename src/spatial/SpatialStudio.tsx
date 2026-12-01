@@ -24,7 +24,7 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js'
 import { pollHands, handClock, autoConnectLeap, leapWidthPerMm, isPinching, type LeapHand, type HandFrame } from '../senses/Leap'
 import { recognize, dehook, snapEnds, pathLen, handScale, depthFromScale, deadzone, type Guess } from './assist'
-import { devicePose, angleDiff, twoFinger, pressureScale, pressureWidth, smoothWidths, stretch } from './tablet'
+import { devicePose, angleDiff, twoFinger, pressureScale, pressureWidth, smoothWidths, stretch, penNormal } from './tablet'
 import { hostLink, type Link as RemoteLink, type LinkState } from '../remote/link'
 import { parse as parseRemote, MAX_VIEWS, type Msg as RemoteMsg } from '../remote/protocol'
 import { Qr, pairUrl } from '../remote/Qr'
@@ -71,7 +71,18 @@ const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
 type Tool = 'stroke' | 'revolve' | 'surface' | 'prim' | 'grab' | 'edit' | 'paint' | 'erase'
 type Bg = 'webcam' | 'dark' | 'studio'
 interface Layer { id: string; name: string; visible: boolean; locked: boolean }
-interface View { id: string; pos: P3; quat: [number, number, number, number]; scale: number }
+/** Vue mémorisée : pose du monde, zoom, et profondeur du plan de dessin (`z`, absente des vues d'avant le 2026-12-01). */
+interface View { id: string; pos: P3; quat: [number, number, number, number]; scale: number; z?: number }
+const VIEWS_KEY = 'digiart:spatial:vues'
+/** Les vues gardées par le navigateur, relues avec méfiance : tout ce qui n'a pas la bonne forme est laissé de côté. */
+function savedViews(): View[] {
+  try {
+    const fin = (a: unknown, n: number) => Array.isArray(a) && a.length === n && a.every((x) => typeof x === 'number' && Number.isFinite(x))
+    const raw = JSON.parse(localStorage.getItem(VIEWS_KEY) ?? '[]')
+    return (Array.isArray(raw) ? raw : []).filter((v: any) => v && typeof v.id === 'string' && fin(v.pos, 3) && fin(v.quat, 4) && typeof v.scale === 'number' && v.scale > 0 && Number.isFinite(v.scale))
+      .slice(0, MAX_VIEWS).map((v: any) => ({ id: v.id, pos: v.pos, quat: v.quat, scale: v.scale, ...(typeof v.z === 'number' && Number.isFinite(v.z) ? { z: Math.max(-3, Math.min(3, v.z)) } : null) }))
+  } catch { return [] }
+}
 interface Cmd { type: string; data?: any }
 
 const TOOLS: { id: Tool; icon: string; label: string; hint: string }[] = [
@@ -97,6 +108,7 @@ const MENU: { id: string; icon: string; label: string }[] = [
   ...TOOLS.map((t) => ({ id: t.id as string, icon: t.icon, label: t.label })),
   { id: 'undo', icon: '↶', label: 'Annuler' }, { id: 'plane', icon: '🧭', label: 'Plan' }, { id: 'home', icon: '⊙', label: 'Centre' },
 ]
+const SECTIONS: { id: Section; label: string }[] = [{ id: 'round', label: 'Tube rond' }, { id: 'ribbon', label: 'Ruban plat' }, { id: 'square', label: 'Barre carrée' }]
 const SWATCHES = ['#00f0ff', '#ff2d78', '#ffd200', '#7cff00', '#ff7a00', '#8a5cff', '#ffffff', '#20232b']
 
 function loadSaved(): { objs: Obj[]; layers: Layer[] } | null {
@@ -157,7 +169,8 @@ export function SpatialStudio() {
   }
   const [showHands, setShowHands] = useState(true)
   const [depthGain, setDepthGain] = useState(1)
-  const [views, setViews] = useState<View[]>([])
+  const [views, setViews] = useState<View[]>(savedViews)
+  useEffect(() => { try { localStorage.setItem(VIEWS_KEY, JSON.stringify(views)) } catch { /* stockage fermé : les vues valent pour cette visite */ } }, [views])
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 700)   // sur téléphone, le panneau couvrirait la scène
   const [status, setStatus] = useState('Chargement…')
   const [error, setError] = useState<string | null>(null)
@@ -179,7 +192,8 @@ export function SpatialStudio() {
   const [remote, setRemote] = useState<{ state: LinkState; code?: string; note?: string }>({ state: 'off' })
   const remoteLink = useRef<RemoteLink | null>(null), remoteIn = useRef<(m: RemoteMsg | 'off') => void>(() => {})
   const remoteLive = useRef({ on: false, shot: '' })   // télécommande reliée, et dernier aperçu qui lui a été envoyé
-  const remoteHello = () => remoteLink.current?.send({ t: 'hello', aspect: window.innerWidth / window.innerHeight, tool: paramsRef.current.tool, tools: TOOLS.map(({ id, icon, label }) => ({ id, icon, label })), sym: paramsRef.current.sym, symN: paramsRef.current.symN, views: paramsRef.current.views.length })
+  const remoteHello = () => remoteLink.current?.send({ t: 'hello', aspect: window.innerWidth / window.innerHeight, tool: paramsRef.current.tool, tools: TOOLS.map(({ id, icon, label }) => ({ id, icon, label })), sym: paramsRef.current.sym, symN: paramsRef.current.symN, views: paramsRef.current.views.length,
+    color: paramsRef.current.color, size: paramsRef.current.size, section: paramsRef.current.section, mat: paramsRef.current.mat, sections: SECTIONS, mats: MATS, swatches: SWATCHES })
   const toggleRemote = () => {
     if (remote.state !== 'off') { remoteLink.current?.close(); return }
     setRemote({ state: 'waiting' })
@@ -196,7 +210,7 @@ export function SpatialStudio() {
   useEffect(() => {   // la télécommande connaît l'outil en cours, la symétrie, les vues mémorisées et les proportions de cette fenêtre
     remoteHello(); window.addEventListener('resize', remoteHello)
     return () => window.removeEventListener('resize', remoteHello)
-  }, [tool, sym, symN, views.length])
+  }, [tool, sym, symN, views.length, color, size, section, mat])
   useEffect(() => () => remoteLink.current?.close(), [])
 
   const videoRef = useRef<HTMLVideoElement>(null), mountRef = useRef<HTMLDivElement>(null), overlayRef = useRef<HTMLCanvasElement>(null)
@@ -416,7 +430,7 @@ export function SpatialStudio() {
     // stylet n'a été vu), deux doigts zooment, déplacent et pivotent, un toucher bref choisit un objet.
     let drag: null | 'draw' | 'orbit' | 'pan' = null, lastPtr = { x: 0, y: 0 }
     const touches = new Map<number, { x: number; y: number; x0: number; y0: number; t0: number }>()
-    const pen = { down: false, pressure: 0, n: 0, now: 0.5 }   // pression cumulée du trait en cours, et pression à l'instant
+    const pen = { down: false, pressure: 0, n: 0, now: 0.5, tx: 0, ty: 0 }   // pression cumulée du trait en cours, pression à l'instant, inclinaison du stylet (degrés)
     let two: { a: { x: number; y: number }; b: { x: number; y: number }; spread: number; twist: number; zooming: boolean; turning: boolean; pivot: THREE.Vector3 } | null = null
     let multi = false, dropStroke = false             // geste à plusieurs doigts en cours ; trait à jeter (c'était un toucher ou un début de pincement)
     const ptrNdc = (e: { clientX: number; clientY: number }) => slots[2].ndc.set((e.clientX / window.innerWidth) * 2 - 1, -((e.clientY / window.innerHeight) * 2 - 1))
@@ -447,7 +461,7 @@ export function SpatialStudio() {
       try { el.setPointerCapture?.(e.pointerId) } catch { /* pointeur déjà relâché */ }
       if (e.pointerType === 'pen') {
         // un stylet est là : il dessine, les doigts ne servent plus qu'à manier l'espace
-        pen.down = true; pen.pressure = pen.now = e.pressure || 0.5; pen.n = 1
+        pen.down = true; pen.pressure = pen.now = e.pressure || 0.5; pen.n = 1; pen.tx = e.tiltX || 0; pen.ty = e.tiltY || 0
         touches.clear(); two = null
         if (paramsRef.current.fingerDraws) setFingerDraws(false)
       }
@@ -476,7 +490,7 @@ export function SpatialStudio() {
         }
         return
       }
-      if (e.pointerType === 'pen' && pen.down) { pen.now = e.pressure || 0.5; pen.pressure += pen.now; pen.n++ }
+      if (e.pointerType === 'pen' && pen.down) { pen.now = e.pressure || 0.5; pen.pressure += pen.now; pen.n++; pen.tx = e.tiltX || 0; pen.ty = e.tiltY || 0 }
       const dx = e.clientX - lastPtr.x, dy = e.clientY - lastPtr.y; lastPtr = { x: e.clientX, y: e.clientY }
       ptrNdc(e); slots[2].scr = { x: e.clientX, y: e.clientY }
       if (drag === 'orbit') { orbitBy(dx * 0.006, dy * 0.006, dragPivot); viewGoal = null }
@@ -545,6 +559,11 @@ export function SpatialStudio() {
       else if (m.name === 'symn') { setSymN(m.data); setStatus(`Symétrie radiale : ${m.data} répétitions.`) }
       else if (m.name === 'mem') { const n = paramsRef.current.views.length; if (n >= MAX_VIEWS) setStatus(`Déjà ${MAX_VIEWS} vues mémorisées : oublies-en une d'abord.`); else { send('view:add'); setStatus(`Vue ${n + 1} mémorisée.`) } }
       else if (m.name === 'view') { const v = paramsRef.current.views[m.data]; if (v) { send('view:go', v.id); setStatus(`Vue ${m.data + 1}.`) } }
+      else if (m.name === 'onobj') send('plane:obj')
+      else if (m.name === 'color') setColor(m.data)
+      else if (m.name === 'size') setSize(m.data)
+      else if (m.name === 'section') { if (SECTIONS.some((x) => x.id === m.data)) setSection(m.data as Section) }
+      else if (m.name === 'mat') { if (MATS.some((x) => x.id === m.data)) setMat(m.data as Mat) }
       else if (m.name === 'forget') { const v = paramsRef.current.views[m.data]; if (v) { setViews((vs) => vs.filter((x) => x.id !== v.id)); setStatus(`Vue ${m.data + 1} oubliée.`) } }
       else send(m.name, 'data' in m ? m.data : undefined)
     }
@@ -567,7 +586,10 @@ export function SpatialStudio() {
     const d3 = (a: P3, b: P3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
     const invWorldQ = new THREE.Quaternion()
     /** Normale du plat du ruban, dans le repère dessiné : paume (Leap) ou face à l'écran. */
-    const palmNormal = (s: Slot): P3 => { const n = s.leap ? tmp.set(s.leap.normal.x, s.leap.normal.y, s.leap.normal.z) : tmp.set(0, 0, 1); n.applyQuaternion(invWorldQ).normalize(); return [n.x, n.y, n.z] }
+    const palmNormal = (s: Slot): P3 => {
+      const n = s.leap ? tmp.set(s.leap.normal.x, s.leap.normal.y, s.leap.normal.z) : s === slots[2] && pen.down ? tmp.fromArray(penNormal(pen.tx, pen.ty)) : tmp.set(0, 0, 1)   // au stylet, le ruban penche comme lui
+      n.applyQuaternion(invWorldQ).normalize(); return [n.x, n.y, n.z]
+    }
     /** Transformation qui amène le segment (a0, b0) sur (a1, b1) : translation + rotation + échelle. */
     const twoHand = (a0: THREE.Vector3, b0: THREE.Vector3, a1: THREE.Vector3, b1: THREE.Vector3) => {
       const e0 = b0.clone().sub(a0), e1 = b1.clone().sub(a1)
@@ -859,8 +881,14 @@ export function SpatialStudio() {
         case 'orbit': viewGoal = null; orbitBy(c.data[0], c.data[1], pivotOf()); break
         case 'zoom': { const z = clamp(ZOOM_MIN, ZOOM_MAX, world.scale.x * c.data), kz = z / world.scale.x
           viewGoal = { id: '', pos: world.position.clone().multiplyScalar(kz).toArray() as P3, quat: world.quaternion.toArray() as View['quat'], scale: z }; break }
-        case 'view:add': setViews((v) => [...v, { id: `v${Date.now()}`, pos: world.position.toArray() as P3, quat: world.quaternion.toArray() as View['quat'], scale: world.scale.x }]); break
-        case 'view:go': viewGoal = p.views.find((v) => v.id === c.data) ?? null; break
+        case 'view:add': setViews((v) => [...v, { id: `v${Date.now()}`, pos: world.position.toArray() as P3, quat: world.quaternion.toArray() as View['quat'], scale: world.scale.x, z: planeZ }]); break
+        case 'view:go': { const v = p.views.find((x) => x.id === c.data) ?? null; viewGoal = v; if (v && typeof v.z === 'number') planeZ = v.z; break }   // la vue revient avec son plan de dessin
+        case 'plane:obj': {   // le plan de dessin passe par le centre de l'objet choisi, sans changer la vue
+          const o = objs.find((x) => x.id === selId), pts = o ? ctrlPts(o) : []
+          if (!o || !pts.length) { setStatus("Choisis d'abord un objet (un toucher bref dessus), puis pose le plan dessus."); break }
+          const own = objMatrix(o), box = new THREE.Box3().setFromPoints(pts.map((q) => new THREE.Vector3().fromArray(q).applyMatrix4(own)))
+          planeZ = clamp(-3, 3, Math.round(content.localToWorld(box.getCenter(new THREE.Vector3())).z * 100) / 100)
+          setStatus(`Plan de dessin posé sur l'objet choisi (${planeZ.toFixed(2)}) : les traits suivants passent par son centre.`); break }
         case 'image': { const lay = layerOf(p.activeLayer); if (!lay || lay.locked) { setStatus('Calque actif verrouillé.'); break }
           commit(newObj('image', { pts: [toLocal(tmp.set(0, 0, 0), false)], size: 1.2 * k, img: c.data.url, ratio: c.data.ratio, sym: 'none' })); setStatus('Image posée : outil Saisir pour la placer.'); break }
         case 'autosave': autosave(); break
@@ -885,9 +913,9 @@ export function SpatialStudio() {
     const drainRemote = (p: typeof P) => {
       while (rem.inbox.length) {
         const m = rem.inbox.shift()!
-        if (m.d && !rem.down) { rem.down = true; rem.erase = m.e; pen.down = m.p >= 0; pen.pressure = Math.max(0, m.p); pen.n = 1; pen.now = m.p >= 0 ? m.p : 0.5; startDraw(remAt(m)); break }
+        if (m.d && !rem.down) { rem.down = true; rem.erase = m.e; pen.down = m.p >= 0; pen.pressure = Math.max(0, m.p); pen.n = 1; pen.now = m.p >= 0 ? m.p : 0.5; pen.tx = m.tx; pen.ty = m.ty; startDraw(remAt(m)); break }
         if (!m.d) { const was = rem.down; remUp(m.c); remPoint(m); rem.hover = true; if (was) break; continue }   // levé : le curseur reste visible là où pointe la télécommande
-        remPoint(m); if (m.p >= 0) { pen.now = m.p; pen.pressure += m.p; pen.n++ }
+        remPoint(m); if (m.p >= 0) { pen.now = m.p; pen.pressure += m.p; pen.n++; pen.tx = m.tx; pen.ty = m.ty }
         if (act && act.slot === 2 && rem.inbox.length) { pointAt(slots[2].ndc, planeZ, slots[2].p); quiet = true; update(p); quiet = false }   // le dernier point suit le chemin normal de l'image
       }
       if (stale) { stale = false; showDraft() }
@@ -1171,7 +1199,7 @@ export function SpatialStudio() {
           <LeapToggle />
 
           {creating && <>
-            {tool === 'stroke' && <Field label="Section du trait"><select value={section} onChange={(e) => setSection(e.target.value as Section)} style={sel}><option value="round">Tube rond</option><option value="ribbon">Ruban plat (suit la paume)</option><option value="square">Barre carrée</option></select></Field>}
+            {tool === 'stroke' && <Field label="Section du trait"><select value={section} onChange={(e) => setSection(e.target.value as Section)} style={sel}><option value="round">Tube rond</option><option value="ribbon">Ruban plat (suit la paume ou le stylet)</option><option value="square">Barre carrée</option></select></Field>}
             {tool === 'stroke' && <Field label={`Épaisseur — ${size}`}><input type="range" min={1} max={40} value={size} onChange={(e) => setSize(+e.target.value)} style={rng} /></Field>}
             {tool === 'stroke' && <Field label={`Effilage des bouts — ${Math.round(taper * 100)} %`}><input type="range" min={0} max={1} step={0.05} value={taper} onChange={(e) => setTaper(+e.target.value)} style={rng} /></Field>}
             {tool === 'stroke' && <label style={chk}><input type="checkbox" checked={straight} onChange={(e) => setStraight(e.target.checked)} /> Trait droit (du départ à l'arrivée)</label>}

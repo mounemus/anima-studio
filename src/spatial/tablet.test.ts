@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { devicePose, angleDiff, twoFinger, pressureScale, pressureWidth, smoothWidths, stretch, steerDelta, penRubber } from './tablet'
+import { devicePose, angleDiff, twoFinger, pressureScale, pressureWidth, smoothWidths, stretch, steerDelta, penRubber, penNormal } from './tablet'
 
 const deg = (r: number) => r * 180 / Math.PI
 
@@ -68,6 +68,12 @@ describe('tablette : gestes à deux doigts et stylet', () => {
     expect(penRubber({ pointerType: 'pen', buttons: 2, button: 2 })).toBe(true); expect(penRubber({ pointerType: 'pen', buttons: 3, button: 0 })).toBe(true)   // bouton latéral, seul ou avec la pointe
     expect(penRubber({ pointerType: 'pen', buttons: 32, button: 5 })).toBe(true)                // côté gomme
     expect(penRubber({ pointerType: 'mouse', buttons: 2, button: 2 })).toBe(false); expect(penRubber({ pointerType: 'touch', buttons: 2, button: 2 })).toBe(false)
+  })
+  it('inclinaison du stylet : droit = face à l\'écran ; penché à droite ou vers soi = le ruban penche du même côté', () => {
+    expect(penNormal(0, 0)).toEqual([0, 0, 1])
+    const right = penNormal(45, 0); expect(right[0]).toBeCloseTo(Math.SQRT1_2); expect(right[1]).toBeCloseTo(0); expect(right[2]).toBeCloseTo(Math.SQRT1_2)
+    expect(penNormal(0, 30)[1]).toBeLessThan(0)                                    // vers soi = vers le bas de l'écran
+    for (const n of [penNormal(80, -80), penNormal(NaN, 12), penNormal(-999, 999)]) { expect(Math.hypot(...n)).toBeCloseTo(1); expect(n[2]).toBeGreaterThan(0.3) }   // jamais à plat, jamais d'infini
   })
   it('gyroscope à embrayage : mêmes sens que la vue qui suit la tablette, et rien si l\'appareil ne bouge pas', () => {
     const a = { heading: 0.2, tilt: 0.3 }
