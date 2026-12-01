@@ -45,6 +45,14 @@ describe('télécommande : messages reçus par le PC', () => {
     expect(parse({ t: 'cmd', name: 'depth', data: 1 })).toEqual({ t: 'cmd', name: 'depth', data: 1 }); expect(parse({ t: 'cmd', name: 'depth', data: -99 })).toEqual({ t: 'cmd', name: 'depth', data: -5 }); expect(parse({ t: 'cmd', name: 'depth' })).toBeNull()   // plan avancé ou reculé, en pas entiers bornés
     for (const bad of [{ t: 'cmd', name: 'clearAll' }, { t: 'cmd', name: 'load', data: {} }, { t: 'cmd', name: 'tool', data: '__proto__' }, { t: 'cmd', name: 'tool', data: 7 }, { t: 'cmd', name: 'orbit', data: 'x' }, { t: 'cmd', name: 'zoom' }]) expect(parse(bad)).toBeNull()
   })
+  it('symétrie et vues mémorisées : valeurs de la liste, rangs et répétitions bornés', () => {
+    expect(parse({ t: 'cmd', name: 'sym', data: 'mirror' })).toEqual({ t: 'cmd', name: 'sym', data: 'mirror' })
+    for (const bad of ['miroir', '__proto__', 3, undefined]) expect(parse({ t: 'cmd', name: 'sym', data: bad })).toBeNull()
+    expect(parse({ t: 'cmd', name: 'symn', data: 6.4 })).toEqual({ t: 'cmd', name: 'symn', data: 6 }); expect(parse({ t: 'cmd', name: 'symn', data: 900 })).toEqual({ t: 'cmd', name: 'symn', data: 24 }); expect(parse({ t: 'cmd', name: 'symn', data: 0 })).toEqual({ t: 'cmd', name: 'symn', data: 2 })
+    expect(parse({ t: 'cmd', name: 'mem' })).toEqual({ t: 'cmd', name: 'mem' })
+    expect(parse({ t: 'cmd', name: 'view', data: 2 })).toEqual({ t: 'cmd', name: 'view', data: 2 }); expect(parse({ t: 'cmd', name: 'view', data: 99 })).toEqual({ t: 'cmd', name: 'view', data: 11 }); expect(parse({ t: 'cmd', name: 'view' })).toBeNull()
+    expect(parse({ t: 'cmd', name: 'forget', data: -4 })).toEqual({ t: 'cmd', name: 'forget', data: 0 }); expect(parse({ t: 'cmd', name: 'forget', data: 'toutes' })).toBeNull()
+  })
   it('gyroscope : une pose complète ou rien ; « coupé » passe toujours', () => {
     expect(parse({ t: 'gyro', on: true, h: 1.2, tilt: 0.4 })).toEqual({ t: 'gyro', on: true, h: 1.2, tilt: 0.4 })
     expect(parse({ t: 'gyro', on: true, h: 1.2 })).toBeNull()
@@ -53,6 +61,9 @@ describe('télécommande : messages reçus par le PC', () => {
   it('annonce du PC lue par la télécommande', () => {
     const h = parseHello(JSON.stringify({ t: 'hello', aspect: 1.6, tool: 'stroke', tools: [{ id: 'stroke', icon: '✏️', label: 'Trait' }, { id: 5 }, null] }))!
     expect(h.aspect).toBe(1.6); expect(h.tools).toEqual([{ id: 'stroke', icon: '✏️', label: 'Trait' }])
+    expect(h).toMatchObject({ sym: 'none', symN: 6, views: 0 })                                   // un PC d'avant ces réglages : rien d'enclenché
+    expect(parseHello({ t: 'hello', aspect: 1.6, sym: 'radial', symN: 8, views: 3 })).toMatchObject({ sym: 'radial', symN: 8, views: 3 })
+    expect(parseHello({ t: 'hello', aspect: 1.6, sym: 'spirale', symN: 400, views: -2 })).toMatchObject({ sym: 'none', symN: 24, views: 0 })
     expect(parseHello({ t: 'hello' })).toBeNull(); expect(parseHello('pas du json')).toBeNull()
   })
   it('aperçu de la scène : seulement une petite image JPEG en URL de données', () => {

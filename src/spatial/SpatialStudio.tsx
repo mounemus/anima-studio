@@ -26,7 +26,7 @@ import { pollHands, handClock, autoConnectLeap, leapWidthPerMm, isPinching, type
 import { recognize, dehook, snapEnds, pathLen, handScale, depthFromScale, deadzone, type Guess } from './assist'
 import { devicePose, angleDiff, twoFinger, pressureScale, pressureWidth, smoothWidths, stretch } from './tablet'
 import { hostLink, type Link as RemoteLink, type LinkState } from '../remote/link'
-import { parse as parseRemote, type Msg as RemoteMsg } from '../remote/protocol'
+import { parse as parseRemote, MAX_VIEWS, type Msg as RemoteMsg } from '../remote/protocol'
 import { Qr, pairUrl } from '../remote/Qr'
 import { LeapToggle } from '../ui/LeapToggle'
 import { buildGeometry, makeMaterial, symMatrices, objMatrix, simplify, relax, bakeForExport, type Obj, type P3, type Kind, type Section, type Prim, type Mat, type Sym } from './build'
@@ -179,7 +179,7 @@ export function SpatialStudio() {
   const [remote, setRemote] = useState<{ state: LinkState; code?: string; note?: string }>({ state: 'off' })
   const remoteLink = useRef<RemoteLink | null>(null), remoteIn = useRef<(m: RemoteMsg | 'off') => void>(() => {})
   const remoteLive = useRef({ on: false, shot: '' })   // télécommande reliée, et dernier aperçu qui lui a été envoyé
-  const remoteHello = () => remoteLink.current?.send({ t: 'hello', aspect: window.innerWidth / window.innerHeight, tool: paramsRef.current.tool, tools: TOOLS.map(({ id, icon, label }) => ({ id, icon, label })) })
+  const remoteHello = () => remoteLink.current?.send({ t: 'hello', aspect: window.innerWidth / window.innerHeight, tool: paramsRef.current.tool, tools: TOOLS.map(({ id, icon, label }) => ({ id, icon, label })), sym: paramsRef.current.sym, symN: paramsRef.current.symN, views: paramsRef.current.views.length })
   const toggleRemote = () => {
     if (remote.state !== 'off') { remoteLink.current?.close(); return }
     setRemote({ state: 'waiting' })
@@ -193,10 +193,10 @@ export function SpatialStudio() {
       onMsg: (raw) => { const m = parseRemote(raw); if (m) remoteIn.current(m) },
     }).then((l) => { remoteLink.current = l })
   }
-  useEffect(() => {   // la télécommande connaît l'outil en cours et les proportions de cette fenêtre
+  useEffect(() => {   // la télécommande connaît l'outil en cours, la symétrie, les vues mémorisées et les proportions de cette fenêtre
     remoteHello(); window.addEventListener('resize', remoteHello)
     return () => window.removeEventListener('resize', remoteHello)
-  }, [tool])
+  }, [tool, sym, symN, views.length])
   useEffect(() => () => remoteLink.current?.close(), [])
 
   const videoRef = useRef<HTMLVideoElement>(null), mountRef = useRef<HTMLDivElement>(null), overlayRef = useRef<HTMLCanvasElement>(null)
@@ -541,6 +541,11 @@ export function SpatialStudio() {
         gy.remote = m.on; gy.has = m.on; if (m.on) { gy.heading = m.h; gy.tilt = m.tilt }
       } else if (m.name === 'tool') { if (TOOLS.some((t) => t.id === m.data)) setTool(m.data as Tool) }
       else if (m.name === 'plane') { if (PLANES.some((pl) => pl.id === m.data)) send('plane', m.data) }
+      else if (m.name === 'sym') { setSym(m.data); setStatus(m.data === 'none' ? 'Symétrie coupée.' : m.data === 'mirror' ? 'Symétrie miroir : chaque nouveau trait a son reflet.' : `Symétrie radiale : chaque nouveau trait est répété ${paramsRef.current.symN} fois autour de l'axe vertical.`) }
+      else if (m.name === 'symn') { setSymN(m.data); setStatus(`Symétrie radiale : ${m.data} répétitions.`) }
+      else if (m.name === 'mem') { const n = paramsRef.current.views.length; if (n >= MAX_VIEWS) setStatus(`Déjà ${MAX_VIEWS} vues mémorisées : oublies-en une d'abord.`); else { send('view:add'); setStatus(`Vue ${n + 1} mémorisée.`) } }
+      else if (m.name === 'view') { const v = paramsRef.current.views[m.data]; if (v) { send('view:go', v.id); setStatus(`Vue ${m.data + 1}.`) } }
+      else if (m.name === 'forget') { const v = paramsRef.current.views[m.data]; if (v) { setViews((vs) => vs.filter((x) => x.id !== v.id)); setStatus(`Vue ${m.data + 1} oubliée.`) } }
       else send(m.name, 'data' in m ? m.data : undefined)
     }
     const onWheel = (e: WheelEvent) => {

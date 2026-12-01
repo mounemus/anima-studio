@@ -6,12 +6,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { joinLink, type Link as Wire, type LinkState } from './link'
-import { parseHello, parseView, padRect, padToView, moveCursor, type Hello, type Msg } from './protocol'
+import { parseHello, parseView, padRect, padToView, moveCursor, MAX_VIEWS, type Hello, type Msg } from './protocol'
 import { devicePose, twoFinger, steerDelta, penRubber } from '../spatial/tablet'
 import { codeFromSearch } from './Qr'
 
 type Mode = 'tablet' | 'mouse' | 'pad'
 type Hold = '' | 'draw' | 'orbit'
+type Held = 'draw' | 'orbit' | 'steer'
+/** Sous cette durée, un appui sur un bouton à tenir est un toucher : il verrouille le bouton au lieu de le relâcher. */
+const TAP_MS = 300
+const SYM_NEXT = { none: 'mirror', mirror: 'radial', radial: 'none' } as const
 type Pt = { x: number; y: number }
 const MODES: { id: Mode; icon: string; label: string; short: string }[] = [
   { id: 'tablet', icon: '✍️', label: 'Tablette de dessin', short: 'Dessin' },
@@ -33,6 +37,7 @@ export function RemotePage() {
   const [box, setBox] = useState({ w: 0, h: 0 })
   const [view, setView] = useState('')                   // aperçu de la scène, envoyé par le PC
   const [steer, setSteer] = useState(false)              // bouton tenu : le gyroscope oriente le plan de dessin
+  const [latched, setLatched] = useState(false)          // bouton à tenir verrouillé : il reste enclenché jusqu'au prochain toucher
   const [wide, setWide] = useState(() => window.innerWidth > window.innerHeight * 1.15)   // appareil couché : boutons sur les côtés
   const [full, setFull] = useState(false)
   const [help, setHelp] = useState(false)
@@ -41,7 +46,12 @@ export function RemotePage() {
   const toggleFull = () => { if (document.fullscreenElement) void document.exitFullscreen(); else document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => setNote('Le navigateur a refusé le plein écran.')) }
   const swapSides = () => setFlip((v) => { try { localStorage.setItem('digiart:remote-cotes', v ? 'normaux' : 'inverses') } catch { /* stockage fermé : le choix vaut pour cette visite */ } return !v })
   useEffect(() => {
-    const size = () => setWide(window.innerWidth > window.innerHeight * 1.15), fs = () => setFull(!!document.fullscreenElement)
+    const size = () => setWide(window.innerWidth > window.innerHeight * 1.15)
+    // en plein écran, l'affichage ne pivote plus quand on tourne ou penche l'appareil pour orienter le plan
+    const fs = () => {
+      const on = !!document.fullscreenElement; setFull(on)
+      if (on) try { void (screen.orientation as any)?.lock?.(screen.orientation.type)?.catch?.(() => { /* non permis ici : l'affichage pivotera */ }) } catch { /* idem */ }
+    }
     window.addEventListener('resize', size); document.addEventListener('fullscreenchange', fs)
     return () => { window.removeEventListener('resize', size); document.removeEventListener('fullscreenchange', fs) }
   }, [])
@@ -50,7 +60,8 @@ export function RemotePage() {
     touches: new Map<number, { x: number; y: number; x0: number; y0: number; t0: number }>(),
     two: null as null | { a: Pt; b: Pt; spread: number; twist: number; zooming: boolean; turning: boolean },
     drawing: false, orbit: false, multi: false, penDown: false, cur: { x: 0.5, y: 0.5 }, hold: '' as Hold,
-    inkLast: null as Pt | null, inkTimer: 0, seen: false, steerHeld: false, tablet: true, erasing: false,
+    inkLast: null as Pt | null, inkTimer: 0, seen: false, tablet: true, erasing: false,
+    held: null as null | { id: number; what: Held; t0: number; latched: boolean }, noteTimer: 0, viewIdx: 0,
   }).current
   g.tablet = mode === 'tablet'
   const aspect = hello?.aspect ?? 16 / 9
@@ -76,12 +87,14 @@ export function RemotePage() {
   const ptr = (v: Pt, d: boolean, p = -1, c = false) => { ink(v, d, p, c); send({ t: 'ptr', x: v.x, y: v.y, d, p, c, e: d && g.erasing }) }
   const nav = (o: Partial<Extract<Msg, { t: 'nav' }>>) => send({ t: 'nav', dx: 0, dy: 0, s: 1, r: 0, yaw: 0, pitch: 0, cx: 0.5, cy: 0.5, end: false, ...o })
   const cmd = (name: string, data?: unknown) => send({ t: 'cmd', name, data } as Msg)
+  /** Un mot qui s'affiche puis s'efface tout seul. */
+  const flash = (text: string, ms = 2500) => { setNote(text); clearTimeout(g.noteTimer); g.noteTimer = window.setTimeout(() => setNote(''), ms) }
 
   const join = async () => {
     if (code.length !== 6 || state === 'waiting') return
     setNote(''); setHello(null); setView(''); g.seen = false
     wire.current = await joinLink(code, {
-      onState: (s, n) => { setState(s); if (s === 'off') { setGyro(false); setSteer(false); setNote(n ?? '') } },
+      onState: (s, n) => { setState(s); if (s === 'off') { g.held = null; g.hold = ''; setHold(''); setLatched(false); setGyro(false); setSteer(false); clearTimeout(g.noteTimer); setNote(n ?? '') } },
       onMsg: (raw) => {
         const v = parseView(raw)
         if (v) { g.seen = true; setView(v); return }
@@ -120,15 +133,48 @@ export function RemotePage() {
     if (gyro) { setGyro(false); return }
     if (await askGyro()) setGyro(true)
   }
-  /** Embrayage : tant que le bouton est tenu, tourner ou pencher l'appareil oriente le plan de dessin du PC ;
-   *  le relâcher fixe le plan là où il est. On peut s'y reprendre à plusieurs fois, comme avec une clé à cliquet. */
-  const steerDown = async (e: React.PointerEvent) => {
-    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* pointeur déjà relâché */ }
-    g.steerHeld = true
-    if (!(await askGyro()) || !g.steerHeld) return
-    setGyro(false); setSteer(true); navigator.vibrate?.(10)
+  // ───────── boutons à tenir ─────────
+  // Trois boutons s'enclenchent tant qu'on les tient : orienter le plan (embrayage du gyroscope), tracer, tourner.
+  // Le relâchement se lit sur la fenêtre, pas sur le bouton : il arrive même si le bouton a changé de place (écran
+  // qui pivote) ou si le doigt en a glissé. Et quand le téléphone interrompt lui-même le toucher (stylet qui
+  // s'approche, écran qui pivote : il n'y aura alors jamais de « relâché »), le bouton reste enclenché au lieu de
+  // lâcher tout seul ; un toucher le relâche. Un toucher bref le verrouille de la même façon.
+  const engage = async (what: Held) => {
+    if (what === 'steer') {
+      const ok = await askGyro()
+      if (g.held?.what !== 'steer') return                       // relâché pendant la demande d'accord
+      if (!ok) { g.held = null; setLatched(false); return }
+      setGyro(false); setSteer(true)
+    } else { g.hold = what; setHold(what); if (what === 'draw') ptr(g.cur, true) }
+    navigator.vibrate?.(10)
   }
-  const steerUp = () => { if (g.steerHeld && steer) navigator.vibrate?.(10); g.steerHeld = false; setSteer(false) }
+  const drop = () => {
+    const h = g.held; if (!h) return
+    g.held = null; setLatched(false)
+    if (h.what === 'steer') setSteer(false)
+    else { if (g.hold === 'draw') ptr(g.cur, false); else if (g.hold === 'orbit') nav({ end: true }); g.hold = ''; setHold('') }
+    navigator.vibrate?.(10)
+  }
+  const grab = (what: Held) => (e: React.PointerEvent) => {
+    const h = g.held
+    if (h) { const unlock = h.latched && h.what === what; drop(); if (unlock) return }   // verrouillé : ce toucher le relâche
+    g.held = { id: e.pointerId, what, t0: performance.now(), latched: false }
+    void engage(what)
+  }
+  const dropRef = useRef(drop); dropRef.current = drop
+  useEffect(() => {
+    const end = (e: PointerEvent) => {
+      const h = g.held; if (!h || h.latched || e.pointerId !== h.id) return
+      const cut = e.type === 'pointercancel'
+      if (!cut && performance.now() - h.t0 >= TAP_MS) return dropRef.current()
+      h.latched = true; setLatched(true)
+      if (cut) flash('Le téléphone a interrompu le toucher (stylet tout près, ou écran qui pivote) : le bouton reste enclenché, touche-le pour le relâcher.', 6000)
+    }
+    window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end)
+    return () => { window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end) }
+  }, [])
+  /** Embrayage : tant que le bouton est enclenché, tourner ou pencher l'appareil oriente le plan de dessin du PC ;
+   *  le relâcher fixe le plan là où il est. On peut s'y reprendre à plusieurs fois, comme avec une clé à cliquet. */
   useEffect(() => {
     if (!steer) return
     let prev: { heading: number; tilt: number } | null = null, yaw = 0, pitch = 0
@@ -156,8 +202,9 @@ export function RemotePage() {
   }, [gyro])
 
   const switchMode = (m: Mode) => {
-    if (g.drawing || g.hold === 'draw') ptr(g.cur, false, -1, true)
-    g.touches.clear(); g.two = null; g.drawing = g.orbit = g.multi = false; g.hold = ''; setHold(''); setMode(m)
+    drop()
+    if (g.drawing) ptr(g.cur, false, -1, true)
+    g.touches.clear(); g.two = null; g.drawing = g.orbit = g.multi = false; setMode(m)
   }
 
   // ───────── surface tactile ─────────
@@ -231,15 +278,6 @@ export function RemotePage() {
     if (g.drawing) { g.drawing = false; ptr(where(e.clientX, e.clientY), false) }
     g.erasing = false
   }
-  /** Mode souris : maintenir « Tracer » ou « Tourner » d'un pouce, glisser de l'autre main. */
-  const press = (h: Hold) => (e: React.PointerEvent) => {
-    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* pointeur déjà relâché */ }
-    g.hold = h; setHold(h); if (h === 'draw') ptr(g.cur, true)
-  }
-  const release = () => {
-    if (g.hold === 'draw') ptr(g.cur, false); else if (g.hold === 'orbit') nav({ end: true })
-    g.hold = ''; setHold('')
-  }
 
   // ───────── écran d'appairage ─────────
   if (state !== 'on') return (
@@ -306,13 +344,26 @@ export function RemotePage() {
       <button onClick={() => cmd('depth', 1)} aria-label="Avancer le plan de dessin" style={four}>Plan +</button>
     </div>}
   </>
+  const locked = (what: Held) => latched && g.held?.what === what
   const steerBtn = (
-    <button onPointerDown={(e) => void steerDown(e)} onPointerUp={steerUp} onPointerCancel={steerUp} aria-pressed={steer} title="Tiens ce bouton et tourne ou penche l'appareil : le plan de dessin du PC suit. Relâche : il reste où il est."
-      style={{ ...btn, ...big, ...(steer ? { ...warm, background: 'rgba(255,210,0,0.18)' } : null) }}>{steer ? '🧭 Tourne ou penche… relâche pour fixer' : '🧭 Tenir : orienter le plan'}</button>
+    <button onPointerDown={grab('steer')} aria-pressed={steer} aria-label="Orienter le plan de dessin" title="Tiens ce bouton et tourne ou penche l'appareil : le plan de dessin du PC suit. Relâche : il reste où il est. Un toucher bref le verrouille."
+      style={{ ...btn, ...big, ...(steer ? { ...warm, background: 'rgba(255,210,0,0.18)' } : null) }}>{locked('steer') ? '🔒 Verrouillé : tourne ou penche, touche pour fixer' : steer ? '🧭 Tourne ou penche… relâche pour fixer' : '🧭 Tenir : orienter le plan'}</button>
   )
   const holds = mode === 'mouse' && <>
-    <button onPointerDown={press('draw')} onPointerUp={release} onPointerCancel={release} aria-pressed={hold === 'draw'} style={{ ...btn, ...big, ...(hold === 'draw' ? on : null) }}>✏️ Tenir : tracer</button>
-    <button onPointerDown={press('orbit')} onPointerUp={release} onPointerCancel={release} aria-pressed={hold === 'orbit'} style={{ ...btn, ...big, ...(hold === 'orbit' ? warm : null) }}>🔄 Tenir : tourner</button>
+    <button onPointerDown={grab('draw')} aria-pressed={hold === 'draw'} aria-label="Tracer" style={{ ...btn, ...big, ...(hold === 'draw' ? on : null) }}>{locked('draw') ? '🔒 Trace : touche pour arrêter' : '✏️ Tenir : tracer'}</button>
+    <button onPointerDown={grab('orbit')} aria-pressed={hold === 'orbit'} aria-label="Tourner la vue" style={{ ...btn, ...big, ...(hold === 'orbit' ? warm : null) }}>{locked('orbit') ? '🔒 Tourne : touche pour arrêter' : '🔄 Tenir : tourner'}</button>
+  </>
+  // symétrie du dessin et vues mémorisées : l'état vient du PC (`hello`), les boutons ne font qu'envoyer la demande
+  const sym = hello?.sym ?? 'none', symN = hello?.symN ?? 6, nViews = hello?.views ?? 0
+  const symName = sym === 'none' ? 'aucune' : sym === 'mirror' ? 'miroir' : `radiale × ${symN}`
+  const nextSym = () => { const s = SYM_NEXT[sym]; cmd('sym', s); flash(s === 'none' ? 'Symétrie coupée.' : s === 'mirror' ? 'Symétrie miroir : chaque trait a son reflet.' : `Symétrie radiale : chaque trait est répété ${symN} fois.`) }
+  const memorize = () => { if (nViews >= MAX_VIEWS) return flash(`Déjà ${MAX_VIEWS} vues mémorisées : oublies-en une dans « Commande ».`, 4000); cmd('mem'); flash(`Vue ${nViews + 1} mémorisée.`) }
+  const goView = (i: number) => { cmd('view', i); g.viewIdx = i; flash(`Vue ${i + 1} sur ${nViews}.`) }
+  const nextView = () => { if (nViews) goView((g.viewIdx + 1) % nViews) }
+  const extras = <>
+    <button onClick={nextSym} aria-pressed={sym !== 'none'} aria-label={`Symétrie : ${symName}`} title="Symétrie du dessin : aucune, miroir, radiale" style={{ ...(wide ? cell : four), ...(sym !== 'none' ? on : null) }}>{wide ? lab(sym === 'radial' ? '✳️' : '🪞', sym === 'none' ? 'Sym.' : sym === 'mirror' ? 'Miroir' : `× ${symN}`) : `🪞 ${sym === 'none' ? 'Symétrie' : sym === 'mirror' ? 'Miroir' : `Radiale × ${symN}`}`}</button>
+    <button onClick={memorize} aria-label="Mémoriser la vue" title="Mémoriser la vue en cours (orientation, position et zoom)" style={wide ? cell : four}>{wide ? lab('📌', 'Mémo') : '📌 Mémoriser'}</button>
+    <button onClick={nextView} disabled={!nViews} aria-label="Vue mémorisée suivante" title="Passer à la vue mémorisée suivante" style={{ ...(wide ? cell : four), opacity: nViews ? 1 : 0.4 }}>{wide ? lab('👁', nViews ? `Vue ${(g.viewIdx + 1) % nViews + 1}/${nViews}` : 'Vue') : nViews ? `👁 Vue ${(g.viewIdx + 1) % nViews + 1}/${nViews}` : '👁 Vue'}</button>
   </>
   const fingerBtn = mode === 'tablet' && <button onClick={() => setFingerDraws((v) => !v)} aria-pressed={!fingerDraws} style={{ ...btn, minHeight: 56 }}>{fingerDraws ? '☝️ dessine' : '☝️ tourne'}</button>
 
@@ -341,6 +392,20 @@ export function RemotePage() {
         <button onClick={() => cmd('depth', -1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>Reculer</button>
         <button onClick={() => cmd('depth', 1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>+</span>Avancer</button>
       </Group>
+      <Group label={`Symétrie du dessin — ${symName}`}>
+        <button onClick={() => cmd('sym', 'none')} aria-pressed={sym === 'none'} style={{ ...btn, ...key, ...(sym === 'none' ? on : null) }}><span style={{ fontSize: 22 }}>∅</span>Aucune</button>
+        <button onClick={() => cmd('sym', 'mirror')} aria-pressed={sym === 'mirror'} style={{ ...btn, ...key, ...(sym === 'mirror' ? on : null) }}><span style={{ fontSize: 22 }}>🪞</span>Miroir</button>
+        <button onClick={() => cmd('sym', 'radial')} aria-pressed={sym === 'radial'} style={{ ...btn, ...key, ...(sym === 'radial' ? on : null) }}><span style={{ fontSize: 22 }}>✳️</span>Radiale</button>
+        {sym === 'radial' && <>
+          <button onClick={() => cmd('symn', Math.max(2, symN - 1))} aria-label="Moins de répétitions" style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>× {symN}</button>
+          <button onClick={() => cmd('symn', Math.min(24, symN + 1))} aria-label="Plus de répétitions" style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>+</span>× {symN}</button>
+        </>}
+      </Group>
+      <Group label={`Vues mémorisées — ${nViews}`}>
+        <button onClick={memorize} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>📌</span>Mémoriser</button>
+        {Array.from({ length: nViews }, (_, i) => <button key={i} onClick={() => goView(i)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>👁</span>Vue {i + 1}</button>)}
+        {nViews > 0 && <button onClick={() => { cmd('forget', nViews - 1); flash(`Vue ${nViews} oubliée.`) }} aria-label="Oublier la dernière vue" style={{ ...btn, ...key, color: '#ff8a8a' }}><span style={{ fontSize: 22 }}>🗑</span>Dernière</button>}
+      </Group>
       <Group label="Vue">
         <button onClick={() => cmd('zoom', 0.8)} aria-label="Dézoomer" style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>Zoom</button>
         <button onClick={() => cmd('zoom', 1.25)} aria-label="Zoomer" style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>+</span>Zoom</button>
@@ -360,7 +425,8 @@ export function RemotePage() {
         <div style={{ margin: 'auto', maxWidth: 520, fontSize: 14, lineHeight: 1.55, color: '#ddd' }}>
           <strong style={{ color: '#00f0ff', textTransform: 'uppercase', letterSpacing: 1 }}>{MODES.find((m) => m.id === mode)?.label}</strong>
           {mode !== 'pad' && <p style={{ margin: '8px 0' }}>{tip}</p>}
-          <p style={{ margin: '8px 0' }}><b>↶ ↷</b> annuler, refaire. <b>Plan − / Plan +</b> reculer ou avancer le plan de dessin. <b>🧭 Tenir</b> : tant que le bouton est tenu, tourner ou pencher l'appareil oriente le plan ; relâcher le fixe.</p>
+          <p style={{ margin: '8px 0' }}><b>↶ ↷</b> annuler, refaire. <b>Plan − / Plan +</b> reculer ou avancer le plan de dessin. <b>🧭 Tenir</b> : tant que le bouton est tenu, tourner ou pencher l'appareil oriente le plan ; relâcher le fixe. Un toucher bref le <b>verrouille</b> : il reste enclenché jusqu'au toucher suivant.</p>
+          <p style={{ margin: '8px 0' }}><b>🪞 Symétrie</b> : aucune, miroir, puis radiale ; elle vaut pour les traits qui suivent. <b>📌 Mémo</b> garde la vue en cours, <b>👁 Vue</b> passe à la vue mémorisée suivante. Le détail (répétitions, oublier une vue) est dans « Commande ».</p>
           <p style={{ margin: '8px 0' }}><b>📱 Gyro</b> : la vue suit l'appareil en continu. <b>⛶</b> plein écran. Téléphone couché : le cadre est plus grand, et <b>⇄</b> échange les deux colonnes de boutons (gaucher ou droitier).</p>
           <p style={{ margin: '12px 0 0', color: '#8d8d99', fontSize: 12 }}>Touche l'écran pour fermer.</p>
         </div>
@@ -372,7 +438,7 @@ export function RemotePage() {
     <div style={{ ...page, flexDirection: flip ? 'row-reverse' : 'row' }} onContextMenu={(e) => e.preventDefault()}>
       {mode !== 'pad' && <div style={{ ...rail, [flip ? 'borderLeft' : 'borderRight']: '1px solid rgba(255,255,255,0.12)' }}>{quick}{holds}{steerBtn}</div>}
       {mode === 'pad' ? padEl : surfaceEl}
-      <div style={{ ...rail, display: 'grid', gridTemplateColumns: '1fr 1fr', alignContent: 'start', overflowY: 'auto', [flip ? 'borderRight' : 'borderLeft']: '1px solid rgba(255,255,255,0.12)' }}>{tabs}{settings}</div>
+      <div style={{ ...rail, display: 'grid', gridTemplateColumns: '1fr 1fr', alignContent: 'start', overflowY: 'auto', [flip ? 'borderRight' : 'borderLeft']: '1px solid rgba(255,255,255,0.12)' }}>{tabs}{mode !== 'pad' && extras}{settings}</div>
       {overlays}
     </div>
   )
@@ -385,6 +451,7 @@ export function RemotePage() {
         {surfaceEl}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
           {quick}
+          <div style={{ display: 'flex', gap: 6 }}>{extras}</div>
           <div style={{ display: 'flex', gap: 6 }}>{fingerBtn}{holds}{steerBtn}</div>
         </div>
       </>}

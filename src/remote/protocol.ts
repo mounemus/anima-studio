@@ -14,21 +14,29 @@ export type Msg =
   | { t: 'nav'; dx: number; dy: number; s: number; r: number; yaw: number; pitch: number; cx: number; cy: number; end: boolean }
   /** pose de l'appareil : cap et inclinaison en radians (`on: false` : le gyroscope est coupé) */
   | { t: 'gyro'; on: boolean; h: number; tilt: number }
-  | { t: 'cmd'; name: 'undo' | 'redo' | 'fit' | 'recenter' | 'delete' }
+  /** `mem` : mémoriser la vue en cours */
+  | { t: 'cmd'; name: 'undo' | 'redo' | 'fit' | 'recenter' | 'delete' | 'mem' }
   | { t: 'cmd'; name: 'plane' | 'tool'; data: string }
+  /** symétrie du dessin : aucune, miroir, ou radiale autour de l'axe vertical */
+  | { t: 'cmd'; name: 'sym'; data: 'none' | 'mirror' | 'radial' }
+  /** `symn` : répétitions de la symétrie radiale ; `view` : revenir à la vue mémorisée de ce rang (0 = la première) ; `forget` : l'oublier */
+  | { t: 'cmd'; name: 'symn' | 'view' | 'forget'; data: number }
   | { t: 'cmd'; name: 'zoom'; data: number }
   /** avancer (positif) ou reculer (négatif) le plan de dessin, en pas */
   | { t: 'cmd'; name: 'depth'; data: number }
   | { t: 'cmd'; name: 'orbit'; data: [number, number] }
 
-/** Ce que le PC annonce à la télécommande : proportions de sa vue, outil en cours, liste des outils. */
-export interface Hello { t: 'hello'; aspect: number; tool: string; tools: { id: string; icon: string; label: string }[] }
+/** Ce que le PC annonce à la télécommande : proportions de sa vue, outil en cours, liste des outils, symétrie du dessin
+ *  et nombre de vues mémorisées. */
+export interface Hello { t: 'hello'; aspect: number; tool: string; tools: { id: string; icon: string; label: string }[]; sym: 'none' | 'mirror' | 'radial'; symN: number; views: number }
 
 const clamp = (lo: number, hi: number, v: number) => Math.min(hi, Math.max(lo, v))
 const num = (v: unknown, lo: number, hi: number): number | null => typeof v === 'number' && Number.isFinite(v) ? clamp(lo, hi, v) : null
 const or = (v: unknown, lo: number, hi: number, dflt: number) => num(v, lo, hi) ?? dflt
 const word = (v: unknown): string | null => typeof v === 'string' && /^[a-z0-9-]{1,16}$/.test(v) ? v : null
-const SIMPLE = ['undo', 'redo', 'fit', 'recenter', 'delete'] as const
+const SIMPLE = ['undo', 'redo', 'fit', 'recenter', 'delete', 'mem'] as const
+export const SYMS = ['none', 'mirror', 'radial'] as const
+export const MAX_VIEWS = 12
 
 /** Un message reçu du réseau, remis dans les bornes ; `null` s'il n'est pas reconnu. */
 export function parse(raw: unknown): Msg | null {
@@ -53,6 +61,9 @@ export function parse(raw: unknown): Msg | null {
       if ((SIMPLE as readonly string[]).includes(m.name)) return { t: 'cmd', name: m.name }
       if (m.name === 'plane' || m.name === 'tool') { const data = word(m.data); return data ? { t: 'cmd', name: m.name, data } : null }
       if (m.name === 'zoom') { const data = num(m.data, 0.5, 2); return data === null ? null : { t: 'cmd', name: 'zoom', data } }
+      if (m.name === 'sym') return (SYMS as readonly string[]).includes(m.data) ? { t: 'cmd', name: 'sym', data: m.data } : null
+      if (m.name === 'symn') { const data = num(m.data, 2, 24); return data === null ? null : { t: 'cmd', name: 'symn', data: Math.round(data) } }
+      if (m.name === 'view' || m.name === 'forget') { const data = num(m.data, 0, MAX_VIEWS - 1); return data === null ? null : { t: 'cmd', name: m.name, data: Math.round(data) } }
       if (m.name === 'depth') { const data = num(m.data, -5, 5); return data === null ? null : { t: 'cmd', name: 'depth', data: Math.round(data) } }
       if (m.name === 'orbit' && Array.isArray(m.data)) { const a = num(m.data[0], -1.6, 1.6), b = num(m.data[1], -1.6, 1.6); return a === null || b === null ? null : { t: 'cmd', name: 'orbit', data: [a, b] } }
       return null
@@ -69,7 +80,7 @@ export function parseHello(raw: unknown): Hello | null {
   const aspect = num(m.aspect, 0.2, 5); if (aspect === null) return null
   const tools = (Array.isArray(m.tools) ? m.tools : []).filter((t: any) => t && typeof t.id === 'string' && typeof t.icon === 'string' && typeof t.label === 'string').slice(0, 16)
     .map((t: any) => ({ id: t.id, icon: t.icon, label: t.label }))
-  return { t: 'hello', aspect, tool: typeof m.tool === 'string' ? m.tool : '', tools }
+  return { t: 'hello', aspect, tool: typeof m.tool === 'string' ? m.tool : '', tools, sym: (SYMS as readonly string[]).includes(m.sym) ? m.sym : 'none', symN: Math.round(or(m.symN, 2, 24, 6)), views: Math.round(or(m.views, 0, MAX_VIEWS, 0)) }
 }
 
 /** L'aperçu de la scène envoyé par le PC (`{ t: 'view', img }`) : une petite image JPEG en URL de données, ou `null`. */
