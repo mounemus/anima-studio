@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { joinLink, type Link as Wire, type LinkState } from './link'
 import { parseHello, parseView, padRect, padToView, moveCursor, type Hello, type Msg } from './protocol'
-import { devicePose, twoFinger, steerDelta } from '../spatial/tablet'
+import { devicePose, twoFinger, steerDelta, penRubber } from '../spatial/tablet'
 import { codeFromSearch } from './Qr'
 
 type Mode = 'tablet' | 'mouse' | 'pad'
@@ -38,7 +38,7 @@ export function RemotePage() {
     touches: new Map<number, { x: number; y: number; x0: number; y0: number; t0: number }>(),
     two: null as null | { a: Pt; b: Pt; spread: number; twist: number; zooming: boolean; turning: boolean },
     drawing: false, orbit: false, multi: false, penDown: false, cur: { x: 0.5, y: 0.5 }, hold: '' as Hold,
-    inkLast: null as Pt | null, inkTimer: 0, seen: false, steerHeld: false, tablet: true,
+    inkLast: null as Pt | null, inkTimer: 0, seen: false, steerHeld: false, tablet: true, erasing: false,
   }).current
   g.tablet = mode === 'tablet'
   const aspect = hello?.aspect ?? 16 / 9
@@ -53,7 +53,7 @@ export function RemotePage() {
     if (d) {
       clearTimeout(g.inkTimer)
       const a = g.inkLast ?? v
-      ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(0,240,255,0.9)'; ctx.lineWidth = (c.width / 180) * (p >= 0 ? 0.35 + 1.3 * p : 1)
+      ctx.lineCap = 'round'; ctx.strokeStyle = g.erasing ? 'rgba(255,80,80,0.55)' : 'rgba(0,240,255,0.9)'; ctx.lineWidth = (c.width / 180) * (g.erasing ? 3 : p >= 0 ? 0.35 + 1.3 * p : 1)
       ctx.beginPath(); ctx.moveTo(a.x * c.width, a.y * c.height); ctx.lineTo(v.x * c.width, v.y * c.height); ctx.stroke()
       g.inkLast = v
     } else if (g.inkLast) {
@@ -61,7 +61,7 @@ export function RemotePage() {
       if (dropped) clearInk(); else g.inkTimer = window.setTimeout(() => { if (!g.drawing && g.seen) clearInk() }, 1200)
     }
   }
-  const ptr = (v: Pt, d: boolean, p = -1, c = false) => { ink(v, d, p, c); send({ t: 'ptr', x: v.x, y: v.y, d, p, c }) }
+  const ptr = (v: Pt, d: boolean, p = -1, c = false) => { ink(v, d, p, c); send({ t: 'ptr', x: v.x, y: v.y, d, p, c, e: d && g.erasing }) }
   const nav = (o: Partial<Extract<Msg, { t: 'nav' }>>) => send({ t: 'nav', dx: 0, dy: 0, s: 1, r: 0, yaw: 0, pitch: 0, cx: 0.5, cy: 0.5, end: false, ...o })
   const cmd = (name: string, data?: unknown) => send({ t: 'cmd', name, data } as Msg)
 
@@ -173,7 +173,7 @@ export function RemotePage() {
       return
     }
     const pen = e.pointerType === 'pen'
-    if (pen) { g.penDown = true; g.touches.clear(); g.two = null; if (fingerDraws) setFingerDraws(false) }   // le stylet dessine, les doigts manient l'espace
+    if (pen) { g.penDown = true; g.erasing = penRubber(e); g.touches.clear(); g.two = null; if (fingerDraws) setFingerDraws(false) }   // le stylet dessine, les doigts manient l'espace
     g.drawing = true; ptr(where(e.clientX, e.clientY), true, pen ? e.pressure || 0.5 : -1)
   }
   const onMove = (e: React.PointerEvent) => {
@@ -217,6 +217,7 @@ export function RemotePage() {
     }
     if (e.pointerType === 'pen') g.penDown = false
     if (g.drawing) { g.drawing = false; ptr(where(e.clientX, e.clientY), false) }
+    g.erasing = false
   }
   /** Mode souris : maintenir « Tracer » ou « Tourner » d'un pouce, glisser de l'autre main. */
   const press = (h: Hold) => (e: React.PointerEvent) => {
@@ -273,13 +274,15 @@ export function RemotePage() {
           {mode === 'tablet' && <div style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, boxSizing: 'border-box', border: `1px solid ${steer ? '#ffd200' : 'rgba(0,240,255,0.6)'}`, borderRadius: 6, background: view ? 'transparent' : 'rgba(0,240,255,0.05)', pointerEvents: 'none' }} />}
           <div style={{ position: 'absolute', left: 10, right: 10, bottom: 8, fontSize: 11, lineHeight: 1.4, color: '#8d8d99', pointerEvents: 'none', textAlign: 'center' }}>
             {mode === 'tablet'
-              ? <>Le cadre montre l'écran du PC. Le stylet dessine : appuyer épaissit le trait, effleurer l'affine. Deux doigts : déplacer, zoomer, pivoter. Toucher bref : choisir un objet.</>
+              ? <>Le cadre montre l'écran du PC. Le stylet dessine : appuyer épaissit le trait, effleurer l'affine ; bouton du stylet tenu : il efface. Deux doigts : déplacer, zoomer, pivoter. Toucher bref : choisir un objet.</>
               : <>Glisse un doigt : le curseur bouge sur le PC. Toucher bref : choisir l'objet sous le curseur. Deux doigts : déplacer, zoomer, pivoter.</>}
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, padding: '8px 8px 0' }}>
           <button onClick={() => cmd('undo')} aria-label="Annuler" style={{ ...btn, minWidth: 52, fontSize: 20 }}>↶</button>
           <button onClick={() => cmd('redo')} aria-label="Refaire" style={{ ...btn, minWidth: 52, fontSize: 20 }}>↷</button>
+          <button onClick={() => cmd('depth', -1)} aria-label="Reculer le plan de dessin" title="Reculer le plan de dessin d'un pas" style={{ ...btn, minWidth: 56 }}>Plan −</button>
+          <button onClick={() => cmd('depth', 1)} aria-label="Avancer le plan de dessin" title="Avancer le plan de dessin d'un pas" style={{ ...btn, minWidth: 56 }}>Plan +</button>
           <button onPointerDown={(e) => void steerDown(e)} onPointerUp={steerUp} onPointerCancel={steerUp} aria-pressed={steer} title="Tiens ce bouton et tourne ou penche l'appareil : le plan de dessin du PC suit. Relâche : il reste où il est."
             style={{ ...btn, flex: 1, touchAction: 'none', ...(steer ? { ...warm, background: 'rgba(255,210,0,0.18)' } : null) }}>{steer ? '🧭 Tourne ou penche… relâche pour fixer' : '🧭 Tenir : orienter le plan'}</button>
         </div>
@@ -305,6 +308,8 @@ export function RemotePage() {
           </Group>
           <Group label="Plan de dessin">
             {PLANES.map(([id, label]) => <button key={id} onClick={() => cmd('plane', id)} style={{ ...btn, ...key }}>{label}</button>)}
+            <button onClick={() => cmd('depth', -1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>Reculer</button>
+            <button onClick={() => cmd('depth', 1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>+</span>Avancer</button>
           </Group>
           <Group label="Vue">
             <button onClick={() => cmd('zoom', 0.8)} aria-label="Dézoomer" style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>Zoom</button>

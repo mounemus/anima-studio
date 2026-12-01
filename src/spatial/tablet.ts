@@ -57,6 +57,9 @@ export function stretch(w: number[], n: number): number[] {
   return Array.from({ length: n }, (_, i) => { const t = (i / (n - 1)) * (w.length - 1), a = Math.floor(t), b = Math.min(w.length - 1, a + 1); return w[a] + (w[b] - w[a]) * (t - a) })
 }
 
+/** Bouton du stylet tenu (bouton latéral : 2 ; côté gomme : 32 ou bouton 5) : le geste efface au lieu de tracer. */
+export const penRubber = (e: { pointerType: string; buttons: number; button: number }) => e.pointerType === 'pen' && ((e.buttons & 34) !== 0 || e.button === 2 || e.button === 5)
+
 /** Gyroscope à embrayage : de combien tourner la vue entre deux poses de l'appareil. Mêmes sens que la vue qui suit
  *  la tablette : se tourner vers la gauche fait tourner autour du dessin, coucher l'appareil mène vers la vue de dessus. */
 export const steerDelta = (prev: { heading: number; tilt: number }, cur: { heading: number; tilt: number }) => ({ yaw: -angleDiff(cur.heading, prev.heading), pitch: cur.tilt - prev.tilt })

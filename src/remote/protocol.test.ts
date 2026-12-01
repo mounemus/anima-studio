@@ -24,9 +24,10 @@ describe('liaison : adresses annoncées par un appareil', () => {
 
 describe('télécommande : messages reçus par le PC', () => {
   it('pointeur : remis dans le cadre, pression bornée, sans stylet = −1', () => {
-    expect(parse({ t: 'ptr', x: 0.25, y: 0.5, d: true, p: 0.8 })).toEqual({ t: 'ptr', x: 0.25, y: 0.5, d: true, p: 0.8, c: false })
-    expect(parse(JSON.stringify({ t: 'ptr', x: 7, y: -3, d: 1, p: 9 }))).toEqual({ t: 'ptr', x: 1, y: 0, d: false, p: 1, c: false })   // `d: 1` n'est pas `true`
-    expect(parse({ t: 'ptr', x: 0.1, y: 0.1, d: false, c: true })).toEqual({ t: 'ptr', x: 0.1, y: 0.1, d: false, p: -1, c: true })
+    expect(parse({ t: 'ptr', x: 0.25, y: 0.5, d: true, p: 0.8 })).toEqual({ t: 'ptr', x: 0.25, y: 0.5, d: true, p: 0.8, c: false, e: false })
+    expect(parse(JSON.stringify({ t: 'ptr', x: 7, y: -3, d: 1, p: 9 }))).toEqual({ t: 'ptr', x: 1, y: 0, d: false, p: 1, c: false, e: false })   // `d: 1` n'est pas `true`
+    expect(parse({ t: 'ptr', x: 0.1, y: 0.1, d: false, c: true })).toEqual({ t: 'ptr', x: 0.1, y: 0.1, d: false, p: -1, c: true, e: false })
+    expect(parse({ t: 'ptr', x: 0.1, y: 0.1, d: true, p: 0.4, e: true })).toMatchObject({ e: true }); expect(parse({ t: 'ptr', x: 0.1, y: 0.1, d: true, e: 1 })).toMatchObject({ e: false })   // bouton du stylet : gomme, seulement si c'est bien vrai
   })
   it('refuse ce qui n\'est pas un message : texte quelconque, nombres absents ou infinis, type inconnu', () => {
     for (const bad of [null, 42, 'bonjour', '{"t":"ptr"}', { t: 'ptr', x: NaN, y: 0 }, { t: 'ptr', x: '0.5', y: 0.5 }, { t: 'tap', x: Infinity, y: 0 }, { t: 'eval', code: 'alert(1)' }, 'x'.repeat(500)]) expect(parse(bad)).toBeNull()
@@ -41,6 +42,7 @@ describe('télécommande : messages reçus par le PC', () => {
     expect(parse({ t: 'cmd', name: 'plane', data: 'top' })).toEqual({ t: 'cmd', name: 'plane', data: 'top' })
     expect(parse({ t: 'cmd', name: 'zoom', data: 50 })).toEqual({ t: 'cmd', name: 'zoom', data: 2 })
     expect(parse({ t: 'cmd', name: 'orbit', data: [0.2, -9] })).toEqual({ t: 'cmd', name: 'orbit', data: [0.2, -1.6] })
+    expect(parse({ t: 'cmd', name: 'depth', data: 1 })).toEqual({ t: 'cmd', name: 'depth', data: 1 }); expect(parse({ t: 'cmd', name: 'depth', data: -99 })).toEqual({ t: 'cmd', name: 'depth', data: -5 }); expect(parse({ t: 'cmd', name: 'depth' })).toBeNull()   // plan avancé ou reculé, en pas entiers bornés
     for (const bad of [{ t: 'cmd', name: 'clearAll' }, { t: 'cmd', name: 'load', data: {} }, { t: 'cmd', name: 'tool', data: '__proto__' }, { t: 'cmd', name: 'tool', data: 7 }, { t: 'cmd', name: 'orbit', data: 'x' }, { t: 'cmd', name: 'zoom' }]) expect(parse(bad)).toBeNull()
   })
   it('gyroscope : une pose complète ou rien ; « coupé » passe toujours', () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { devicePose, angleDiff, twoFinger, pressureScale, pressureWidth, smoothWidths, stretch, steerDelta } from './tablet'
+import { devicePose, angleDiff, twoFinger, pressureScale, pressureWidth, smoothWidths, stretch, steerDelta, penRubber } from './tablet'
 
 const deg = (r: number) => r * 180 / Math.PI
 
@@ -62,6 +62,12 @@ describe('tablette : gestes à deux doigts et stylet', () => {
     expect(stretch([0.4, 1, 1.6], 5)).toEqual([0.4, 0.7, 1, 1.3, 1.6])
     expect(stretch([0.4, 0.7, 1, 1.3, 1.6], 3)).toEqual([0.4, 1, 1.6])
     expect(stretch([1, 2], 2)).toEqual([1, 2]); expect(stretch([1.2], 3)).toEqual([1.2, 1.2, 1.2]); expect(stretch([], 3)).toEqual([])
+  })
+  it('bouton du stylet tenu : le geste efface ; jamais pour un doigt ni pour la souris', () => {
+    expect(penRubber({ pointerType: 'pen', buttons: 1, button: 0 })).toBe(false)                // stylet posé, sans bouton
+    expect(penRubber({ pointerType: 'pen', buttons: 2, button: 2 })).toBe(true); expect(penRubber({ pointerType: 'pen', buttons: 3, button: 0 })).toBe(true)   // bouton latéral, seul ou avec la pointe
+    expect(penRubber({ pointerType: 'pen', buttons: 32, button: 5 })).toBe(true)                // côté gomme
+    expect(penRubber({ pointerType: 'mouse', buttons: 2, button: 2 })).toBe(false); expect(penRubber({ pointerType: 'touch', buttons: 2, button: 2 })).toBe(false)
   })
   it('gyroscope à embrayage : mêmes sens que la vue qui suit la tablette, et rien si l\'appareil ne bouge pas', () => {
     const a = { heading: 0.2, tilt: 0.3 }

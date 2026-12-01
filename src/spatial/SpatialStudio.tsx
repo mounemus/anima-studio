@@ -520,7 +520,7 @@ export function SpatialStudio() {
       orbitBy(dYaw * 0.22, dTilt * 0.22, gy.pivot); gy.last += angleDiff(gy.heading, gy.last) * 0.22   // un cinquième du chemin par image : pas de saut
     }
     // ───────── télécommande : la tablette ou le téléphone pilote la case 2, comme la souris et le stylet ─────────
-    const rem = { down: false, hover: false, navAt: 0, pivot: new THREE.Vector3(), inbox: [] as Extract<RemoteMsg, { t: 'ptr' }>[], seenAt: 0, shotAt: 0 }
+    const rem = { down: false, hover: false, navAt: 0, pivot: new THREE.Vector3(), inbox: [] as Extract<RemoteMsg, { t: 'ptr' }>[], seenAt: 0, shotAt: 0, erase: false }
     const remAt = (m: { x: number; y: number }) => ({ clientX: m.x * window.innerWidth, clientY: m.y * window.innerHeight })
     const remPoint = (m: { x: number; y: number }) => { const e = remAt(m); ptrNdc(e); slots[2].scr = { x: e.clientX, y: e.clientY } }
     const remUp = (drop: boolean) => { if (!rem.down) return; rem.down = false; pen.down = false; stopDraw(drop) }
@@ -545,7 +545,7 @@ export function SpatialStudio() {
     }
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
-      if (e.shiftKey) { planeZ = clamp(-3, 3, planeZ - Math.sign(e.deltaY || e.deltaX) * 0.15); setStatus(`Plan de dessin ${planeZ > 0 ? 'avancé' : planeZ < 0 ? 'reculé' : 'au centre'} (${planeZ.toFixed(2)}).`); return }
+      if (e.shiftKey) { planeZ = clamp(-3, 3, Math.round((planeZ - Math.sign(e.deltaY || e.deltaX) * 0.15) * 100) / 100); setStatus(`Plan de dessin ${planeZ > 0 ? 'avancé' : planeZ < 0 ? 'reculé' : 'au centre'} (${planeZ.toFixed(2)}).`); return }
       zoomAt(clamp(0.5, 2, Math.exp(-e.deltaY * 0.0012)), e.clientX, e.clientY); viewGoal = null   // autour du pointeur
     }
     const noMenu = (e: Event) => e.preventDefault()
@@ -604,21 +604,22 @@ export function SpatialStudio() {
     const thin = (o: Obj, eps: number) => { const keep = simplify(o.pts, eps); if (o.nrm) o.nrm = keep.map((i) => o.nrm![i]); if (o.w && o.w.length === o.pts.length) o.w = keep.map((i) => o.w![i]); o.pts = keep.map((i) => o.pts[i]) }
 
     const begin = (i: number, p: typeof P) => {
+      const tool: Tool = i === 2 && rem.down && rem.erase ? 'erase' : p.tool   // bouton du stylet tenu sur la télécommande : gomme, le temps du geste
       const s = slots[i], cur = toLocal(s.p), r = Math.max(0.002, p.size * 0.004) * k
-      const creating = p.tool === 'stroke' || p.tool === 'revolve' || p.tool === 'surface' || p.tool === 'prim'
+      const creating = tool === 'stroke' || tool === 'revolve' || tool === 'surface' || tool === 'prim'
       const lay = layerOf(p.activeLayer)
       if (creating && (!lay || !lay.visible || lay.locked)) { setStatus('Le calque actif est masqué ou verrouillé : choisis-en un autre pour dessiner.'); return }
-      act = { tool: p.tool, slot: i, railB: [], ts: [performance.now()], pen: i === 2 && pen.down }; if (i < 2) lastHand = i
-      if (p.tool === 'stroke') draft = newObj('stroke', { pts: [cur], nrm: [palmNormal(s)], size: r, ...(act.pen ? { w: [pressureWidth(pen.now)] } : null) })   // au stylet, l'épaisseur suit la pression point par point
-      else if (p.tool === 'revolve') { const o2 = other(i); if (o2?.has && !o2.pinch && o2.fist < FIST_MS) axisO = toLocal(o2.p); draft = newObj('revolve', { pts: [cur], axisO, axisD: [0, 1, 0], sides: p.sides, sweep: p.sweepDeg }) }
-      else if (p.tool === 'surface') draft = newObj('stroke', { pts: [cur], size: 0.008 * k, section: 'round', taper: 0 })
-      else if (p.tool === 'prim') draft = newObj('prim', { prim: p.prim, pts: [cur, cur] })
-      else if (p.tool === 'grab') {
+      act = { tool: tool, slot: i, railB: [], ts: [performance.now()], pen: i === 2 && pen.down }; if (i < 2) lastHand = i
+      if (tool === 'stroke') draft = newObj('stroke', { pts: [cur], nrm: [palmNormal(s)], size: r, ...(act.pen ? { w: [pressureWidth(pen.now)] } : null) })   // au stylet, l'épaisseur suit la pression point par point
+      else if (tool === 'revolve') { const o2 = other(i); if (o2?.has && !o2.pinch && o2.fist < FIST_MS) axisO = toLocal(o2.p); draft = newObj('revolve', { pts: [cur], axisO, axisD: [0, 1, 0], sides: p.sides, sweep: p.sweepDeg }) }
+      else if (tool === 'surface') draft = newObj('stroke', { pts: [cur], size: 0.008 * k, section: 'round', taper: 0 })
+      else if (tool === 'prim') draft = newObj('prim', { prim: p.prim, pts: [cur, cur] })
+      else if (tool === 'grab') {
         let o = pick(s); if (!o) { act = null; setStatus('Rien sous la pince : vise un objet.'); return }
         pushHistory()
         if (p.duplicate) { o = { ...JSON.parse(JSON.stringify(o)), id: `o${(seq++).toString(36)}${Date.now().toString(36)}` } as Obj; objs.push(o); refresh(o); setCount(objs.length) }
         act.obj = o; act.start = toLocal(s.p, false); act.pos0 = [...o.pos] as P3
-      } else if (p.tool === 'edit') {
+      } else if (tool === 'edit') {
         const sel = objs.find((x) => x.id === selId)
         if (sel) { const own = objMatrix(sel); let bi = -1, bd = 30; ctrlPts(sel).forEach((pt, j) => { const d = dist2(scrOf(pt, own), s.scr); if (d < bd) { bd = d; bi = j } })
           if (bi >= 0) { pushHistory(); act.obj = sel; act.handle = bi; act.start = toLocal(s.p, false); act.pts0 = [...ctrlPts(sel)[bi]] as P3; return } }
@@ -838,6 +839,9 @@ export function SpatialStudio() {
           refresh(o); showHandles(); autosave(); setStatus('Réglages appliqués à la sélection.'); break }
         case 'axis': axisO = [0, 0, 0]; setStatus('Axe de révolution remis au centre.'); break
         case 'recenter': viewGoal = { id: '', pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1 }; planeZ = 0; planeIdx = 0; setStatus('Vue recentrée : plan de face, zoom ×1.'); break
+        case 'depth':   // télécommande : avancer ou reculer le plan de dessin, par pas de 0,15 comme Maj + molette
+          planeZ = clamp(-3, 3, Math.round((planeZ + c.data * 0.15) * 100) / 100)
+          setStatus(`Plan de dessin ${planeZ > 0 ? 'avancé' : planeZ < 0 ? 'reculé' : 'au centre'} (${planeZ.toFixed(2)}).`); break
         case 'plane': {   // amener un plan de dessin face à l'écran, sans toucher au zoom
           planeIdx = c.data === 'next' ? (planeIdx + 1) % PLANES.length : Math.max(0, PLANES.findIndex((x) => x.id === c.data))
           viewGoal = { id: '', pos: [0, 0, 0], quat: PLANES[planeIdx].quat, scale: world.scale.x }; setStatus(`Plan de dessin : ${PLANES[planeIdx].label}.`); break }
@@ -876,7 +880,7 @@ export function SpatialStudio() {
     const drainRemote = (p: typeof P) => {
       while (rem.inbox.length) {
         const m = rem.inbox.shift()!
-        if (m.d && !rem.down) { rem.down = true; pen.down = m.p >= 0; pen.pressure = Math.max(0, m.p); pen.n = 1; pen.now = m.p >= 0 ? m.p : 0.5; startDraw(remAt(m)); break }
+        if (m.d && !rem.down) { rem.down = true; rem.erase = m.e; pen.down = m.p >= 0; pen.pressure = Math.max(0, m.p); pen.n = 1; pen.now = m.p >= 0 ? m.p : 0.5; startDraw(remAt(m)); break }
         if (!m.d) { const was = rem.down; remUp(m.c); remPoint(m); rem.hover = true; if (was) break; continue }   // levé : le curseur reste visible là où pointe la télécommande
         remPoint(m); if (m.p >= 0) { pen.now = m.p; pen.pressure += m.p; pen.n++ }
         if (act && act.slot === 2 && rem.inbox.length) { pointAt(slots[2].ndc, planeZ, slots[2].p); quiet = true; update(p); quiet = false }   // le dernier point suit le chemin normal de l'image
@@ -946,7 +950,7 @@ export function SpatialStudio() {
         if (!c.visible) return
         if (!lead) lead = s
         c.position.copy(s.p); c.scale.setScalar(s.fist >= FIST_MS ? 0.05 : r)
-        ;(c.material as THREE.MeshBasicMaterial).color.set(s.fist >= FIST_MS ? '#ffffff' : p.tool === 'erase' ? '#ff5050' : p.color)
+        ;(c.material as THREE.MeshBasicMaterial).color.set(s.fist >= FIST_MS ? '#ffffff' : p.tool === 'erase' || (i === 2 && rem.down && rem.erase) ? '#ff5050' : p.color)
         ;(c.material as THREE.MeshBasicMaterial).opacity = s.pinch ? 0.95 : 0.45
       })
       dropLine.visible = !!lead && p.showGrid

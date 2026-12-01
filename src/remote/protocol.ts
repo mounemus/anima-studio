@@ -5,8 +5,9 @@
 
 export type Msg =
   /** pointeur dans la vue du PC (0..1 depuis le coin haut gauche), posé ou non ; pression du stylet, −1 sans stylet ;
-   *  `c` : en levant, jeter le trait (c'était un toucher ou le début d'un geste à deux doigts) */
-  | { t: 'ptr'; x: number; y: number; d: boolean; p: number; c: boolean }
+   *  `c` : en levant, jeter le trait (c'était un toucher ou le début d'un geste à deux doigts) ;
+   *  `e` : bouton du stylet tenu, ce geste efface au lieu de tracer */
+  | { t: 'ptr'; x: number; y: number; d: boolean; p: number; c: boolean; e: boolean }
   /** toucher bref : choisir l'objet sous le pointeur */
   | { t: 'tap'; x: number; y: number }
   /** manier l'espace : glisser (en largeurs de vue), zoom autour de (cx, cy), pivoter, tourner ; `end` clôt le geste */
@@ -16,6 +17,8 @@ export type Msg =
   | { t: 'cmd'; name: 'undo' | 'redo' | 'fit' | 'recenter' | 'delete' }
   | { t: 'cmd'; name: 'plane' | 'tool'; data: string }
   | { t: 'cmd'; name: 'zoom'; data: number }
+  /** avancer (positif) ou reculer (négatif) le plan de dessin, en pas */
+  | { t: 'cmd'; name: 'depth'; data: number }
   | { t: 'cmd'; name: 'orbit'; data: [number, number] }
 
 /** Ce que le PC annonce à la télécommande : proportions de sa vue, outil en cours, liste des outils. */
@@ -35,7 +38,7 @@ export function parse(raw: unknown): Msg | null {
   switch (m.t) {
     case 'ptr': case 'tap': {
       const x = num(m.x, 0, 1), y = num(m.y, 0, 1); if (x === null || y === null) return null
-      return m.t === 'tap' ? { t: 'tap', x, y } : { t: 'ptr', x, y, d: m.d === true, p: or(m.p, -1, 1, -1), c: m.c === true }
+      return m.t === 'tap' ? { t: 'tap', x, y } : { t: 'ptr', x, y, d: m.d === true, p: or(m.p, -1, 1, -1), c: m.c === true, e: m.e === true }
     }
     case 'nav': return {
       t: 'nav', dx: or(m.dx, -1, 1, 0), dy: or(m.dy, -1, 1, 0), s: or(m.s, 0.5, 2, 1), r: or(m.r, -1, 1, 0),
@@ -50,6 +53,7 @@ export function parse(raw: unknown): Msg | null {
       if ((SIMPLE as readonly string[]).includes(m.name)) return { t: 'cmd', name: m.name }
       if (m.name === 'plane' || m.name === 'tool') { const data = word(m.data); return data ? { t: 'cmd', name: m.name, data } : null }
       if (m.name === 'zoom') { const data = num(m.data, 0.5, 2); return data === null ? null : { t: 'cmd', name: 'zoom', data } }
+      if (m.name === 'depth') { const data = num(m.data, -5, 5); return data === null ? null : { t: 'cmd', name: 'depth', data: Math.round(data) } }
       if (m.name === 'orbit' && Array.isArray(m.data)) { const a = num(m.data[0], -1.6, 1.6), b = num(m.data[1], -1.6, 1.6); return a === null || b === null ? null : { t: 'cmd', name: 'orbit', data: [a, b] } }
       return null
     }
