@@ -1,0 +1,328 @@
+/**
+ * Atelier Kinect (`/kinect`) — le Kinect de Xbox 360 comme capteur de DigiArt :
+ * nuage de points 3D en direct, squelettes, masque de présence pour le mapping (réglé ici,
+ * utilisé par le studio principal), scan 3D d'une vue (relief) exporté en PLY, STL ou GLB.
+ * Les données viennent du pont local (`bridge/kinect/lancer.cmd`) par `link.ts`.
+ */
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import * as THREE from 'three'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
+import { PLYExporter } from 'three/examples/jsm/exporters/PLYExporter.js'
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
+import { useKinect, kinect, kinectView, connectKinect, turnKinectOff, autoConnectKinect, sendKinect, setKinectSettings, setMaskOpts, captureBackground, requestSnap, kinectMask } from './link'
+import { senseBus } from '../senses/SenseBus'
+import { BONES, SCAN_DEFAULTS, pointAt, present, meshFromDepth, depthStats, type DepthFrame, type ScanOpts, type MaskMode } from './core'
+
+const ACCENT = '#35e0c8'
+const LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+const MAX_PTS = 320 * 240
+const WHO = [[1, 0.82, 0.25], [0.3, 0.9, 1], [1, 0.45, 0.75], [0.6, 1, 0.4], [0.75, 0.6, 1], [1, 0.6, 0.3]]
+
+/** Bouton de la barre du haut du studio principal : relie ou coupe le Kinect. */
+export function KinectToggle() {
+  const { status, message, sim } = useKinect()
+  useEffect(() => { autoConnectKinect() }, [])
+  const on = status === 'on'
+  return (
+    <button onClick={() => (on || status === 'connecting' ? turnKinectOff() : connectKinect())} className={on ? 'primary' : ''}
+      title={message || 'Kinect : posture et masque de présence par le capteur de profondeur (marche dans le noir). Réglages dans l\'atelier Kinect.'}>
+      Kinect{sim && on ? ' (simulé)' : ''}{status === 'error' && <span style={{ color: '#ff6b6b', marginLeft: 4 }} aria-label="erreur">!</span>}
+    </button>
+  )
+}
+
+function save(data: BlobPart, ext: string) {
+  const d = new Date(), p = (n: number) => String(n).padStart(2, '0')
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([data]))
+  a.download = `kinect-scan-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.${ext}`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+}
+
+function Slider({ label, value, min, max, step = 1, unit = '', onChange, onCommit }: { label: string; value: number; min: number; max: number; step?: number; unit?: string; onChange: (v: number) => void; onCommit?: () => void }) {
+  return (
+    <label style={{ display: 'block', fontSize: 11, color: '#aaa', margin: '8px 0 2px' }}>
+      <span style={{ display: 'flex', justifyContent: 'space-between' }}><span>{label}</span><span style={{ color: '#fff' }}>{step < 1 ? value.toFixed(2) : value}{unit}</span></span>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} onPointerUp={onCommit} onKeyUp={onCommit} style={{ width: '100%', accentColor: ACCENT }} />
+    </label>
+  )
+}
+const Check = ({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) => (
+  <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, color: '#ccc', margin: '5px 0' }}>
+    <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} style={{ accentColor: ACCENT }} /> {label}
+  </label>
+)
+const Section = ({ title, children, open = false }: { title: string; children: React.ReactNode; open?: boolean }) => (
+  <details open={open} style={{ borderTop: '1px solid rgba(255,255,255,0.12)', padding: '8px 0' }}>
+    <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: '#fff' }}>{title}</summary>
+    {children}
+  </details>
+)
+
+export function KinectStudio() {
+  const k = useKinect()
+  const { settings } = k, m = settings.mask
+  const mountRef = useRef<HTMLDivElement>(null), insetRef = useRef<HTMLCanvasElement>(null)
+  const [panelOpen, setPanelOpen] = useState(true)
+  const [mirror, setMirror] = useState(true)
+  const [ptSize, setPtSize] = useState(2)
+  const [tiltWant, setTiltWant] = useState<number | null>(null)
+  const [scan, setScan] = useState<ScanOpts>(SCAN_DEFAULTS)
+  const [snap, setSnap] = useState<DepthFrame | null>(null)
+  const [showScan, setShowScan] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+  const [stats, setStats] = useState({ fps: 0, valid: 0, near: 0, people: [] as string[] })
+  const [scanInfo, setScanInfo] = useState('')
+  const live = useRef({ mirror, ptSize, scan, showScan })
+  live.current = { mirror, ptSize, scan, showScan }
+  const three = useRef<{ mesh: THREE.Mesh; cloud: THREE.Points } | null>(null)
+
+  useEffect(() => { autoConnectKinect() }, [])
+
+  // ---------- scène 3D + image de profondeur, redessinées à chaque image reçue ----------
+  useEffect(() => {
+    const mount = mountRef.current!, inset = insetRef.current!
+    const renderer = new THREE.WebGLRenderer({ antialias: true })
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio))
+    mount.appendChild(renderer.domElement)
+    const scene = new THREE.Scene()
+    scene.background = new THREE.Color(0x05060d)
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.05, 30)
+    camera.position.set(0, 0.4, 1.6)
+    const controls = new OrbitControls(camera, renderer.domElement)
+    controls.target.set(0, 0, -2); controls.enableDamping = true
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 1.6))
+    const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(0.5, 1, 2); scene.add(sun)
+
+    // Tout ce qui vient du capteur vit dans ce groupe : repère du capteur (z devant lui), retourné pour l'écran.
+    const world = new THREE.Group(); scene.add(world)
+    const cloudGeo = new THREE.BufferGeometry()
+    const pos = new Float32Array(MAX_PTS * 3), col = new Float32Array(MAX_PTS * 3)
+    cloudGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage))
+    cloudGeo.setAttribute('color', new THREE.BufferAttribute(col, 3).setUsage(THREE.DynamicDrawUsage))
+    cloudGeo.setDrawRange(0, 0)
+    cloudGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 2), 20)
+    const cloudMat = new THREE.PointsMaterial({ size: 2, sizeAttenuation: false, vertexColors: true })
+    const cloud = new THREE.Points(cloudGeo, cloudMat); world.add(cloud)
+
+    const boneGeo = new THREE.BufferGeometry()
+    const bpos = new Float32Array(6 * BONES.length * 6), bcol = new Float32Array(bpos.length)
+    boneGeo.setAttribute('position', new THREE.BufferAttribute(bpos, 3).setUsage(THREE.DynamicDrawUsage))
+    boneGeo.setAttribute('color', new THREE.BufferAttribute(bcol, 3).setUsage(THREE.DynamicDrawUsage))
+    boneGeo.boundingSphere = cloudGeo.boundingSphere
+    const bones = new THREE.LineSegments(boneGeo, new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false }))
+    bones.renderOrder = 2; world.add(bones)
+
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ color: 0xcfd6e6, roughness: 0.85, side: THREE.DoubleSide }))
+    mesh.visible = false; world.add(mesh)
+    // Le capteur lui-même : une petite barre à l'origine.
+    world.add(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.06), new THREE.MeshBasicMaterial({ color: 0x35e0c8, wireframe: true, transparent: true, opacity: 0.5 })))
+    three.current = { mesh, cloud }
+
+    const g2 = inset.getContext('2d')!
+    let img = g2.createImageData(320, 240)
+    let seq = -1, frames = 0, statAt = performance.now(), raf = 0
+
+    const resize = () => { const w = mount.clientWidth, h = mount.clientHeight; renderer.setSize(w, h); camera.aspect = w / Math.max(1, h); camera.updateProjectionMatrix() }
+    resize(); window.addEventListener('resize', resize)
+
+    const draw = () => {
+      raf = requestAnimationFrame(draw)
+      const L = live.current, f = kinect.frame, v = kinectView()
+      world.scale.set(L.mirror ? 1 : -1, 1, -1)
+      cloudMat.size = L.ptSize
+      cloud.visible = bones.visible = !L.showScan; mesh.visible = L.showScan
+      if (f && kinect.seq !== seq) {
+        seq = kinect.seq; frames++
+        const d = f.depth, mo = v.settings.mask, bg = mo.mode === 'change' && kinect.bg?.length === d.length ? kinect.bg : null
+        const noBg = mo.mode === 'change' && !bg
+        if (img.width !== f.w || img.height !== f.h) { inset.width = f.w; inset.height = f.h; img = g2.createImageData(f.w, f.h) }
+        const px = img.data
+        let n = 0
+        for (let y = 0, i = 0; y < f.h; y++) for (let x = 0; x < f.w; x++, i++) {
+          const s = d[i], mm = s >> 3, o = i * 4
+          px[o + 3] = 255
+          if (!mm) { px[o] = 8; px[o + 1] = 9; px[o + 2] = 16; continue }
+          const t = Math.min(1, Math.max(0, (mm - 500) / 3500)), gy = 235 - t * 190
+          if (!noBg && present(s, bg ? bg[i] : 0, mo)) { px[o] = 20; px[o + 1] = 120 + gy * 0.5; px[o + 2] = 100 + gy * 0.45 }
+          else { px[o] = gy * 0.8; px[o + 1] = gy * 0.8; px[o + 2] = gy * 0.86 }
+          if (n >= MAX_PTS) continue
+          pointAt(x, y, mm, f.w, f.h, v.focal, pos, n * 3)
+          const who = s & 7, dim = mm < L.scan.near || mm > L.scan.far ? 0.4 : 1
+          if (f.rgb) { col[n * 3] = LIN[f.rgb[i * 3]]; col[n * 3 + 1] = LIN[f.rgb[i * 3 + 1]]; col[n * 3 + 2] = LIN[f.rgb[i * 3 + 2]] }
+          else if (who) { const c = WHO[who - 1] ?? WHO[0]; col[n * 3] = c[0]; col[n * 3 + 1] = c[1]; col[n * 3 + 2] = c[2] }
+          else { col[n * 3] = (0.75 - t * 0.6) * dim; col[n * 3 + 1] = (0.35 + 0.45 * Math.sin(t * Math.PI)) * dim; col[n * 3 + 2] = (0.3 + t * 0.7) * dim }
+          n++
+        }
+        cloudGeo.setDrawRange(0, n)
+        cloudGeo.attributes.position.needsUpdate = true; cloudGeo.attributes.color.needsUpdate = true
+        g2.putImageData(img, 0, 0)
+
+        let b = 0
+        g2.lineWidth = 2
+        for (const p of kinect.people) {
+          const c = WHO[(p.i - 1) % 6]
+          if (!p.j) continue
+          g2.strokeStyle = `rgb(${c[0] * 255},${c[1] * 255},${c[2] * 255})`
+          g2.beginPath()
+          for (const [a, z] of BONES) {
+            const ja = p.j[a], jz = p.j[z]
+            if (!ja[3] || !jz[3]) continue
+            g2.moveTo(ja[4] * f.w, ja[5] * f.h); g2.lineTo(jz[4] * f.w, jz[5] * f.h)
+            bpos.set([ja[0], ja[1], ja[2], jz[0], jz[1], jz[2]], b * 6)
+            bcol.set([c[0], c[1], c[2], c[0], c[1], c[2]], b * 6); b++
+          }
+          g2.stroke()
+        }
+        boneGeo.setDrawRange(0, b * 2)
+        boneGeo.attributes.position.needsUpdate = true; boneGeo.attributes.color.needsUpdate = true
+      }
+      if (!f) { cloudGeo.setDrawRange(0, 0); boneGeo.setDrawRange(0, 0) }
+      const now = performance.now()
+      if (now - statAt > 500) {
+        const st = f ? depthStats(f) : { valid: 0, near: 0 }
+        setStats({
+          fps: Math.round(frames * 1000 / (now - statAt)), valid: f ? Math.round(st.valid * 100 / f.depth.length) : 0, near: st.near,
+          people: kinect.people.map((p) => `Personne ${p.i} : ${p.p[2].toFixed(2)} m${p.j ? '' : ' (position seule)'}`),
+        })
+        frames = 0; statAt = now
+      }
+      controls.update()
+      renderer.render(scene, camera)
+    }
+    draw()
+    if (import.meta.env.DEV) (window as any).__kinect = { kinect, scene, camera, world, view: kinectView, mask: kinectMask, bus: senseBus }
+    return () => {
+      cancelAnimationFrame(raf); window.removeEventListener('resize', resize)
+      controls.dispose(); renderer.dispose(); cloudGeo.dispose(); boneGeo.dispose(); mesh.geometry.dispose()
+      mount.removeChild(renderer.domElement); three.current = null
+    }
+  }, [])
+
+  // ---------- scan : la capture est gardée, le maillage est refait quand un réglage change ----------
+  useEffect(() => {
+    const t = three.current
+    if (!t || !snap) return
+    const r = meshFromDepth(snap, scan, k.focal)
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.BufferAttribute(r.positions, 3))
+    if (r.colors) { for (let i = 0; i < r.colors.length; i++) r.colors[i] = LIN[Math.round(r.colors[i] * 255)]; g.setAttribute('color', new THREE.BufferAttribute(r.colors, 3)) }
+    g.setIndex(new THREE.BufferAttribute(r.indices, 1))
+    g.computeVertexNormals(); g.computeBoundingBox()
+    t.mesh.geometry.dispose(); t.mesh.geometry = g
+    const mat = t.mesh.material as THREE.MeshStandardMaterial
+    mat.vertexColors = !!r.colors; mat.color.set(r.colors ? 0xffffff : 0xcfd6e6); mat.needsUpdate = true
+    const s = g.boundingBox!.getSize(new THREE.Vector3())
+    setScanInfo(r.indices.length ? `${(r.positions.length / 3).toLocaleString('fr')} sommets, ${(r.indices.length / 3).toLocaleString('fr')} triangles, ${Math.round(s.x * 1000)} × ${Math.round(s.y * 1000)} × ${Math.round(s.z * 1000)} mm` : 'Rien entre ces deux distances : élargir la plage.')
+  }, [snap, scan, k.focal])
+
+  const capture = async () => {
+    setBusy(true); setNote('Capture : ne pas bouger…')
+    const f = await requestSnap(15)
+    setBusy(false)
+    if (!f) { setNote("Le pont n'a pas renvoyé de capture."); return }
+    setNote(''); setSnap(f); setShowScan(true)
+  }
+
+  const exportScan = (kind: 'ply' | 'stl' | 'glb') => {
+    const src = three.current?.mesh.geometry
+    if (!src?.index?.count) return
+    const g = src.clone()
+    if (kind !== 'glb') g.scale(1000, 1000, 1000)   // millimètres pour l'impression ; le glTF reste en mètres
+    g.computeBoundingBox(); const c = g.boundingBox!.getCenter(new THREE.Vector3()); g.translate(-c.x, -c.y, -c.z)
+    const obj = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: g.hasAttribute('color') }))
+    if (kind === 'stl') save((new STLExporter().parse(obj, { binary: true }) as DataView).buffer as ArrayBuffer, 'stl')
+    else if (kind === 'ply') new PLYExporter().parse(obj, (res) => save(res as ArrayBuffer, 'ply'), { binary: true, littleEndian: true })
+    else new GLTFExporter().parse(obj, (res) => save(res as ArrayBuffer, 'glb'), (e) => setNote(`Export refusé : ${e}`), { binary: true })
+  }
+
+  const on = k.status === 'on', seeing = on && k.live
+  const btn: React.CSSProperties = { width: '100%', boxSizing: 'border-box', background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', padding: 8, borderRadius: 6, cursor: 'pointer', fontWeight: 600, fontSize: 13, justifyContent: 'center' }
+  const hint: React.CSSProperties = { fontSize: 11, lineHeight: 1.4, color: '#9a9aa5', margin: '6px 0' }
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: '#05060d', overflow: 'hidden', fontFamily: 'system-ui' }}>
+      <div ref={mountRef} style={{ position: 'absolute', inset: 0 }} />
+      <canvas ref={insetRef} width={320} height={240} aria-label="Image de profondeur du Kinect, présence en couleur, squelettes"
+        style={{ position: 'absolute', right: 16, bottom: 16, width: 'min(320px, 40vw)', borderRadius: 10, border: '1px solid rgba(255,255,255,0.2)', display: seeing ? 'block' : 'none' }} />
+      {k.sim && on && <div style={{ position: 'absolute', top: 16, right: 16, padding: '6px 12px', borderRadius: 8, background: '#ffd200', color: '#000', fontWeight: 700, fontSize: 12 }}>CAPTEUR SIMULÉ</div>}
+      {!panelOpen && <button onClick={() => setPanelOpen(true)} aria-label="Ouvrir le panneau" style={{ ...btn, position: 'absolute', top: 16, left: 16, width: 'auto', padding: '8px 12px' }}>☰</button>}
+      {panelOpen && (
+        <div style={{ position: 'absolute', top: 16, left: 16, width: 300, maxWidth: 'calc(100vw - 32px)', boxSizing: 'border-box', background: 'rgba(10,10,15,0.88)', padding: 16, borderRadius: 16, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.15)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', color: '#ccc' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <strong style={{ color: '#fff', fontSize: 15 }}>Atelier Kinect</strong>
+            <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Link to="/" style={{ color: '#aaa', fontSize: 12, textDecoration: 'none' }}>← Studio</Link><button onClick={() => setPanelOpen(false)} aria-label="Replier le panneau" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></span>
+          </div>
+          <button onClick={() => (on || k.status === 'connecting' ? turnKinectOff() : connectKinect())} aria-pressed={on} style={{ ...btn, background: on ? ACCENT : btn.background, color: on ? '#000' : '#fff' }}>
+            Kinect {on ? '— relié (couper)' : k.status === 'connecting' ? '— recherche… (annuler)' : '— relier'}
+          </button>
+          {k.message && <div role="status" style={{ ...hint, color: k.status === 'error' || on ? '#ffb86b' : '#9a9aa5' }}>{k.message}</div>}
+          {!on && <p style={hint}>Sur ce PC, lancer d'abord le pont : double-clic sur <code>bridge\kinect\lancer.cmd</code> dans le dossier de DigiArt (ajouter <code>--sim</code> pour un capteur simulé).</p>}
+          {seeing && <div style={{ ...hint, color: '#7ddc9a' }}>{stats.fps} images/s · {stats.valid} % de points lus · au plus près {(stats.near / 1000).toFixed(2)} m
+            {stats.people.map((p) => <div key={p}>{p}</div>)}{!stats.people.length && <div style={{ color: '#9a9aa5' }}>Personne en vue (se tenir entre 1 et 4 m, corps entier visible).</div>}</div>}
+          {note && <div role="status" style={{ ...hint, color: '#ffd200' }}>{note}</div>}
+
+          <Section title="Capteur et vue" open>
+            <Slider label="Inclinaison du capteur (moteur)" value={tiltWant ?? k.tilt} min={-27} max={27} unit="°" onChange={setTiltWant}
+              onCommit={() => { if (tiltWant !== null) { sendKinect({ cmd: 'tilt', angle: tiltWant }); setTimeout(() => setTiltWant(null), 2500) } }} />
+            <Check label="Couleur de la caméra sur les points" checked={settings.color} onChange={(v) => setKinectSettings({ color: v })} />
+            <Check label="Personnes assises (haut du corps seul)" checked={k.seated} onChange={(v) => sendKinect({ cmd: 'opts', seated: v })} />
+            <Check label="Vue en miroir" checked={mirror} onChange={setMirror} />
+            <Slider label="Taille des points" value={ptSize} min={1} max={6} onChange={setPtSize} />
+            <p style={hint}>Glisser : tourner la vue. Molette : zoom. Clic droit : déplacer.</p>
+          </Section>
+
+          <Section title="Suivi et mapping (vers le studio)">
+            <p style={hint}>Ce que le studio principal reçoit du Kinect, caméra éteinte et même dans le noir. En couleur dans l'image en bas à droite : ce qui compte comme présence.</p>
+            <Check label="Masque de présence (obstacle « silhouette », masques)" checked={settings.feedMask} onChange={(v) => setKinectSettings({ feedMask: v })} />
+            <Check label="Posture du corps (33 jalons)" checked={settings.feedPose} onChange={(v) => setKinectSettings({ feedPose: v })} />
+            <Check label="Main la plus avancée (sans pince : pas de doigts)" checked={settings.feedHand} onChange={(v) => setKinectSettings({ feedHand: v })} />
+            <label style={{ fontSize: 11, color: '#aaa', display: 'block', marginTop: 8 }}>Ce qui compte comme présence
+              <select value={m.mode} onChange={(e) => setMaskOpts({ mode: e.target.value as MaskMode })} style={{ ...btn, fontWeight: 400, marginTop: 3 }}>
+                <option value="people">Les personnes reconnues</option>
+                <option value="slice">Tout ce qui est entre deux distances</option>
+                <option value="change">Tout ce qui vient devant le décor mémorisé</option>
+              </select>
+            </label>
+            {m.mode !== 'people' && <>
+              <Slider label="À partir de" value={m.near} min={400} max={4000} step={50} unit=" mm" onChange={(v) => setMaskOpts({ near: Math.min(v, m.far - 50) })} />
+              <Slider label="Jusqu'à" value={m.far} min={450} max={8000} step={50} unit=" mm" onChange={(v) => setMaskOpts({ far: Math.max(v, m.near + 50) })} />
+            </>}
+            {m.mode === 'change' && <>
+              <Slider label="Épaisseur minimale devant le décor" value={m.tol} min={15} max={300} step={5} unit=" mm" onChange={(v) => setMaskOpts({ tol: v })} />
+              <button onClick={captureBackground} disabled={!seeing} style={btn}>{k.hasBg ? 'Décor mémorisé — recommencer' : 'Mémoriser le décor vide'}</button>
+              <p style={hint}>Sortir du champ, mémoriser, revenir : une main posée sur un mur ou une table devient une présence (surface tactile).</p>
+            </>}
+            <div style={{ fontSize: 11, color: '#aaa', marginTop: 10 }}>Caler le masque sur l'image projetée</div>
+            <Check label="Retourner gauche-droite" checked={m.mirror} onChange={(v) => setMaskOpts({ mirror: v })} />
+            <Slider label="Agrandissement" value={m.zoom} min={0.5} max={3} step={0.01} onChange={(v) => setMaskOpts({ zoom: v })} />
+            <Slider label="Décalage horizontal" value={m.dx} min={-0.5} max={0.5} step={0.005} onChange={(v) => setMaskOpts({ dx: v })} />
+            <Slider label="Décalage vertical" value={m.dy} min={-0.5} max={0.5} step={0.005} onChange={(v) => setMaskOpts({ dy: v })} />
+          </Section>
+
+          <Section title="Scan 3D">
+            <p style={hint}>Une capture = une vue de l'objet, en relief (pas un objet fermé). Poser l'objet entre 0,6 et 1,2 m du capteur ; les points hors plage sont assombris dans la vue.</p>
+            <Slider label="Garder à partir de" value={scan.near} min={400} max={3900} step={10} unit=" mm" onChange={(v) => setScan({ ...scan, near: Math.min(v, scan.far - 20) })} />
+            <Slider label="Garder jusqu'à" value={scan.far} min={420} max={4000} step={10} unit=" mm" onChange={(v) => setScan({ ...scan, far: Math.max(v, scan.near + 20) })} />
+            <Slider label="Finesse (1 = tous les points)" value={scan.step} min={1} max={4} onChange={(v) => setScan({ ...scan, step: v })} />
+            <Slider label="Saut toléré entre voisins" value={scan.edge} min={0.01} max={0.15} step={0.005} onChange={(v) => setScan({ ...scan, edge: v })} />
+            <Check label="Seulement les personnes reconnues" checked={scan.people} onChange={(v) => setScan({ ...scan, people: v })} />
+            <button onClick={capture} disabled={!seeing || busy} style={{ ...btn, background: ACCENT, color: '#000', marginTop: 6 }}>{busy ? 'Capture…' : 'Capturer (15 images moyennées)'}</button>
+            {snap && <>
+              <div style={{ ...hint, color: '#7ddc9a' }}>{scanInfo}</div>
+              <Check label="Voir le scan (sinon le direct)" checked={showScan} onChange={setShowScan} />
+              <div style={{ display: 'flex', gap: 6 }}>
+                {(['ply', 'stl', 'glb'] as const).map((e) => <button key={e} onClick={() => exportScan(e)} disabled={scanInfo.startsWith('Rien')} style={btn}>.{e}</button>)}
+              </div>
+              <p style={hint}>PLY et GLB gardent les couleurs. STL et PLY en millimètres. Le fichier s'ouvre dans l'atelier Sculpture (« Importer un objet 3D »).</p>
+            </>}
+          </Section>
+        </div>
+      )}
+    </div>
+  )
+}

@@ -4,6 +4,7 @@
  */
 import { FilesetResolver, ImageSegmenter } from '@mediapipe/tasks-vision'
 import { createMask, type SilhouetteMask } from '../engine/Obstacles'
+import { kinectMask } from '../kinect/link'
 
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm'
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite'
@@ -18,8 +19,9 @@ let lastT = -1
 let timer = 0
 let mask: SilhouetteMask | null = null
 
+/** Le masque du Kinect passe devant celui de la caméra quand il en fournit un (il marche dans le noir). */
 export function getSilhouetteMask(): SilhouetteMask | null {
-  return mask
+  return kinectMask() ?? mask
 }
 
 async function ensureSegmenter() {

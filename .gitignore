@@ -34,3 +34,6 @@ gemini-code-*.html
 video/
 *.mp4
 *.webm
+
+# Pont Kinect : binaire recompilé à chaque lancement
+bridge/kinect/*.exe

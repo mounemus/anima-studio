@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Camera, Mic, Sun, Maximize2, MessageCircle, Video, ImageDown, Settings, Monitor, MonitorPlay, Music, ScanFace, Glasses, Clock, Sparkles, Aperture, PenTool, Disc3, Atom, Workflow, Shapes, Guitar, MonitorDown, Flower2 } from 'lucide-react'
+import { Camera, Mic, Sun, Maximize2, MessageCircle, Video, ImageDown, Settings, Monitor, MonitorPlay, Music, ScanFace, Glasses, Clock, Sparkles, Aperture, PenTool, Disc3, Atom, Workflow, Shapes, Guitar, MonitorDown, Flower2, Radar } from 'lucide-react'
 import { useInstall } from './install'
 import { startMood, stopMood, isMoodActive, triggerMoodReflect } from '../engine/MoodEngine'
 import { Link } from 'react-router-dom'
@@ -8,6 +8,7 @@ import { startMIDI, stopMIDI } from '../senses/MIDI'
 import { useSceneStore } from '../store/sceneStore'
 import { startHands, stopHands, createCameraStream } from '../senses/Hands'
 import { LeapToggle } from './LeapToggle'
+import { KinectToggle } from '../kinect/KinectStudio'
 import { startPose, stopPose } from '../senses/Pose'
 import { startAudio, stopAudio } from '../senses/Audio'
 import { startLight, stopLight } from '../senses/Light'
@@ -285,6 +286,7 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
             <Camera size={14} /> Caméra
           </button>
           <LeapToggle compact />
+          <KinectToggle />
           <button onClick={toggleAudio} className={audioOn ? 'primary' : ''} title="Microphone (FFT)">
             <Mic size={14} /> Micro
           </button>
@@ -381,6 +383,9 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
         </Link>
         <Link to="/kinetic" title="Sculptures cinétiques — fleurs et vagues mécaniques à imprimer : mécanisme, simulation, dossier de fabrication" style={{ display: 'inline-flex' }}>
           <button className="ghost icon"><Flower2 size={16} /></button>
+        </Link>
+        <Link to="/kinect" title="Atelier Kinect — nuage de points 3D, squelettes, masque de présence pour le mapping, scan 3D" style={{ display: 'inline-flex' }}>
+          <button className="ghost icon"><Radar size={16} /></button>
         </Link>
         <Link to="/admin" title="Administration" style={{ display: 'inline-flex' }}>
           <button className="ghost icon"><Settings size={16} /></button>
