@@ -16,7 +16,16 @@ if not defined KDLL (
   pause
   exit /b 1
 )
-"%CSC%" /nologo /optimize+ /platform:x64 /codepage:65001 /r:"%KDLL%" /r:System.Web.Extensions.dll /out:KinectBridge.exe KinectBridge.cs
+rem Scan autour d'un objet : Kinect Fusion, livre avec le Developer Toolkit 1.8 (facultatif).
+set "TK=%KINECT_TOOLKIT_DIR%"
+if not defined TK set "TK=%ProgramFiles%\Microsoft SDKs\Kinect\Developer Toolkit v1.8.0\"
+set "FUS="
+if exist "%TK%Assemblies\Microsoft.Kinect.Toolkit.Fusion.dll" (
+  copy /y "%TK%Assemblies\Microsoft.Kinect.Toolkit.Fusion.dll" . >nul
+  copy /y "%TK%Redist\amd64\KinectFusion180_64.dll" . >nul
+  set "FUS=/define:FUSION /r:Microsoft.Kinect.Toolkit.Fusion.dll"
+)
+"%CSC%" /nologo /optimize+ /platform:x64 /codepage:65001 /r:"%KDLL%" /r:System.Web.Extensions.dll %FUS% /out:KinectBridge.exe KinectBridge.cs
 if errorlevel 1 (
   pause
   exit /b 1

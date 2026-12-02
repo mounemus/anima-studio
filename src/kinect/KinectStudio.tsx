@@ -11,13 +11,15 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
 import { PLYExporter } from 'three/examples/jsm/exporters/PLYExporter.js'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
-import { useKinect, kinect, kinectView, connectKinect, turnKinectOff, autoConnectKinect, sendKinect, setKinectSettings, setMaskOpts, captureBackground, requestSnap, kinectMask } from './link'
+import { useKinect, kinect, kinectView, connectKinect, turnKinectOff, autoConnectKinect, sendKinect, setKinectSettings, setMaskOpts, captureBackground, requestSnap, kinectMask, startFusion, stopFusion, requestFusionMesh } from './link'
 import { senseBus } from '../senses/SenseBus'
-import { BONES, SCAN_DEFAULTS, pointAt, present, meshFromDepth, depthStats, type DepthFrame, type ScanOpts, type MaskMode } from './core'
+import { BONES, SCAN_DEFAULTS, pointAt, present, meshFromDepth, depthStats, type DepthFrame, type ScanOpts, type MaskMode, type Mesh } from './core'
 
 const ACCENT = '#35e0c8'
 const LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
 const MAX_PTS = 320 * 240
+/** Gabarits du scan autour d'un objet : côté du cube (m) et distance de l'objet au départ (m). */
+const CUBES = [{ size: 0.768, dist: 1.0, label: 'Objet (cube de 0,75 m)' }, { size: 1.5, dist: 1.3, label: 'Buste, meuble (cube de 1,5 m)' }, { size: 3, dist: 2, label: 'Personne, coin de pièce (cube de 3 m)' }]
 const WHO = [[1, 0.82, 0.25], [0.3, 0.9, 1], [1, 0.45, 0.75], [0.6, 1, 0.4], [0.75, 0.6, 1], [1, 0.6, 0.3]]
 
 /** Bouton de la barre du haut du studio principal : relie ou coupe le Kinect. */
@@ -65,7 +67,7 @@ const Section = ({ title, children, open = false }: { title: string; children: R
 export function KinectStudio() {
   const k = useKinect()
   const { settings } = k, m = settings.mask
-  const mountRef = useRef<HTMLDivElement>(null), insetRef = useRef<HTMLCanvasElement>(null)
+  const mountRef = useRef<HTMLDivElement>(null), insetRef = useRef<HTMLCanvasElement>(null), fusionRef = useRef<HTMLCanvasElement>(null)
   const [panelOpen, setPanelOpen] = useState(true)
   const [mirror, setMirror] = useState(true)
   const [ptSize, setPtSize] = useState(2)
@@ -77,6 +79,9 @@ export function KinectStudio() {
   const [note, setNote] = useState('')
   const [stats, setStats] = useState({ fps: 0, valid: 0, near: 0, people: [] as string[] })
   const [scanInfo, setScanInfo] = useState('')
+  const [around, setAround] = useState(false)   // scan autour d'un objet (capteur à la main) ou d'une seule vue (capteur posé)
+  const [cube, setCube] = useState({ size: 1.5, vox: 384, dist: 1.3 })
+  const [meshStep, setMeshStep] = useState(1)
   const live = useRef({ mirror, ptSize, scan, showScan })
   live.current = { mirror, ptSize, scan, showScan }
   const three = useRef<{ mesh: THREE.Mesh; cloud: THREE.Points } | null>(null)
@@ -125,6 +130,8 @@ export function KinectStudio() {
 
     const g2 = inset.getContext('2d')!
     let img = g2.createImageData(320, 240)
+    const gf = fusionRef.current!.getContext('2d')!
+    let fimg = gf.createImageData(320, 240), pseq = -1
     let seq = -1, frames = 0, statAt = performance.now(), raf = 0
 
     const resize = () => { const w = mount.clientWidth, h = mount.clientHeight; renderer.setSize(w, h); camera.aspect = w / Math.max(1, h); camera.updateProjectionMatrix() }
@@ -191,6 +198,13 @@ export function KinectStudio() {
         })
         frames = 0; statAt = now
       }
+      const pv = kinect.preview
+      if (pv && kinect.previewSeq !== pseq) {   // aperçu du scan autour d'un objet : ce que le cube contient, vu du capteur
+        pseq = kinect.previewSeq
+        if (fimg.width !== pv.w || fimg.height !== pv.h) { gf.canvas.width = pv.w; gf.canvas.height = pv.h; fimg = gf.createImageData(pv.w, pv.h) }
+        for (let i = 0, o = 0; i < pv.rgb.length; i += 3, o += 4) { fimg.data[o] = pv.rgb[i]; fimg.data[o + 1] = pv.rgb[i + 1]; fimg.data[o + 2] = pv.rgb[i + 2]; fimg.data[o + 3] = 255 }
+        gf.putImageData(fimg, 0, 0)
+      }
       controls.update()
       renderer.render(scene, camera)
     }
@@ -204,10 +218,9 @@ export function KinectStudio() {
   }, [])
 
   // ---------- scan : la capture est gardée, le maillage est refait quand un réglage change ----------
-  useEffect(() => {
+  const show = (r: Mesh, empty: string) => {
     const t = three.current
-    if (!t || !snap) return
-    const r = meshFromDepth(snap, scan, k.focal)
+    if (!t) return
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.BufferAttribute(r.positions, 3))
     if (r.colors) { for (let i = 0; i < r.colors.length; i++) r.colors[i] = LIN[Math.round(r.colors[i] * 255)]; g.setAttribute('color', new THREE.BufferAttribute(r.colors, 3)) }
@@ -217,8 +230,18 @@ export function KinectStudio() {
     const mat = t.mesh.material as THREE.MeshStandardMaterial
     mat.vertexColors = !!r.colors; mat.color.set(r.colors ? 0xffffff : 0xcfd6e6); mat.needsUpdate = true
     const s = g.boundingBox!.getSize(new THREE.Vector3())
-    setScanInfo(r.indices.length ? `${(r.positions.length / 3).toLocaleString('fr')} sommets, ${(r.indices.length / 3).toLocaleString('fr')} triangles, ${Math.round(s.x * 1000)} × ${Math.round(s.y * 1000)} × ${Math.round(s.z * 1000)} mm` : 'Rien entre ces deux distances : élargir la plage.')
-  }, [snap, scan, k.focal])
+    setScanInfo(r.indices.length ? `${(r.positions.length / 3).toLocaleString('fr')} sommets, ${(r.indices.length / 3).toLocaleString('fr')} triangles, ${Math.round(s.x * 1000)} × ${Math.round(s.y * 1000)} × ${Math.round(s.z * 1000)} mm` : empty)
+  }
+  useEffect(() => { if (snap) show(meshFromDepth(snap, scan, k.focal), 'Rien entre ces deux distances : élargir la plage.') }, [snap, scan, k.focal])
+
+  // Scan autour d'un objet : le pont reconstruit, l'atelier ne fait que demander le maillage à la fin.
+  const finishAround = async () => {
+    setBusy(true); setNote('Fabrication du maillage…')
+    const r = await requestFusionMesh(meshStep)
+    setBusy(false)
+    if (!r) { setNote("Le pont n'a pas renvoyé de maillage."); return }
+    setNote(''); setSnap(null); show(r, "Rien : le cube est vide. Viser l'objet à la distance réglée, puis recommencer."); setShowScan(true); stopFusion()
+  }
 
   const capture = async () => {
     setBusy(true); setNote('Capture : ne pas bouger…')
@@ -247,8 +270,12 @@ export function KinectStudio() {
   return (
     <div style={{ position: 'fixed', inset: 0, background: '#05060d', overflow: 'hidden', fontFamily: 'system-ui' }}>
       <div ref={mountRef} style={{ position: 'absolute', inset: 0 }} />
+      <div style={{ position: 'absolute', inset: 0, paddingLeft: panelOpen ? 316 : 0, display: k.fusion.on ? 'flex' : 'none', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', background: 'rgba(5,6,13,0.85)' }}>
+        <canvas ref={fusionRef} width={320} height={240} aria-label="Aperçu du scan autour de l'objet : ce que le cube contient, vu du capteur"
+          style={{ height: 'min(88vh, 62vw)', maxWidth: '100%', aspectRatio: '4 / 3', borderRadius: 12, border: `2px solid ${k.fusion.ok ? ACCENT : '#ff9b4a'}` }} />
+      </div>
       <canvas ref={insetRef} width={320} height={240} aria-label="Image de profondeur du Kinect, présence en couleur, squelettes"
-        style={{ position: 'absolute', right: 16, bottom: 16, width: 'min(320px, 40vw)', borderRadius: 10, border: '1px solid rgba(255,255,255,0.2)', display: seeing ? 'block' : 'none' }} />
+        style={{ position: 'absolute', right: 16, bottom: 16, width: 'min(320px, 40vw)', borderRadius: 10, border: '1px solid rgba(255,255,255,0.2)', display: seeing && !k.fusion.on ? 'block' : 'none' }} />
       {k.sim && on && <div style={{ position: 'absolute', top: 16, right: 16, padding: '6px 12px', borderRadius: 8, background: '#ffd200', color: '#000', fontWeight: 700, fontSize: 12 }}>CAPTEUR SIMULÉ</div>}
       {!panelOpen && <button onClick={() => setPanelOpen(true)} aria-label="Ouvrir le panneau" style={{ ...btn, position: 'absolute', top: 16, left: 16, width: 'auto', padding: '8px 12px' }}>☰</button>}
       {panelOpen && (
@@ -305,6 +332,31 @@ export function KinectStudio() {
           </Section>
 
           <Section title="Scan 3D">
+            <div style={{ display: 'flex', gap: 6, margin: '8px 0' }}>
+              <button onClick={() => setAround(false)} aria-pressed={!around} disabled={k.fusion.on} style={{ ...btn, background: around ? btn.background : ACCENT, color: around ? '#fff' : '#000' }}>Une vue</button>
+              <button onClick={() => setAround(true)} aria-pressed={around} style={{ ...btn, background: around ? ACCENT : btn.background, color: around ? '#000' : '#fff' }}>Autour d'un objet</button>
+            </div>
+            {around ? <>
+              <p style={hint}>Kinect tenu à la main. Viser l'objet à la distance réglée, démarrer, puis tourner lentement autour de lui en le gardant au centre de l'image. L'objet et son support ne doivent pas bouger. Le résultat est un objet en volume, vu de tous les côtés où le capteur est passé.</p>
+              <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Ce qu'on scanne
+                <select value={cube.size} disabled={k.fusion.on} onChange={(e) => { const c = CUBES.find((q) => q.size === Number(e.target.value))!; setCube({ ...cube, size: c.size, dist: c.dist }) }} style={{ ...btn, fontWeight: 400, marginTop: 3 }}>
+                  {CUBES.map((c) => <option key={c.size} value={c.size}>{c.label}</option>)}
+                </select>
+              </label>
+              <Check label={`Détail fin (${(cube.size * 1000 / 512).toFixed(1)} mm au lieu de ${(cube.size * 1000 / 384).toFixed(1)} mm)`} checked={cube.vox === 512} onChange={(v) => !k.fusion.on && setCube({ ...cube, vox: v ? 512 : 384 })} />
+              <Slider label="Distance de l'objet au départ" value={cube.dist} min={0.9} max={3} step={0.05} unit=" m" onChange={(v) => !k.fusion.on && setCube({ ...cube, dist: v })} />
+              <Slider label="Allègement du maillage (1 = complet)" value={meshStep} min={1} max={3} onChange={setMeshStep} />
+              <button onClick={() => startFusion(cube.size, cube.vox, cube.dist)} disabled={!seeing || busy} style={{ ...btn, background: k.fusion.on ? btn.background : ACCENT, color: k.fusion.on ? '#fff' : '#000', marginTop: 6 }}>{k.fusion.on ? 'Recommencer à zéro' : 'Démarrer le scan'}</button>
+              {k.fusion.on && <>
+                <div role="status" style={{ ...hint, color: k.fusion.ok ? '#7ddc9a' : '#ff9b4a' }}>
+                  {k.fusion.ok ? `Suivi bon · ${k.fusion.frames} images versées dans le cube · voxels de ${k.fusion.mm} mm`
+                    : k.fusion.lost > 8 ? 'Suivi perdu : revenir lentement vers une partie déjà scannée, sans à-coup. Si rien ne revient, recommencer.' : 'Recherche de la position du capteur…'}
+                </div>
+                <button onClick={finishAround} disabled={busy} style={{ ...btn, background: ACCENT, color: '#000' }}>{busy ? 'Maillage…' : 'Terminer : fabriquer le maillage'}</button>
+                <button onClick={stopFusion} disabled={busy} style={{ ...btn, marginTop: 6 }}>Abandonner</button>
+              </>}
+              {k.fusion.error && <div role="status" style={{ ...hint, color: '#ff6b6b' }}>{k.fusion.error}</div>}
+            </> : <>
             <p style={hint}>Une capture = une vue de l'objet, en relief (pas un objet fermé). Poser l'objet entre 0,6 et 1,2 m du capteur ; les points hors plage sont assombris dans la vue.</p>
             <Slider label="Garder à partir de" value={scan.near} min={400} max={3900} step={10} unit=" mm" onChange={(v) => setScan({ ...scan, near: Math.min(v, scan.far - 20) })} />
             <Slider label="Garder jusqu'à" value={scan.far} min={420} max={4000} step={10} unit=" mm" onChange={(v) => setScan({ ...scan, far: Math.max(v, scan.near + 20) })} />
@@ -312,7 +364,8 @@ export function KinectStudio() {
             <Slider label="Saut toléré entre voisins" value={scan.edge} min={0.01} max={0.15} step={0.005} onChange={(v) => setScan({ ...scan, edge: v })} />
             <Check label="Seulement les personnes reconnues" checked={scan.people} onChange={(v) => setScan({ ...scan, people: v })} />
             <button onClick={capture} disabled={!seeing || busy} style={{ ...btn, background: ACCENT, color: '#000', marginTop: 6 }}>{busy ? 'Capture…' : 'Capturer (15 images moyennées)'}</button>
-            {snap && <>
+            </>}
+            {scanInfo && !k.fusion.on && <>
               <div style={{ ...hint, color: '#7ddc9a' }}>{scanInfo}</div>
               <Check label="Voir le scan (sinon le direct)" checked={showScan} onChange={setShowScan} />
               <div style={{ display: 'flex', gap: 6 }}>

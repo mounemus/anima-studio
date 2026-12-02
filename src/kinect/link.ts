@@ -9,7 +9,7 @@
 import { useSyncExternalStore } from 'react'
 import { senseBus } from '../senses/SenseBus'
 import { createMask, type SilhouetteMask } from '../engine/Obstacles'
-import { parseFrame, parsePeople, fillMask, toPose, toScreen, MASK_DEFAULTS, FOCAL, J, type DepthFrame, type Person, type MaskOpts } from './core'
+import { parseFrame, parsePreview, parseMesh, parsePeople, fillMask, toPose, toScreen, MASK_DEFAULTS, FOCAL, J, type DepthFrame, type Person, type MaskOpts, type Mesh } from './core'
 
 export interface KinectSettings {
   url: string
@@ -29,18 +29,21 @@ function load(): KinectSettings {
 }
 
 export type KinectStatus = 'off' | 'connecting' | 'on' | 'error'
-export interface KinectView { status: KinectStatus; message: string; sensor: string; sim: boolean; live: boolean; tilt: number; seated: boolean; focal: number; settings: KinectSettings; hasBg: boolean }
+/** Scan autour d'un objet (Kinect Fusion dans le pont) : `ok` = le capteur sait où il est, `frames` = images versées dans le cube, `mm` = taille d'un voxel. */
+export interface FusionState { on: boolean; ok: boolean; frames: number; lost: number; mm: number; gpu: string; error: string }
+const NO_FUSION: FusionState = { on: false, ok: false, frames: 0, lost: 0, mm: 0, gpu: '', error: '' }
+export interface KinectView { status: KinectStatus; message: string; sensor: string; sim: boolean; live: boolean; tilt: number; seated: boolean; focal: number; settings: KinectSettings; hasBg: boolean; fusion: FusionState }
 
-let view: KinectView = { status: 'off', message: '', sensor: '', sim: false, live: false, tilt: 0, seated: false, focal: FOCAL, settings: load(), hasBg: false }
+let view: KinectView = { status: 'off', message: '', sensor: '', sim: false, live: false, tilt: 0, seated: false, focal: FOCAL, settings: load(), hasBg: false, fusion: NO_FUSION }
 const subs = new Set<() => void>()
 const publish = (patch: Partial<KinectView>) => { view = { ...view, ...patch }; subs.forEach((f) => f()) }
 export const useKinect = () => useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f) } }, () => view)
 export const kinectView = () => view
 
 /** Dernières données reçues. `seq` change à chaque image : une boucle d'affichage s'en sert pour ne redessiner que du neuf. */
-export const kinect = { frame: null as DepthFrame | null, seq: 0, people: [] as Person[], floor: [0, 1, 0, 0], at: 0, bg: null as Uint16Array | null }
+export const kinect = { frame: null as DepthFrame | null, seq: 0, people: [] as Person[], floor: [0, 1, 0, 0], at: 0, bg: null as Uint16Array | null, preview: null as { w: number; h: number; rgb: Uint8Array } | null, previewSeq: 0 }
 
-const S = { ws: null as WebSocket | null, watch: 0 as any, snaps: [] as ((f: DepthFrame | null) => void)[], fedPose: false, fedHand: false }
+const S = { ws: null as WebSocket | null, watch: 0 as any, snaps: [] as ((f: DepthFrame | null) => void)[], meshes: [] as ((m: Mesh | null) => void)[], fedPose: false, fedHand: false }
 const mask = createMask(192, 192)
 
 export function setKinectSettings(patch: Partial<KinectSettings>) {
@@ -90,6 +93,20 @@ export function requestSnap(frames = 15): Promise<DepthFrame | null> {
   })
 }
 
+/** Scan autour d'un objet : `size` = côté du cube en mètres, `vox` = voxels par côté, `dist` = distance de l'objet au départ. Rappeler pour recommencer. */
+export const startFusion = (size: number, vox: number, dist: number) => sendKinect({ cmd: 'fusion', on: true, size, vox, dist })
+export const stopFusion = () => sendKinect({ cmd: 'fusion', on: false })
+
+/** Demande le maillage de ce que le cube contient. `step` = 1 complet, 2 = un voxel sur deux… */
+export function requestFusionMesh(step = 1): Promise<Mesh | null> {
+  return new Promise((resolve) => {
+    if (S.ws?.readyState !== WebSocket.OPEN) { resolve(null); return }
+    S.meshes.push(resolve)
+    sendKinect({ cmd: 'mesh', step })
+    setTimeout(() => { const i = S.meshes.indexOf(resolve); if (i >= 0) { S.meshes.splice(i, 1); resolve(null) } }, 60000)
+  })
+}
+
 function feed() {
   const s = view.settings, f = kinect.frame
   if (s.feedMask && f) fillMask(mask.data, mask.w, mask.h, f, s.mask, kinect.bg)
@@ -125,7 +142,9 @@ function onMessage(e: MessageEvent) {
   if (typeof e.data === 'string') {
     let m: any
     try { m = JSON.parse(e.data) } catch { return }
-    if (m?.t === 'state') {
+    if (m?.t === 'fusion') {
+      publish({ fusion: { on: !!m.on, ok: !!m.ok, frames: Number(m.frames) || 0, lost: Number(m.lost) || 0, mm: Number(m.mm) || 0, gpu: String(m.gpu ?? ''), error: String(m.error ?? '') } })
+    } else if (m?.t === 'state') {
       const sensor = String(m.sensor ?? ''), focal = Number.isFinite(m.f) && Math.abs(m.f) > 100 ? m.f : FOCAL
       if (sensor !== view.sensor || !!m.sim !== view.sim || !!m.live !== view.live || m.tilt !== view.tilt || !!m.seated !== view.seated || focal !== view.focal)
         publish({ sensor, sim: !!m.sim, live: !!m.live, tilt: Number(m.tilt) || 0, seated: !!m.seated, focal, message: advice(sensor) })
@@ -135,6 +154,9 @@ function onMessage(e: MessageEvent) {
     }
     return
   }
+  const kind = e.data.byteLength ? new Uint8Array(e.data, 0, 1)[0] : 0
+  if (kind === 4) { const p = parsePreview(e.data); if (p) { kinect.preview = p; kinect.previewSeq++ } return }
+  if (kind === 3) { S.meshes.shift()?.(parseMesh(e.data)); return }
   const f = parseFrame(e.data)
   if (!f) return
   if (f.kind === 2) { S.snaps.shift()?.(f); return }
@@ -146,10 +168,11 @@ export function disconnectKinect(message = '', status: KinectStatus = 'off') {
   clearInterval(S.watch)
   const ws = S.ws; S.ws = null
   if (ws) { ws.onclose = ws.onerror = ws.onmessage = null; try { ws.close() } catch { /* déjà fermé */ } }
-  S.snaps.splice(0).forEach((r) => r(null))
+  S.snaps.splice(0).forEach((r) => r(null)); S.meshes.splice(0).forEach((r) => r(null))
   unfeed()
   kinect.frame = null; kinect.people = []
-  publish({ status, message, live: false, sensor: '' })
+  kinect.preview = null
+  publish({ status, message, live: false, sensor: '', fusion: NO_FUSION })
 }
 
 export function connectKinect() {

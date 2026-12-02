@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseFrame, parsePeople, pointAt, fillMask, toSensor, toScreen, toPose, meshFromDepth, depthStats, MASK_DEFAULTS, SCAN_DEFAULTS, FOCAL, type DepthFrame, type Joint } from './core'
+import { parseFrame, parsePreview, parseMesh, parsePeople, pointAt, fillMask, toSensor, toScreen, toPose, meshFromDepth, depthStats, MASK_DEFAULTS, SCAN_DEFAULTS, FOCAL, type DepthFrame, type Joint } from './core'
 
 /** Mur à `wallMm`, avec un carré plus proche (joueur 1) de `x0..x1`, `y0..y1`. */
 function scene(w: number, h: number, wallMm: number, box?: { x0: number; x1: number; y0: number; y1: number; mm: number }, rgb = false): DepthFrame {
@@ -156,5 +156,38 @@ describe('mesures', () => {
     const f = scene(10, 10, 3000, { x0: 0, x1: 2, y0: 0, y1: 10, mm: 900 }); f.depth[99] = 0
     expect(depthStats(f)).toEqual({ valid: 99, near: 900, median: 3000 })
     expect(depthStats(scene(4, 4, 0))).toEqual({ valid: 0, near: 0, median: 0 })
+  })
+})
+
+describe('scan autour d\'un objet : messages du pont', () => {
+  const meshMsg = (nv: number, tris: number[]) => {
+    const nt = tris.length / 3, buf = new ArrayBuffer(16 + nv * 15 + nt * 12), v = new DataView(buf)
+    v.setUint8(0, 3); v.setUint8(1, 1); v.setUint32(4, nv, true); v.setUint32(8, nt, true)
+    new Float32Array(buf, 16, nv * 3).set(Array.from({ length: nv * 3 }, (_, i) => i * 0.5))
+    new Uint32Array(buf, 16 + nv * 12, nt * 3).set(tris)
+    new Uint8Array(buf, 16 + nv * 12 + nt * 12).fill(255)
+    return buf
+  }
+  it('relit un maillage : positions, faces, couleurs de 0 à 1', () => {
+    const m = parseMesh(meshMsg(4, [0, 1, 2, 1, 3, 2]))!
+    expect(m.positions.length).toBe(12); expect(m.positions[5]).toBe(2.5)
+    expect(Array.from(m.indices)).toEqual([0, 1, 2, 1, 3, 2]); expect(m.colors![0]).toBe(1)
+  })
+  it('accepte un maillage vide, refuse un indice hors des sommets, un message tronqué ou d\'un autre genre', () => {
+    expect(parseMesh(meshMsg(0, []))!.indices.length).toBe(0)
+    expect(parseMesh(meshMsg(4, [0, 1, 4]))).toBeNull()
+    const ok = meshMsg(4, [0, 1, 2])
+    expect(parseMesh(ok.slice(0, ok.byteLength - 1))).toBeNull()
+    new DataView(ok).setUint8(0, 1)
+    expect(parseMesh(ok)).toBeNull()
+  })
+  it('relit un aperçu et refuse une taille qui ne colle pas', () => {
+    const buf = new ArrayBuffer(16 + 4 * 2 * 3), v = new DataView(buf)
+    v.setUint8(0, 4); v.setUint16(2, 4, true); v.setUint16(4, 2, true)
+    const p = parsePreview(buf)!
+    expect([p.w, p.h, p.rgb.length]).toEqual([4, 2, 24])
+    v.setUint16(2, 5, true)
+    expect(parsePreview(buf)).toBeNull()
+    expect(parsePreview(new ArrayBuffer(3))).toBeNull()
   })
 })

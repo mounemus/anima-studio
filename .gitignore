@@ -37,3 +37,4 @@ video/
 
 # Pont Kinect : binaire recompilé à chaque lancement
 bridge/kinect/*.exe
+bridge/kinect/*.dll

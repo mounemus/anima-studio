@@ -24,6 +24,26 @@ export function parseFrame(buf: ArrayBuffer): DepthFrame | null {
   return { kind, w, h, n: v.getUint32(8, true), depth: new Uint16Array(buf, 16, px), rgb: color ? new Uint8Array(buf, 16 + px * 2, px * 3) : null }
 }
 
+/** Aperçu du scan autour d'un objet (genre 4) : une image RVB. */
+export function parsePreview(buf: ArrayBuffer): { w: number; h: number; rgb: Uint8Array } | null {
+  if (buf.byteLength < 16) return null
+  const v = new DataView(buf), w = v.getUint16(2, true), h = v.getUint16(4, true)
+  if (v.getUint8(0) !== 4 || !w || !h || w * h > 640 * 480 || buf.byteLength !== 16 + w * h * 3) return null
+  return { w, h, rgb: new Uint8Array(buf, 16, w * h * 3) }
+}
+
+/** Maillage du scan autour d'un objet (genre 3) : sommets partagés, couleurs de 0 à 1. `null` si le message est incohérent. */
+export function parseMesh(buf: ArrayBuffer): Mesh | null {
+  if (buf.byteLength < 16) return null
+  const v = new DataView(buf), nv = v.getUint32(4, true), nt = v.getUint32(8, true)
+  if (v.getUint8(0) !== 3 || nv > 2 ** 26 || nt > 2 ** 26 || buf.byteLength !== 16 + nv * 15 + nt * 12) return null
+  const indices = new Uint32Array(buf, 16 + nv * 12, nt * 3)
+  for (let i = 0; i < indices.length; i++) if (indices[i] >= nv) return null
+  const c = new Uint8Array(buf, 16 + nv * 12 + nt * 12, nv * 3), colors = new Float32Array(nv * 3)
+  for (let i = 0; i < c.length; i++) colors[i] = c[i] / 255
+  return { positions: new Float32Array(buf, 16, nv * 3), colors, indices }
+}
+
 export function parsePeople(m: any): Person[] {
   if (!m || !Array.isArray(m.people)) return []
   const num = (a: any, n: number) => Array.isArray(a) && a.length >= n && a.every((x) => Number.isFinite(x))

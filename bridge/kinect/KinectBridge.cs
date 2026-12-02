@@ -4,8 +4,13 @@
 //   binaire 16 octets d'en-tête [genre, drapeaux, largeur u16, hauteur u16, 0, image u32, 0]
 //           puis la profondeur u16 (mm << 3 | numéro de joueur), puis RVB par point si drapeau 1.
 //           genre 1 = direct (320 x 240), genre 2 = capture demandée (640 x 480, moyenne de plusieurs images).
+//           genre 3 = maillage du scan autour d'un objet : [3, 1, 0, 0, sommets u32, triangles u32, 0] puis positions f32 x 3, indices u32 x 3, RVB
+//           genre 4 = aperçu de ce scan, 320 x 240 : [4, 1, largeur u16, hauteur u16...] puis RVB.
+//   texte  {"t":"fusion"...}  état du scan autour d'un objet (Kinect Fusion, Developer Toolkit 1.8)
 // Commandes reçues : {"cmd":"tilt","angle":-27..27} {"cmd":"opts","color":bool,"seated":bool} {"cmd":"snap","frames":1..60}
+//                    {"cmd":"fusion","on":bool,"size":m,"vox":256|384|512,"dist":m} {"cmd":"mesh","step":1..4}
 // Compilation et lancement : lancer.cmd (ajouter --sim pour un capteur simulé).
+#pragma warning disable 0649, 0169   // champs du scan autour d'un objet, inutilisés quand le Toolkit est absent
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -17,6 +22,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using Microsoft.Kinect;
+#if FUSION
+using Microsoft.Kinect.Toolkit.Fusion;
+#endif
 
 class Client {
   public WebSocket Ws;
@@ -77,7 +85,7 @@ static class Bridge {
     catch (HttpListenerException e) { Console.WriteLine("Port " + port + " indisponible (un autre pont tourne déjà ?) : " + e.Message); Environment.Exit(1); }
     Console.WriteLine("Pont Kinect DigiArt : ws://127.0.0.1:" + port + (sim ? "   (CAPTEUR SIMULÉ)" : "") + "   Ctrl+C pour arrêter");
     Console.CancelKeyPress += (s, e) => { e.Cancel = true; running = false; };
-    for (int i = 0; i < ring.Length; i++) ring[i] = new byte[16 + (N / 4) * 5];
+    for (int i = 0; i < ring.Length; i++) { ring[i] = new byte[16 + (N / 4) * 5]; ring2[i] = new byte[16 + (N / 4) * 3]; }
     if (sim) { sensorStatus = "Simulation"; SimInit(); }
     AcceptLoop(http);
     CaptureLoop();
@@ -122,6 +130,7 @@ static class Bridge {
       lock (clients) clients.Add(c);
       Console.WriteLine("Page reliée (" + (ctx.Request.Headers["Origin"] ?? "locale") + ")");
       SendText(c, StateJson());
+      SendText(c, FusionJson());
       var buf = new byte[4096];
       while (c.Ws.State == WebSocketState.Open) {
         var r = await c.Ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None);
@@ -163,6 +172,17 @@ static class Bridge {
     else if (cmd == "opts") {
       if (m.TryGetValue("color", out v) && v is bool) c.Color = (bool)v;
       if (m.TryGetValue("seated", out v) && v is bool) SetSeated((bool)v);
+    } else if (cmd == "fusion") {
+      if (m.TryGetValue("on", out v) && v is bool && (bool)v) {
+        fuSize = (float)Math.Max(0.4, Math.Min(4, Num(m, "size", 1.5)));
+        double vox = Num(m, "vox", 384);
+        fuVox = vox >= 448 ? 512 : vox >= 320 ? 384 : 256;
+        fuDist = (float)Math.Max(0.5, Math.Min(3.5, Num(m, "dist", 1.1)));
+        fuWant = 1;
+      } else fuWant = 2;
+    } else if (cmd == "mesh") {
+      meshStep = (int)Math.Max(1, Math.Min(4, Num(m, "step", 1)));
+      meshClient = c;
     } else if (cmd == "snap") {
       lock (snapLock) {
         if (snapLeft > 0) return;
@@ -336,6 +356,169 @@ static class Bridge {
       }
   }
 
+  // ---------- scan autour d'un objet, capteur tenu à la main (Kinect Fusion) ----------
+  // Le capteur verse chaque image de profondeur dans un cube de voxels fixe dans la pièce, et retrouve
+  // sa propre position en recalant l'image sur ce que le cube contient déjà. On tourne autour de l'objet.
+
+  static volatile int fuWant;   // 1 = démarrer ou recommencer, 2 = arrêter
+  static volatile Client meshClient;
+  static float fuSize = 1.5f, fuDist = 1.1f;
+  static int fuVox = 384, fuFrames, fuLost, meshStep = 1;
+  static bool fuOn, fuOk;
+  static string fuError = "", fuGpu = "";
+  static readonly byte[][] ring2 = new byte[8][];
+  static int ring2At;
+
+  static string FusionJson() {
+    return "{\"t\":\"fusion\",\"on\":" + (fuOn ? "true" : "false") + ",\"ok\":" + (fuOk ? "true" : "false") + ",\"frames\":" + fuFrames + ",\"lost\":" + fuLost +
+      ",\"size\":" + fuSize.ToString("0.##", INV) + ",\"mm\":" + (fuSize * 1000 / fuVox).ToString("0.#", INV) + ",\"gpu\":\"" + Esc(fuGpu) + "\",\"error\":\"" + Esc(fuError) + "\"}";
+  }
+
+#if FUSION
+  static ColorReconstruction vol;
+  static FusionFloatImageFrame fDepth;
+  static FusionColorImageFrame fColor, fShade;
+  static FusionPointCloudImageFrame fCloud;
+  static readonly int[] mapped = new int[N], shade = new int[N];
+
+  static void Free(object o) { var d = o as IDisposable; if (d != null) d.Dispose(); }
+
+  static void FusionStop() {
+    fuOn = false; fuOk = false;
+    Free(vol); Free(fDepth); Free(fColor); Free(fShade); Free(fCloud);
+    vol = null; fDepth = null; fColor = null; fShade = null; fCloud = null;
+  }
+
+  static void FusionStart() {
+    FusionStop();
+    fuError = ""; fuFrames = 0; fuLost = 0;
+    try {
+      // Portable à deux cartes graphiques : prendre celle qui a le plus de mémoire, pas la première venue.
+      int best = -1, bestKb = 0;
+      for (int i = 0; i < 8; i++) {
+        string desc, path; int kb;
+        try { FusionDepthProcessor.GetDeviceInfo(ReconstructionProcessor.Amp, i, out desc, out path, out kb); } catch { break; }
+        if (kb > bestKb) { bestKb = kb; best = i; fuGpu = desc; }
+      }
+      float vpm = fuVox / fuSize;
+      vol = ColorReconstruction.FusionCreateReconstruction(new ReconstructionParameters(vpm, fuVox, fuVox, fuVox), ReconstructionProcessor.Amp, best, Matrix4.Identity);
+      var w2v = vol.GetCurrentWorldToVolumeTransform();
+      w2v.M43 -= Math.Max(0, fuDist - fuSize / 2) * vpm;   // le cube est centré sur l'objet, pas collé au capteur
+      vol.ResetReconstruction(Matrix4.Identity, w2v);
+      fDepth = new FusionFloatImageFrame(W, H); fColor = new FusionColorImageFrame(W, H); fShade = new FusionColorImageFrame(W, H); fCloud = new FusionPointCloudImageFrame(W, H);
+      fuOn = true;
+      Console.WriteLine("\rScan autour d'un objet : cube de " + fuSize.ToString("0.##", INV) + " m, voxels de " + (fuSize * 1000 / fuVox).ToString("0.#", INV) + " mm, sur " + fuGpu + "        ");
+    } catch (Exception e) {
+      fuError = "Kinect Fusion refuse de démarrer : " + e.Message;
+      Console.WriteLine("\r" + fuError);
+      FusionStop();
+    }
+    Broadcast(FusionJson());
+  }
+
+  static void FusionStep(Client[] cs) {
+    int want = fuWant; fuWant = 0;
+    if (want == 2) { FusionStop(); Broadcast(FusionJson()); }
+    if (want == 1) FusionStart();
+    if (vol == null) { meshClient = null; return; }
+    try {
+      if (!haveColor) return;
+      vol.DepthToDepthFloatFrame(dpix, fDepth, 0.35f, fuDist + fuSize, false);
+      // Kinect Fusion retourne lui-même l'image de profondeur (elle arrive en miroir) : la couleur doit l'être aussi.
+      for (int y = 0; y < H; y++) {
+        int row = y * W;
+        for (int x = 0; x < W; x++) {
+          var p = cpts[row + x];
+          mapped[row + W - 1 - x] = (uint)p.X < W && (uint)p.Y < H ? BitConverter.ToInt32(bgra, (p.Y * W + p.X) * 4) : 0;
+        }
+      }
+      fColor.CopyPixelDataFrom(mapped);
+      fuOk = vol.ProcessFrame(fDepth, fColor, FusionDepthProcessor.DefaultAlignIterationCount, FusionDepthProcessor.DefaultIntegrationWeight,
+        FusionDepthProcessor.DefaultColorIntegrationOfAllAngles, vol.GetCurrentWorldToCameraTransform());
+      if (fuOk) { fuFrames++; fuLost = 0; } else fuLost++;
+      if (frame % 2 == 0 && cs.Length > 0) {
+        var pose = vol.GetCurrentWorldToCameraTransform();
+        vol.CalculatePointCloud(fCloud, pose);
+        FusionDepthProcessor.ShadePointCloud(fCloud, pose, fShade, null);
+        fShade.CopyPixelDataTo(shade);
+        var b = ring2[ring2At++ & 7];
+        Array.Clear(b, 0, 16);
+        b[0] = 4; b[1] = 1; b[2] = 64; b[3] = 1; b[4] = 240; b[5] = 0;   // 320 x 240
+        int o = 16;
+        for (int y = 0; y < H; y += 2) for (int x = 0; x < W; x += 2) { int c = shade[y * W + x]; b[o++] = (byte)(c >> 16); b[o++] = (byte)(c >> 8); b[o++] = (byte)c; }
+        foreach (var c in cs) Send(c, b, o, WebSocketMessageType.Binary, false);
+      }
+      if (frame % 10 == 0) Broadcast(FusionJson());
+      var mc = meshClient;
+      if (mc != null) { meshClient = null; SendMesh(mc); }
+    } catch (Exception e) {
+      fuError = "Kinect Fusion s'est arrêté : " + e.Message;
+      Console.WriteLine("\r" + fuError);
+      FusionStop();
+      Broadcast(FusionJson());
+    }
+  }
+
+  struct VKey : IEquatable<VKey> {
+    public float X, Y, Z;
+    public bool Equals(VKey o) { return X == o.X && Y == o.Y && Z == o.Z; }
+    public override int GetHashCode() { return X.GetHashCode() * 397 ^ Y.GetHashCode() * 31 ^ Z.GetHashCode(); }
+  }
+
+  // Le maillage sort avec trois sommets par triangle : on réunit les sommets identiques (égalité exacte, sans tolérance),
+  // on passe dans le repère du squelette (demi-tour autour de l'axe du capteur) et on oriente les faces vers l'extérieur.
+  static void SendMesh(Client c) {
+    var sw = Stopwatch.StartNew();
+    int nv = 0, nt = 0;
+    var pos = new List<float>(); var col = new List<byte>(); int[] idx = new int[0];
+    try {
+      using (var mesh = vol.CalculateMesh(meshStep)) {
+        var vs = mesh.GetVertices(); var ns = mesh.GetNormals(); var ti = mesh.GetTriangleIndexes(); var cl = mesh.GetColors();
+        var map = new Dictionary<VKey, int>(vs.Count / 4 + 16);
+        idx = new int[ti.Count - ti.Count % 3];
+        int agree = 0, seen = 0;
+        for (int i = 0; i < idx.Length; i++) {
+          int src = ti[i];
+          var v = vs[src];
+          var key = new VKey { X = v.X, Y = v.Y, Z = v.Z };
+          int id;
+          if (!map.TryGetValue(key, out id)) {
+            id = map.Count; map[key] = id;
+            pos.Add(-v.X); pos.Add(-v.Y); pos.Add(v.Z);
+            int k = cl[src];
+            col.Add((byte)(k >> 16)); col.Add((byte)(k >> 8)); col.Add((byte)k);
+          }
+          idx[i] = id;
+          if (i % 3 == 2 && seen < 300) {   // le tour des sommets donne-t-il la normale annoncée ?
+            var a = vs[ti[i - 2]]; var b = vs[ti[i - 1]]; var n = ns[src];
+            float ux = b.X - a.X, uy = b.Y - a.Y, uz = b.Z - a.Z, wx = v.X - a.X, wy = v.Y - a.Y, wz = v.Z - a.Z;
+            float d = (uy * wz - uz * wy) * n.X + (uz * wx - ux * wz) * n.Y + (ux * wy - uy * wx) * n.Z;
+            if (d != 0) { seen++; if (d > 0) agree++; }
+          }
+        }
+        if (agree * 2 < seen) for (int i = 0; i + 2 < idx.Length; i += 3) { int t = idx[i + 1]; idx[i + 1] = idx[i + 2]; idx[i + 2] = t; }
+        nv = map.Count; nt = idx.Length / 3;
+      }
+    } catch (Exception e) { Console.WriteLine("\rMaillage : " + e.Message); nv = 0; nt = 0; }
+    var buf = new byte[16 + nv * 12 + nt * 12 + nv * 3];
+    buf[0] = 3; buf[1] = 1;
+    Buffer.BlockCopy(BitConverter.GetBytes(nv), 0, buf, 4, 4);
+    Buffer.BlockCopy(BitConverter.GetBytes(nt), 0, buf, 8, 4);
+    if (nv > 0) {
+      Buffer.BlockCopy(pos.ToArray(), 0, buf, 16, nv * 12);
+      Buffer.BlockCopy(idx, 0, buf, 16 + nv * 12, nt * 12);
+      col.CopyTo(buf, 16 + nv * 12 + nt * 12);
+    }
+    Send(c, buf, buf.Length, WebSocketMessageType.Binary, true);
+    Console.WriteLine("\rMaillage envoyé : " + nv + " sommets, " + nt + " triangles, " + sw.ElapsedMilliseconds + " ms        ");
+  }
+#else
+  static void FusionStep(Client[] cs) {
+    if (fuWant == 1) { fuError = "Le scan autour d'un objet demande le « Kinect for Windows Developer Toolkit 1.8 » de Microsoft sur ce PC."; Broadcast(FusionJson()); }
+    fuWant = 0; meshClient = null;
+  }
+#endif
+
   // ---------- boucle : lire, emballer, envoyer ----------
 
   static void Rgb(byte[] dst, int o, short[] depth, int step) {
@@ -379,7 +562,8 @@ static class Bridge {
       var cs = Clients();
       bool snapping = snapLeft > 0, wantColor = snapping;
       foreach (var c in cs) wantColor |= c.Color;
-      bool colorNow = wantColor && (snapping || frame % 3 == 0);
+      bool fusing = !sim && (fuOn || fuWant == 1);   // le scan autour d'un objet veut la couleur de chaque image
+      bool colorNow = fusing || (wantColor && (snapping || frame % 3 == 0));
       bool ok;
       try { ok = sim ? SimFrame() : SensorFrame(colorNow); }
       catch (Exception e) { DropSensor("Erreur : " + e.Message); continue; }
@@ -399,6 +583,11 @@ static class Bridge {
           } else Send(c, plain, nPlain, WebSocketMessageType.Binary, false);
         }
       }
+
+      if (sim) {
+        if (fuWant == 1) { fuError = "Le scan autour d'un objet demande le vrai capteur."; Broadcast(FusionJson()); }
+        fuWant = 0; meshClient = null;
+      } else FusionStep(cs);
 
       if (snapping) lock (snapLock) {
         if (snapLeft > 0) {
