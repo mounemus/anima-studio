@@ -14,6 +14,8 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { useKinect, kinect, kinectView, connectKinect, turnKinectOff, autoConnectKinect, sendKinect, setKinectSettings, setMaskOpts, captureBackground, requestSnap, kinectMask, startFusion, stopFusion, requestFusionMesh } from './link'
 import { senseBus } from '../senses/SenseBus'
 import { BONES, SCAN_DEFAULTS, pointAt, present, meshFromDepth, depthStats, type DepthFrame, type ScanOpts, type MaskMode, type Mesh } from './core'
+import { refine, meshStats, RECIPE_DEFAULTS, type Recipe, type Holes } from './refine'
+import { askAdvice, localAdvice, type Advice } from './advice'
 
 const ACCENT = '#35e0c8'
 const LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
@@ -84,7 +86,12 @@ export function KinectStudio() {
   const [meshStep, setMeshStep] = useState(1)
   const live = useRef({ mirror, ptSize, scan, showScan })
   live.current = { mirror, ptSize, scan, showScan }
-  const three = useRef<{ mesh: THREE.Mesh; cloud: THREE.Points } | null>(null)
+  const three = useRef<{ mesh: THREE.Mesh; cloud: THREE.Points; shot: () => string } | null>(null)
+  const raw = useRef<{ mesh: Mesh; around: boolean } | null>(null)   // le scan tel qu'il est sorti, avant finition
+  const [recipe, setRecipe] = useState<Recipe>(RECIPE_DEFAULTS)
+  const [advice, setAdvice] = useState<Advice | null>(null)
+  const [aiNote, setAiNote] = useState('')
+  const [refined, setRefined] = useState('')
 
   useEffect(() => { autoConnectKinect() }, [])
 
@@ -126,7 +133,15 @@ export function KinectStudio() {
     mesh.visible = false; world.add(mesh)
     // Le capteur lui-même : une petite barre à l'origine.
     world.add(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.06), new THREE.MeshBasicMaterial({ color: 0x35e0c8, wireframe: true, transparent: true, opacity: 0.5 })))
-    three.current = { mesh, cloud }
+    // Ce que le modèle verra : la vue 3D telle qu'elle est affichée, réduite à 1024 px, en JPEG (base64 sans en-tête).
+    const shot = () => {
+      renderer.render(scene, camera)
+      const src = renderer.domElement, k = Math.min(1, 1024 / Math.max(src.width, src.height)), c = document.createElement('canvas')
+      c.width = Math.max(1, Math.round(src.width * k)); c.height = Math.max(1, Math.round(src.height * k))
+      c.getContext('2d')!.drawImage(src, 0, 0, c.width, c.height)
+      return c.toDataURL('image/jpeg', 0.85).split(',')[1] ?? ''
+    }
+    three.current = { mesh, cloud, shot }
 
     const g2 = inset.getContext('2d')!
     let img = g2.createImageData(320, 240)
@@ -218,12 +233,14 @@ export function KinectStudio() {
   }, [])
 
   // ---------- scan : la capture est gardée, le maillage est refait quand un réglage change ----------
-  const show = (r: Mesh, empty: string) => {
+  /** Affiche un maillage. `fresh` = un nouveau scan (il devient le point de départ de la finition), sinon le résultat d'une finition. */
+  const show = (r: Mesh, empty: string, fresh: 'vue' | 'autour' | false) => {
     const t = three.current
     if (!t) return
+    if (fresh) { raw.current = { mesh: r, around: fresh === 'autour' }; setAdvice(null); setAiNote(''); setRefined('') }
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.BufferAttribute(r.positions, 3))
-    if (r.colors) { for (let i = 0; i < r.colors.length; i++) r.colors[i] = LIN[Math.round(r.colors[i] * 255)]; g.setAttribute('color', new THREE.BufferAttribute(r.colors, 3)) }
+    if (r.colors) g.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(r.colors, (c) => LIN[Math.max(0, Math.min(255, Math.round(c * 255)))]), 3))
     g.setIndex(new THREE.BufferAttribute(r.indices, 1))
     g.computeVertexNormals(); g.computeBoundingBox()
     t.mesh.geometry.dispose(); t.mesh.geometry = g
@@ -232,7 +249,7 @@ export function KinectStudio() {
     const s = g.boundingBox!.getSize(new THREE.Vector3())
     setScanInfo(r.indices.length ? `${(r.positions.length / 3).toLocaleString('fr')} sommets, ${(r.indices.length / 3).toLocaleString('fr')} triangles, ${Math.round(s.x * 1000)} × ${Math.round(s.y * 1000)} × ${Math.round(s.z * 1000)} mm` : empty)
   }
-  useEffect(() => { if (snap) show(meshFromDepth(snap, scan, k.focal), 'Rien entre ces deux distances : élargir la plage.') }, [snap, scan, k.focal])
+  useEffect(() => { if (snap) show(meshFromDepth(snap, scan, k.focal), 'Rien entre ces deux distances : élargir la plage.', 'vue') }, [snap, scan, k.focal])
 
   // Scan autour d'un objet : le pont reconstruit, l'atelier ne fait que demander le maillage à la fin.
   const finishAround = async () => {
@@ -240,8 +257,37 @@ export function KinectStudio() {
     const r = await requestFusionMesh(meshStep)
     setBusy(false)
     if (!r) { setNote("Le pont n'a pas renvoyé de maillage."); return }
-    setNote(''); setSnap(null); show(r, "Rien : le cube est vide. Viser l'objet à la distance réglée, puis recommencer."); setShowScan(true); stopFusion()
+    setNote(''); setSnap(null); show(r, "Rien : le cube est vide. Viser l'objet à la distance réglée, puis recommencer.", 'autour'); setShowScan(true); stopFusion()
   }
+
+  // ---------- assistant de finition : le modèle reconnaît et règle la recette, le calcul se fait ici ----------
+  const recognise = async () => {
+    const t = three.current, src = raw.current
+    if (!t || !src) return
+    setBusy(true); setAiNote('Le modèle regarde le scan…')
+    const stats = meshStats(src.mesh)
+    try {
+      const a = await askAdvice(t.shot(), stats, src.around)
+      setAdvice(a); setRecipe(a.recette); setAiNote('')
+    } catch (e: any) {
+      setAdvice(null); setRecipe(localAdvice(stats))
+      setAiNote(`IA indisponible (${e?.message ?? e}) : recette réglée d'après les seules mesures, sans reconnaissance.`)
+    }
+    setBusy(false)
+  }
+  const applyRecipe = () => {
+    const src = raw.current
+    if (!src) return
+    setBusy(true)
+    setTimeout(() => {   // laisser l'écran afficher « calcul… » avant de bloquer
+      // ponytail: calcul dans le fil d'affichage (une à deux secondes pour 500 000 triangles) ; le passer dans un worker si les scans grossissent
+      const t0 = performance.now(), out = refine(src.mesh, recipe), s = meshStats(out)
+      show(out, 'Il ne reste rien après cette finition : décocher le retrait du support.', false)
+      setRefined(`Après finition : ${s.pieces} pièce${s.pieces > 1 ? 's' : ''}, ${s.holes ? `${s.holes} trou${s.holes > 1 ? 's' : ''} encore ouvert${s.holes > 1 ? 's' : ''}` : 'fermé, sans trou'} (${Math.round(performance.now() - t0)} ms)`)
+      setShowScan(true); setBusy(false)
+    }, 30)
+  }
+  const backToRaw = () => { const src = raw.current; if (src) { show(src.mesh, '', false); setRefined('') } }
 
   const capture = async () => {
     setBusy(true); setNote('Capture : ne pas bouger…')
@@ -372,6 +418,36 @@ export function KinectStudio() {
                 {(['ply', 'stl', 'glb'] as const).map((e) => <button key={e} onClick={() => exportScan(e)} disabled={scanInfo.startsWith('Rien')} style={btn}>.{e}</button>)}
               </div>
               <p style={hint}>PLY et GLB gardent les couleurs. STL et PLY en millimètres. Le fichier s'ouvre dans l'atelier Sculpture (« Importer un objet 3D »).</p>
+              <div style={{ borderTop: '1px dashed rgba(255,255,255,0.2)', marginTop: 10, paddingTop: 8 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#fff' }}>Assistant de finition</div>
+                <button onClick={recognise} disabled={busy || scanInfo.startsWith('Rien')} style={{ ...btn, marginTop: 6 }}>{busy ? '…' : 'Reconnaître et conseiller (IA)'}</button>
+                <p style={hint}>Envoie l'image de la vue 3D affichée au modèle Claude, par la clé du studio. Il dit ce que c'est, ce qui manque, et règle la recette ci-dessous. Tourner la vue pour bien montrer l'objet avant de cliquer.</p>
+                {aiNote && <div role="status" style={{ ...hint, color: '#ffd200' }}>{aiNote}</div>}
+                {advice && <div style={{ fontSize: 11, lineHeight: 1.45, background: 'rgba(53,224,200,0.08)', border: '1px solid rgba(53,224,200,0.3)', borderRadius: 8, padding: 8, margin: '6px 0' }}>
+                  <div style={{ color: '#fff', fontWeight: 600, fontSize: 13 }}>{advice.nom}</div>
+                  <div style={{ color: '#9a9aa5' }}>{[advice.categorie, `sûr à ${Math.round(advice.confiance * 100)} %`, advice.symetrie === 'gauche-droite' ? 'symétrique gauche-droite' : advice.symetrie === 'revolution' ? 'forme tournée' : ''].filter(Boolean).join(' · ')}</div>
+                  {advice.description && <div style={{ marginTop: 4 }}>{advice.description}</div>}
+                  {advice.manque && <div style={{ marginTop: 4 }}><span style={{ color: '#ffb86b' }}>Ce qui manque : </span>{advice.manque}</div>}
+                  {advice.conseil && <div style={{ marginTop: 4 }}><span style={{ color: '#7ddc9a' }}>Pour un meilleur scan : </span>{advice.conseil}</div>}
+                </div>}
+                <Check label="Retirer le support (mur, table, sol)" checked={recipe.support} onChange={(v) => setRecipe({ ...recipe, support: v })} />
+                <Check label="Retirer les débris flottants" checked={recipe.debris} onChange={(v) => setRecipe({ ...recipe, debris: v })} />
+                <Slider label="Lissage" value={recipe.smooth} min={0} max={3} onChange={(v) => setRecipe({ ...recipe, smooth: v })} />
+                <label style={{ fontSize: 11, color: '#aaa', display: 'block', marginTop: 8 }}>Parties manquantes
+                  <select value={recipe.holes} onChange={(e) => setRecipe({ ...recipe, holes: e.target.value as Holes })} style={{ ...btn, fontWeight: 400, marginTop: 3 }}>
+                    <option value="aucun">Ne rien boucher</option>
+                    <option value="petits">Boucher les petits manques</option>
+                    <option value="tous">Tout fermer (dos plat, objet imprimable)</option>
+                  </select>
+                </label>
+                <Slider label="Alléger vers (0 = garder tout)" value={Math.round(recipe.target / 1000)} min={0} max={300} step={10} unit=" k triangles" onChange={(v) => setRecipe({ ...recipe, target: v * 1000 })} />
+                <button onClick={applyRecipe} disabled={busy || !raw.current} style={{ ...btn, background: ACCENT, color: '#000', marginTop: 6 }}>{busy ? 'Calcul…' : 'Appliquer la finition'}</button>
+                {refined && <>
+                  <div role="status" style={{ ...hint, color: '#7ddc9a' }}>{refined}</div>
+                  <button onClick={backToRaw} disabled={busy} style={btn}>Revenir au scan brut</button>
+                </>}
+                <p style={hint}>La finition est un calcul fait ici, à partir du scan brut à chaque fois. Elle bouche et ferme ; elle n'invente pas la forme d'une partie que le capteur n'a jamais vue.</p>
+              </div>
             </>}
           </Section>
         </div>
