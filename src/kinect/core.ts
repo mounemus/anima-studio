@@ -8,7 +8,10 @@ export interface DepthFrame { kind: 1 | 2; w: number; h: number; n: number; dept
 
 /** [x, y, z, état (0 perdu, 1 déduit, 2 suivi), u, v] — u, v de 0 à 1 dans l'image de profondeur. */
 export type Joint = [number, number, number, number, number, number]
-export interface Person { i: number; id: number; k: number; p: [number, number, number]; j?: Joint[] }
+/** Main selon Kinect Interaction : [main (1 gauche, 2 droite), suivie, active (levée dans la zone), x, y (0..1 dans la zone
+ *  confortable devant le corps, 0 = à gauche de la personne et en haut), poussée 0..1, fermée, pressée, principale]. */
+export type HandPtr = [number, number, number, number, number, number, number, number, number]
+export interface Person { i: number; id: number; k: number; p: [number, number, number]; j?: Joint[]; h?: HandPtr[] }
 
 export const J = { hip: 0, spine: 1, neck: 2, head: 3, shoulderL: 4, elbowL: 5, wristL: 6, handL: 7, shoulderR: 8, elbowR: 9, wristR: 10, handR: 11, hipL: 12, kneeL: 13, ankleL: 14, footL: 15, hipR: 16, kneeR: 17, ankleR: 18, footR: 19 } as const
 export const BONES: [number, number][] = [[0, 1], [1, 2], [2, 3], [2, 4], [4, 5], [5, 6], [6, 7], [2, 8], [8, 9], [9, 10], [10, 11], [0, 12], [12, 13], [13, 14], [14, 15], [0, 16], [16, 17], [17, 18], [18, 19]]
@@ -48,6 +51,7 @@ export function parsePeople(m: any): Person[] {
   if (!m || !Array.isArray(m.people)) return []
   const num = (a: any, n: number) => Array.isArray(a) && a.length >= n && a.every((x) => Number.isFinite(x))
   return m.people.filter((p: any) => p && num(p.p, 3) && (!p.j || (Array.isArray(p.j) && p.j.length === 20 && p.j.every((j: any) => num(j, 6))))).slice(0, 6)
+    .map((p: any) => (p.h === undefined || (Array.isArray(p.h) && p.h.length <= 2 && p.h.every((h: any) => num(h, 9))) ? p : { ...p, h: undefined }))   // des mains mal formées : on garde la personne, sans mains
 }
 
 /** Pixel (u, v) + profondeur en mm -> point 3D en mètres, écrit dans `out` à partir de `o`. */

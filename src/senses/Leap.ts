@@ -16,6 +16,7 @@
  * connecté, sinon le modèle caméra.
  */
 import { useSyncExternalStore } from 'react'
+import { kinectHands } from '../kinect/link'
 
 export interface V3 { x: number; y: number; z: number }
 export interface LeapHand {
@@ -440,7 +441,7 @@ export interface HandClock { t: number; seq: number }
 export const handClock = (): HandClock => ({ t: -1, seq: -1 })
 
 /** Mains de la trame courante, ou `null` s'il n'y a rien de neuf depuis le dernier appel.
- *  Leap connecté → trames du capteur ; sinon → modèle MediaPipe sur la vidéo. */
+ *  Leap connecté → trames du capteur ; sinon Kinect, s'il fournit des mains ; sinon → modèle MediaPipe sur la vidéo. */
 export function pollHands(video: HTMLVideoElement | null, model: any, clock: HandClock): HandFrame | null {
   if (leapConnected()) {
     leapAutoCalibrate(video, model, clock)
@@ -448,6 +449,9 @@ export function pollHands(video: HTMLVideoElement | null, model: any, clock: Han
     clock.seq = S.seq
     return leapFrame()
   }
+  // Kinect relié avec quelqu'un devant lui : ses mains (levée = curseur, fermée = pince) remplacent la caméra.
+  const far = kinectHands(clock, screenAspect())
+  if (far !== undefined) return far
   if (!model || !video || video.readyState < 2 || video.currentTime === clock.t) return null
   clock.t = video.currentTime
   return model.recognizeForVideo ? model.recognizeForVideo(video, performance.now()) : model.detectForVideo(video, performance.now())

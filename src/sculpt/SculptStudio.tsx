@@ -27,6 +27,7 @@ import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, ORG_PRESETS, reliefCou
 import { textToOrganic, sanitiseOrganic, sanitiseLook, organicApiError, ORG_AI_HINTS, PALETTES, type OrgLook } from './organicAI'
 import { paletteColors } from './shade'
 import { importFile, geomToData, dataToGeom, IMPORT_ACCEPT, type MeshData } from '../morpho/imports'
+import { takeScan } from '../kinect/handoff'
 import { type FinishStats } from './finish'
 import { makeProject, saveProject, loadProject, listProjects, deleteProject, projectToBlob, projectFromFile, type SculptProject, type ProjectMeta } from './project'
 
@@ -204,6 +205,8 @@ export function SculptStudio() {
       setStatus(`${name} importé — traité en organique paramétrique.`)
     } catch (e) { setStatus(`Import impossible : ${(e as Error).message}`) }
   }
+  // Un scan envoyé par l'atelier Kinect (« Ouvrir dans Sculpture ») : on l'importe à l'ouverture, comme un fichier choisi.
+  useEffect(() => { const f = takeScan(); if (f) void onImport(f) }, [])   // eslint-disable-line react-hooks/exhaustive-deps
   const setOrgP = <K extends keyof OrganicParams>(k: K, v: OrganicParams[K]) => setOrg((o) => ({ ...o, [k]: v }))
   if (import.meta.env.DEV) (window as unknown as { __sculpt: unknown }).__sculpt = { org, setOrg, orgStats, orgTris, orgBusy }
 

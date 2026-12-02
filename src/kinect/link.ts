@@ -9,6 +9,8 @@
 import { useSyncExternalStore } from 'react'
 import { senseBus } from '../senses/SenseBus'
 import { createMask, type SilhouetteMask } from '../engine/Obstacles'
+import { handFrame } from './hands'
+import type { HandFrame } from '../senses/Leap'
 import { parseFrame, parsePreview, parseMesh, parsePeople, fillMask, toPose, toScreen, MASK_DEFAULTS, FOCAL, J, type DepthFrame, type Person, type MaskOpts, type Mesh } from './core'
 
 export interface KinectSettings {
@@ -16,9 +18,10 @@ export interface KinectSettings {
   auto: boolean         // se relier tout seul à l'ouverture
   color: boolean        // demander la couleur de chaque point
   feedPose: boolean; feedMask: boolean; feedHand: boolean   // ce qui part vers le studio principal
+  hands: boolean        // les mains du Kinect remplacent la caméra dans les ateliers (main fermée = pince)
   mask: MaskOpts
 }
-export const KINECT_DEFAULTS: KinectSettings = { url: 'ws://127.0.0.1:8187', auto: false, color: false, feedPose: true, feedMask: true, feedHand: false, mask: MASK_DEFAULTS }
+export const KINECT_DEFAULTS: KinectSettings = { url: 'ws://127.0.0.1:8187', auto: false, color: false, feedPose: true, feedMask: true, feedHand: false, hands: true, mask: MASK_DEFAULTS }
 const KEY = 'digiart:kinect'
 
 function load(): KinectSettings {
@@ -32,16 +35,17 @@ export type KinectStatus = 'off' | 'connecting' | 'on' | 'error'
 /** Scan autour d'un objet (Kinect Fusion dans le pont) : `ok` = le capteur sait où il est, `frames` = images versées dans le cube, `mm` = taille d'un voxel. */
 export interface FusionState { on: boolean; ok: boolean; frames: number; lost: number; mm: number; gpu: string; error: string }
 const NO_FUSION: FusionState = { on: false, ok: false, frames: 0, lost: 0, mm: 0, gpu: '', error: '' }
-export interface KinectView { status: KinectStatus; message: string; sensor: string; sim: boolean; live: boolean; tilt: number; seated: boolean; focal: number; settings: KinectSettings; hasBg: boolean; fusion: FusionState }
+export interface KinectView { status: KinectStatus; message: string; sensor: string; sim: boolean; live: boolean; tilt: number; seated: boolean; focal: number; settings: KinectSettings; hasBg: boolean; fusion: FusionState
+  who: number; inZone: number; grip: boolean }   // personnes suivies, mains levées dans la zone, le pont sait-il reconnaître la main fermée
 
-let view: KinectView = { status: 'off', message: '', sensor: '', sim: false, live: false, tilt: 0, seated: false, focal: FOCAL, settings: load(), hasBg: false, fusion: NO_FUSION }
+let view: KinectView = { status: 'off', message: '', sensor: '', sim: false, live: false, tilt: 0, seated: false, focal: FOCAL, settings: load(), hasBg: false, fusion: NO_FUSION, who: 0, inZone: 0, grip: false }
 const subs = new Set<() => void>()
 const publish = (patch: Partial<KinectView>) => { view = { ...view, ...patch }; subs.forEach((f) => f()) }
 export const useKinect = () => useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f) } }, () => view)
 export const kinectView = () => view
 
 /** Dernières données reçues. `seq` change à chaque image : une boucle d'affichage s'en sert pour ne redessiner que du neuf. */
-export const kinect = { frame: null as DepthFrame | null, seq: 0, people: [] as Person[], floor: [0, 1, 0, 0], at: 0, bg: null as Uint16Array | null, preview: null as { w: number; h: number; rgb: Uint8Array } | null, previewSeq: 0 }
+export const kinect = { frame: null as DepthFrame | null, seq: 0, people: [] as Person[], floor: [0, 1, 0, 0], at: 0, bodySeq: 0, bg: null as Uint16Array | null, preview: null as { w: number; h: number; rgb: Uint8Array } | null, previewSeq: 0 }
 
 const S = { ws: null as WebSocket | null, watch: 0 as any, snaps: [] as ((f: DepthFrame | null) => void)[], meshes: [] as ((m: Mesh | null) => void)[], fedPose: false, fedHand: false }
 const mask = createMask(192, 192)
@@ -107,6 +111,17 @@ export function requestFusionMesh(step = 1): Promise<Mesh | null> {
   })
 }
 
+/**
+ * Mains pour les ateliers (appelée par `pollHands`). `undefined` : le Kinect ne fournit pas de mains en ce moment,
+ * l'atelier garde sa caméra. `null` : rien de neuf depuis le dernier appel. Sinon la trame, vide si personne ne lève la main.
+ */
+export function kinectHands(clock: { seq: number }, aspect: number): HandFrame | null | undefined {
+  if (!view.settings.hands || !live() || !view.grip) return undefined
+  if (clock.seq === kinect.bodySeq) return null
+  clock.seq = kinect.bodySeq
+  return handFrame(kinect.people, aspect)
+}
+
 function feed() {
   const s = view.settings, f = kinect.frame
   if (s.feedMask && f) fillMask(mask.data, mask.w, mask.h, f, s.mask, kinect.bg)
@@ -149,7 +164,10 @@ function onMessage(e: MessageEvent) {
       if (sensor !== view.sensor || !!m.sim !== view.sim || !!m.live !== view.live || m.tilt !== view.tilt || !!m.seated !== view.seated || focal !== view.focal)
         publish({ sensor, sim: !!m.sim, live: !!m.live, tilt: Number(m.tilt) || 0, seated: !!m.seated, focal, message: advice(sensor) })
     } else if (m?.t === 'body') {
-      kinect.people = parsePeople(m)
+      kinect.people = parsePeople(m); kinect.bodySeq++
+      let who = 0, inZone = 0, grip = view.grip
+      for (const p of kinect.people) { if (p.j) who++; if (p.h) { grip = true; for (const h of p.h) if (h[1] && h[2]) inZone++ } }
+      if (who !== view.who || inZone !== view.inZone || grip !== view.grip) publish({ who, inZone, grip })
       if (Array.isArray(m.floor) && m.floor.length === 4) kinect.floor = m.floor
     }
     return
@@ -172,7 +190,7 @@ export function disconnectKinect(message = '', status: KinectStatus = 'off') {
   unfeed()
   kinect.frame = null; kinect.people = []
   kinect.preview = null
-  publish({ status, message, live: false, sensor: '', fusion: NO_FUSION })
+  publish({ status, message, live: false, sensor: '', fusion: NO_FUSION, who: 0, inZone: 0, grip: false })
 }
 
 export function connectKinect() {

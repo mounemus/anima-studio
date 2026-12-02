@@ -7,6 +7,7 @@
 import { useState } from 'react'
 import { Hand } from 'lucide-react'
 import { useLeap, connectLeap, turnLeapOff, setLeapSettings, resetLeapCal, LEAP_DEFAULTS } from '../senses/Leap'
+import { KinectHands } from '../kinect/KinectHands'
 
 export function LeapToggle({ accent = '#00f0ff', compact = false }: { accent?: string; compact?: boolean }) {
   const { status, message, settings, fit, note } = useLeap()
@@ -27,6 +28,7 @@ export function LeapToggle({ accent = '#00f0ff', compact = false }: { accent?: s
   const input: React.CSSProperties = { width: '100%', boxSizing: 'border-box', background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', padding: 6, borderRadius: 6, fontSize: 12 }
   const label: React.CSSProperties = { fontSize: 10, color: '#aaa', margin: '8px 0 3px', display: 'block' }
   return (
+    <>
     <div style={box}>
       <div style={{ display: 'flex', gap: 6 }}>
         <button onClick={toggle} aria-pressed={on} style={{ ...input, flex: 1, cursor: 'pointer', fontWeight: 600, fontSize: 13, padding: 8, background: on ? accent : 'rgba(255,255,255,0.1)', color: on ? '#000' : '#fff' }}>
@@ -82,5 +84,7 @@ export function LeapToggle({ accent = '#00f0ff', compact = false }: { accent?: s
         </div>
       )}
     </div>
+    <KinectHands accent={accent} />
+    </>
   )
 }

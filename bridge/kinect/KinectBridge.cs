@@ -6,6 +6,8 @@
 //           genre 1 = direct (320 x 240), genre 2 = capture demandée (640 x 480, moyenne de plusieurs images).
 //           genre 3 = maillage du scan autour d'un objet : [3, 1, 0, 0, sommets u32, triangles u32, 0] puis positions f32 x 3, indices u32 x 3, RVB
 //           genre 4 = aperçu de ce scan, 320 x 240 : [4, 1, largeur u16, hauteur u16...] puis RVB.
+//           dans "body", par personne, "h" = ses mains selon Kinect Interaction (Developer Toolkit 1.8) :
+//           [main (1 gauche, 2 droite), suivie, active, x, y (0..1 dans la zone confortable devant le corps), poussée 0..1, fermée, pressée, principale]
 //   texte  {"t":"fusion"...}  état du scan autour d'un objet (Kinect Fusion, Developer Toolkit 1.8)
 // Commandes reçues : {"cmd":"tilt","angle":-27..27} {"cmd":"opts","color":bool,"seated":bool} {"cmd":"snap","frames":1..60}
 //                    {"cmd":"fusion","on":bool,"size":m,"vox":256|384|512,"dist":m} {"cmd":"mesh","step":1..4}
@@ -24,6 +26,9 @@ using System.Web.Script.Serialization;
 using Microsoft.Kinect;
 #if FUSION
 using Microsoft.Kinect.Toolkit.Fusion;
+#endif
+#if INTERACT
+using Microsoft.Kinect.Toolkit.Interaction;
 #endif
 
 class Client {
@@ -219,6 +224,7 @@ static class Bridge {
         k.SkeletonStream.TrackingMode = seated ? SkeletonTrackingMode.Seated : SkeletonTrackingMode.Default;
         k.Start();
         sensor = k;
+        InteractStart(k);
         try { tilt = k.ElevationAngle; } catch { }
         try {   // la focale et le sens de l'image, mesurés sur le capteur lui-même
           var a = k.CoordinateMapper.MapSkeletonPointToDepthPoint(new SkeletonPoint { X = -0.5f, Y = 0, Z = 2 }, DFMT);
@@ -232,6 +238,7 @@ static class Bridge {
 
   static void DropSensor(string why) {
     var k = sensor; sensor = null; haveColor = false;
+    InteractStop();
     if (k == null) return;
     try { k.Stop(); } catch { }
     if (why != null) { sensorStatus = why; Console.WriteLine("Capteur perdu : " + why); Broadcast(StateJson()); }
@@ -261,13 +268,14 @@ static class Bridge {
     using (var d = k.DepthStream.OpenNextFrame(200)) {
       if (d == null) return false;
       d.CopyPixelDataTo(raw);
-      if (color) d.CopyDepthImagePixelDataTo(dpix);
+      if (color || interacting) d.CopyDepthImagePixelDataTo(dpix);
+      InteractDepth(d.Timestamp);
       // Hors de portée, le capteur rend des codes (4095 = trop loin, 8191 = inconnu), pas des distances : on les efface.
       int lo = d.MinDepth, hi = d.MaxDepth;
       for (int i = 0; i < N; i++) { int mm = (ushort)raw[i] >> 3; if (mm < lo || mm > hi) raw[i] &= 7; }
     }
     using (var s = k.SkeletonStream.OpenNextFrame(0)) {
-      if (s != null) { s.CopySkeletonDataTo(skels); bodyJson = BodyJson(k.CoordinateMapper, s.FloorClipPlane); }
+      if (s != null) { s.CopySkeletonDataTo(skels); InteractSkeleton(k, s.Timestamp); bodyJson = BodyJson(k.CoordinateMapper, s.FloorClipPlane); }
     }
     if (color) {
       using (var c = k.ColorStream.OpenNextFrame(0)) { if (c != null) { c.CopyPixelDataTo(bgra); haveColor = true; } }
@@ -300,6 +308,8 @@ static class Bridge {
         }
         sb.Append(']');
       }
+      string hj;
+      if (handJson.TryGetValue(s.TrackingId, out hj) && hj.Length > 0) sb.Append(",\"h\":[").Append(hj).Append(']');
       sb.Append('}');
     }
     return sb.Append("]}").ToString();
@@ -339,7 +349,10 @@ static class Bridge {
       sb.Append('[').Append(Fl(sj[j * 3])).Append(',').Append(Fl(sj[j * 3 + 1])).Append(',').Append(Fl(z)).Append(",2,")
         .Append(Fl((W / 2 + sj[j * 3] * F / z) / W)).Append(',').Append(Fl((H / 2 - sj[j * 3 + 1] * F / z) / H)).Append(']');
     }
-    bodyJson = sb.Append("]}]}").ToString();
+    // La main droite simulée : dans la zone, fermée deux secondes sur quatre.
+    float hx = Math.Max(0, Math.Min(1, 0.5f + (sj[33] - sj[24] - 0.15f) / 0.5f)), hy = Math.Max(0, Math.Min(1, 0.5f - (sj[34] - sj[25]) / 0.5f));
+    sb.Append("],\"h\":[[2,1,1,").Append(Fl(hx)).Append(',').Append(Fl(hy)).Append(",0,").Append((int)(t / 2) % 2).Append(",0,1]]");
+    bodyJson = sb.Append("}]}").ToString();
     return true;
   }
 
@@ -355,6 +368,74 @@ static class Bridge {
         if (mm < ((ushort)raw[i] >> 3)) raw[i] = (short)((mm << 3) | 1);
       }
   }
+
+  // ---------- mains : fermée, poussée, placée dans la zone confortable devant le corps (Kinect Interaction) ----------
+  // Le Kinect v1 ne voit pas les doigts ; cette bibliothèque de Microsoft reconnaît la main qui se ferme et celle
+  // qui avance, et rapporte chaque main à une zone devant l'épaule : on pointe sans marcher ni tendre le bras.
+
+  static bool interacting;
+  static readonly Dictionary<int, string> handJson = new Dictionary<int, string>();
+
+#if INTERACT
+  class Anywhere : IInteractionClient {   // tout l'écran se saisit et se presse : c'est l'atelier qui décide quoi en faire
+    public InteractionInfo GetInteractionInfoAtLocation(int skeletonTrackingId, InteractionHandType handType, double x, double y) {
+      return new InteractionInfo { IsGripTarget = true, IsPressTarget = true, PressTargetControlId = 1, PressAttractionPointX = x, PressAttractionPointY = y };
+    }
+  }
+  static InteractionStream istream;
+  static readonly UserInfo[] users = new UserInfo[6];
+  static readonly Dictionary<int, bool> gripped = new Dictionary<int, bool>();
+  static bool interactWarned;
+
+  static void InteractStart(KinectSensor k) {
+    try { istream = new InteractionStream(k, new Anywhere()); interacting = true; }
+    catch (Exception e) { Console.WriteLine("Mains fermées indisponibles : " + e.Message); istream = null; interacting = false; }
+  }
+  static void InteractStop() {
+    interacting = false; handJson.Clear(); gripped.Clear();
+    var i = istream; istream = null;
+    if (i != null) try { i.Dispose(); } catch { }
+  }
+  static void InteractDepth(long ts) {
+    if (istream == null) return;
+    try { istream.ProcessDepth(dpix, ts); } catch (Exception e) { InteractWarn(e); }
+  }
+  static void InteractWarn(Exception e) { if (!interactWarned) { interactWarned = true; Console.WriteLine("\rMains fermées : " + e.Message); } }
+
+  static void InteractSkeleton(KinectSensor k, long ts) {
+    if (istream == null) return;
+    try {
+      istream.ProcessSkeleton(skels, k.AccelerometerGetCurrentReading(), ts);
+      using (var f = istream.OpenNextFrame(0)) {
+        if (f == null) return;   // pas de nouvelle lecture : on garde les mains de l'image précédente
+        f.CopyInteractionDataTo(users);
+      }
+      handJson.Clear();
+      foreach (var u in users) {
+        if (u == null || u.SkeletonTrackingId == 0) continue;
+        var sb = new StringBuilder();
+        foreach (var h in u.HandPointers) {
+          if (h.HandType == InteractionHandType.None) continue;
+          int key = u.SkeletonTrackingId * 4 + (int)h.HandType;
+          // « Grip » et « GripRelease » ne sont dits qu'une fois : l'état se garde ici.
+          if (h.HandEventType == InteractionHandEventType.Grip) gripped[key] = true;
+          else if (h.HandEventType == InteractionHandEventType.GripRelease || !h.IsTracked) gripped[key] = false;
+          bool g; gripped.TryGetValue(key, out g);
+          if (sb.Length > 0) sb.Append(',');
+          sb.Append('[').Append((int)h.HandType).Append(',').Append(h.IsTracked ? 1 : 0).Append(',').Append(h.IsActive ? 1 : 0).Append(',')
+            .Append(Fl((float)h.X)).Append(',').Append(Fl((float)h.Y)).Append(',').Append(Fl((float)h.PressExtent)).Append(',')
+            .Append(g ? 1 : 0).Append(',').Append(h.IsPressed ? 1 : 0).Append(',').Append(h.IsPrimaryForUser ? 1 : 0).Append(']');
+        }
+        handJson[u.SkeletonTrackingId] = sb.ToString();
+      }
+    } catch (Exception e) { InteractWarn(e); }
+  }
+#else
+  static void InteractStart(KinectSensor k) { }
+  static void InteractStop() { }
+  static void InteractDepth(long ts) { }
+  static void InteractSkeleton(KinectSensor k, long ts) { }
+#endif
 
   // ---------- scan autour d'un objet, capteur tenu à la main (Kinect Fusion) ----------
   // Le capteur verse chaque image de profondeur dans un cube de voxels fixe dans la pièce, et retrouve

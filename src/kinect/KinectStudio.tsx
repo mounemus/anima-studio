@@ -5,7 +5,8 @@
  * Les données viennent du pont local (`bridge/kinect/lancer.cmd`) par `link.ts`.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { giveScan } from './handoff'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
@@ -67,7 +68,7 @@ const Section = ({ title, children, open = false }: { title: string; children: R
 )
 
 export function KinectStudio() {
-  const k = useKinect()
+  const k = useKinect(), navigate = useNavigate()
   const { settings } = k, m = settings.mask
   const mountRef = useRef<HTMLDivElement>(null), insetRef = useRef<HTMLCanvasElement>(null), fusionRef = useRef<HTMLCanvasElement>(null)
   const [panelOpen, setPanelOpen] = useState(true)
@@ -309,6 +310,17 @@ export function KinectStudio() {
     else new GLTFExporter().parse(obj, (res) => save(res as ArrayBuffer, 'glb'), (e) => setNote(`Export refusé : ${e}`), { binary: true })
   }
 
+  /** Le scan affiché (fini ou brut) part dans l'atelier Sculpture, qui l'importe comme un fichier .glb. */
+  const toSculpt = () => {
+    const src = three.current?.mesh.geometry
+    if (!src?.index?.count) return
+    const g = src.clone()
+    g.computeBoundingBox(); const c = g.boundingBox!.getCenter(new THREE.Vector3()); g.translate(-c.x, -c.y, -c.z)
+    new GLTFExporter().parse(new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: g.hasAttribute('color') })),
+      (res) => { giveScan(new File([res as ArrayBuffer], 'scan-kinect.glb', { type: 'model/gltf-binary' })); navigate('/sculpt') },
+      (e) => setNote(`Envoi refusé : ${e}`), { binary: true })
+  }
+
   const on = k.status === 'on', seeing = on && k.live
   const btn: React.CSSProperties = { width: '100%', boxSizing: 'border-box', background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', padding: 8, borderRadius: 6, cursor: 'pointer', fontWeight: 600, fontSize: 13, justifyContent: 'center' }
   const hint: React.CSSProperties = { fontSize: 11, lineHeight: 1.4, color: '#9a9aa5', margin: '6px 0' }
@@ -354,6 +366,8 @@ export function KinectStudio() {
             <Check label="Masque de présence (obstacle « silhouette », masques)" checked={settings.feedMask} onChange={(v) => setKinectSettings({ feedMask: v })} />
             <Check label="Posture du corps (33 jalons)" checked={settings.feedPose} onChange={(v) => setKinectSettings({ feedPose: v })} />
             <Check label="Main la plus avancée (sans pince : pas de doigts)" checked={settings.feedHand} onChange={(v) => setKinectSettings({ feedHand: v })} />
+            <Check label="Mains pour les autres ateliers (main fermée = pince)" checked={settings.hands} onChange={(v) => setKinectSettings({ hands: v })} />
+            <p style={hint}>Dans Sketch, Esquisse spatiale, Lutherie d'air, Mandala, Poterie et Sculpture : debout à 1,5–3 m, lever la main la transforme en curseur, la fermer pince (dessine, saisit), baisser le bras lâche. {k.grip ? `En ce moment : ${k.who} personne${k.who > 1 ? 's' : ''} suivie${k.who > 1 ? 's' : ''}, ${k.inZone} main${k.inZone > 1 ? 's' : ''} levée${k.inZone > 1 ? 's' : ''}.` : on && k.live ? 'Ce pont ne reconnaît pas encore la main fermée (Developer Toolkit 1.8 absent, ou personne vue).' : ''}</p>
             <label style={{ fontSize: 11, color: '#aaa', display: 'block', marginTop: 8 }}>Ce qui compte comme présence
               <select value={m.mode} onChange={(e) => setMaskOpts({ mode: e.target.value as MaskMode })} style={{ ...btn, fontWeight: 400, marginTop: 3 }}>
                 <option value="people">Les personnes reconnues</option>
@@ -417,7 +431,8 @@ export function KinectStudio() {
               <div style={{ display: 'flex', gap: 6 }}>
                 {(['ply', 'stl', 'glb'] as const).map((e) => <button key={e} onClick={() => exportScan(e)} disabled={scanInfo.startsWith('Rien')} style={btn}>.{e}</button>)}
               </div>
-              <p style={hint}>PLY et GLB gardent les couleurs. STL et PLY en millimètres. Le fichier s'ouvre dans l'atelier Sculpture (« Importer un objet 3D »).</p>
+              <button onClick={toSculpt} disabled={scanInfo.startsWith('Rien')} style={{ ...btn, marginTop: 6 }}>Ouvrir dans l'atelier Sculpture</button>
+              <p style={hint}>PLY et GLB gardent les couleurs. STL et PLY en millimètres. « Ouvrir dans l'atelier Sculpture » y envoie le scan affiché, sans fichier : il devient le corps d'une sculpture générative, ou la pâte à sculpter et à métamorphoser.</p>
               <div style={{ borderTop: '1px dashed rgba(255,255,255,0.2)', marginTop: 10, paddingTop: 8 }}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: '#fff' }}>Assistant de finition</div>
                 <button onClick={recognise} disabled={busy || scanInfo.startsWith('Rien')} style={{ ...btn, marginTop: 6 }}>{busy ? '…' : 'Reconnaître et conseiller (IA)'}</button>

@@ -25,7 +25,14 @@ if exist "%TK%Assemblies\Microsoft.Kinect.Toolkit.Fusion.dll" (
   copy /y "%TK%Redist\amd64\KinectFusion180_64.dll" . >nul
   set "FUS=/define:FUSION /r:Microsoft.Kinect.Toolkit.Fusion.dll"
 )
-"%CSC%" /nologo /optimize+ /platform:x64 /codepage:65001 /r:"%KDLL%" /r:System.Web.Extensions.dll %FUS% /out:KinectBridge.exe KinectBridge.cs
+rem Mains fermees et poussees : Kinect Interaction, livre avec le meme Toolkit (facultatif).
+set "INT="
+if exist "%TK%Assemblies\Microsoft.Kinect.Toolkit.Interaction.dll" (
+  copy /y "%TK%Assemblies\Microsoft.Kinect.Toolkit.Interaction.dll" . >nul
+  copy /y "%TK%Redist\amd64\KinectInteraction180_64.dll" . >nul
+  set "INT=/define:INTERACT /r:Microsoft.Kinect.Toolkit.Interaction.dll"
+)
+"%CSC%" /nologo /optimize+ /platform:x64 /codepage:65001 /r:"%KDLL%" /r:System.Web.Extensions.dll %FUS% %INT% /out:KinectBridge.exe KinectBridge.cs
 if errorlevel 1 (
   pause
   exit /b 1
