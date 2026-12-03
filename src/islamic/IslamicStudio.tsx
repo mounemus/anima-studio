@@ -41,7 +41,8 @@ const Check = ({ label, checked, onChange }: { label: string; checked: boolean; 
 function Pick<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
   return (
     <label style={{ fontSize: 11, color: '#aaa', display: 'block', marginTop: 8 }}>{label}
-      <select value={value} onChange={(e) => onChange(e.target.value as T)} style={field}>{options.map(([v, l]) => <option key={v} value={v} style={{ color: '#000' }}>{l}</option>)}</select>
+      {/* Liste déroulée : fond et texte fixés, sinon le navigateur met le texte de la page (clair) sur son fond ou l'inverse. */}
+      <select value={value} onChange={(e) => onChange(e.target.value as T)} style={{ ...field, colorScheme: 'dark' }}>{options.map(([v, l]) => <option key={v} value={v} style={{ color: '#f2f2f5', background: '#16171f' }}>{l}</option>)}</select>
     </label>
   )
 }
