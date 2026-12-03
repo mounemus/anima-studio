@@ -14,7 +14,7 @@
  * the generator into an invalid state (empty mesh, 10-minute resolution, negative
  * thickness…) nor inject anything but a colour into the page.
  */
-import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
+import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, PROFILE_POINTS, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
 import type { NoiseType } from '../morpho/fields'
 
 const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
@@ -78,6 +78,16 @@ export function sanitiseOrganic(raw: Partial<OrganicParams> | null | undefined):
   const lt = num(o.layerTwist); if (lt !== undefined) out.layerTwist = clamp(-2, 2, lt)
   const rf = num(o.ruffle); if (rf !== undefined) out.ruffle = clamp(0, 0.2, rf)
   const rc = num(o.ruffleCount); if (rc !== undefined) out.ruffleCount = Math.round(clamp(3, 16, rc))
+  // Profil sur mesure : exactement ses six rayons, ou rien.
+  if (Array.isArray(o.profile) && o.profile.length === PROFILE_POINTS && o.profile.every((v) => num(v) !== undefined)) out.profile = o.profile.map((v) => clamp(0.05, 0.8, v))
+  const ft = num(o.foot); if (ft !== undefined) out.foot = clamp(0, 0.12, ft)
+  const fs = num(o.footSize); if (fs !== undefined) out.footSize = clamp(0.3, 1, fs)
+  const cg = num(o.cellGutter); if (cg !== undefined) out.cellGutter = clamp(0.05, 0.6, cg)
+  const cc = num(o.cellCorner); if (cc !== undefined) out.cellCorner = clamp(0, 1, cc)
+  const cr = num(o.cellRot); if (cr !== undefined) out.cellRot = Math.round(clamp(0, 90, cr))
+  const cd = num(o.cellGrade); if (cd !== undefined) out.cellGrade = clamp(-1, 1, cd)
+  if (typeof o.cellStagger === 'boolean') out.cellStagger = o.cellStagger
+  if (typeof o.reliefSunk === 'boolean') out.reliefSunk = o.reliefSunk
   // Garde-fou de COMBINAISON : chaque valeur peut être dans ses bornes et l'ensemble
   // produire quand même du vide — des ouvertures plus larges que leur espacement se
   // rejoignent et sectionnent le corps entier. Le modèle ne peut pas anticiper cette
@@ -168,6 +178,19 @@ export function textToOrganic(prompt: string, seed = 0): { params: Partial<Organ
   if (has('hyphe', 'hyphae', 'subdivis', 'ramifi', 'nervures qui', 'cellules de plus en plus')) { p.pore = 'alveoles'; p.poreJitter = 1; p.poreGrade = has('vers le bas', 'vers le pied') ? -0.55 : 0.55; p.shell = p.shell || 0.03; p.rim = 0.05; p.poreCount = p.poreCount ?? 6; p.poreRows = p.poreRows ?? 4; p.poreSize = 0.28; p.blend = 0.014; p.mirror = false; why.push('cellules subdivisées') }
   if (has('double couche', 'deux couches', 'double paroi', 'deux parois', 'double peau', 'emboît', 'emboit')) { p.layers = 2; p.layerTwist = 1; p.shell = p.shell || 0.028; if (p.pore === undefined || p.pore === 'aucun') { p.pore = 'resille'; p.poreCount = 8; p.poreRows = 6; p.poreSize = 0.24; p.blend = 0.01 } p.mirror = false; why.push('deux parois emboîtées') }
   if (has('bord plein', 'lisière', 'lisiere', 'ourlet', 'bord net')) { p.rim = 0.07; why.push('lisière pleine') }
+  // — ce qui vient des outils de potier : profil tourné, pied, trame réglable, gravure —
+  const prof = (r: number[], what: string) => { p.form = 'profil'; p.profile = r; why.push(what) }
+  if (has('tulipe', 'tulip')) prof([0.18, 0.42, 0.46, 0.38, 0.42, 0.54], 'profil en tulipe')
+  else if (has('sablier', 'hourglass', 'diabolo')) prof([0.45, 0.3, 0.16, 0.16, 0.3, 0.45], 'profil en sablier')
+  else if (has('gobelet', 'tasse', 'mug', 'timbale', 'cylindre')) { prof([0.32, 0.34, 0.36, 0.38, 0.4, 0.42], 'gobelet tourné'); p.shell = p.shell || 0.035; p.open = 0.06 }
+  if (has('sur pied', 'piédouche', 'piedouche', 'talon', 'foot ring', 'pied annulaire', 'avec un pied')) { p.foot = 0.06; why.push('pied annulaire') }
+  if (has('trame', 'damier', 'quadrill', 'carreau', 'pastille', 'cabochon', 'pointe de diamant', 'pochoir', 'stencil', 'checker')) {
+    const square = has('damier', 'quadrill', 'carreau', 'carré', 'carre', 'checker'), diamond = has('pointe de diamant', 'losange', 'diamond')
+    p.cellCorner = square ? 0 : diamond ? 0.1 : 1; p.cellRot = diamond ? 45 : 0; p.cellGutter = 0.24; p.cellStagger = has('quinconce', 'brique', 'décalé', 'decale'); p.cellGrade = has('dégradé', 'degrade', 'gradient') ? 0.7 : 0; p.mirror = false
+    if (has('ajour', 'perc', 'perfor', 'trou', 'lampe', 'lanterne', 'claustra', 'pochoir', 'stencil')) { p.pore = 'trame'; p.relief = p.relief ?? 'aucun'; p.shell = p.shell || 0.03; p.poreCount = p.poreCount ?? 8; p.poreRows = p.poreRows ?? 6; p.blend = 0.01; why.push('trame percée') }
+    else { p.relief = 'trame'; p.pore = 'aucun'; p.reliefHeight = 0.05; p.reliefDensity = 0.35; p.reliefSize = has('pointe de diamant') ? 0 : 0.8; why.push('trame en relief') }
+  }
+  if (has('gravé', 'grave', 'en creux', 'estamp', 'engrav', 'incis')) { p.reliefSunk = true; if (!p.relief || isScatteredRelief(p.relief)) { p.relief = 'cannelures'; p.reliefHeight = 0.04; p.reliefDensity = 0.4; p.reliefSize = 0.5; p.pore = p.pore ?? 'aucun' } why.push('relief en creux') }
   if (has('volant', 'froufrou', 'festonn', 'ruffle', 'ondulé', 'ondule')) { p.ruffle = 0.1; p.ruffleCount = 7; p.shell = p.shell || 0.03; if (p.form !== 'anneau' && p.open === undefined) p.open = 0.4; why.push('bord à volants') }
 
   // — ouverture / lumière —
@@ -248,4 +271,6 @@ export function textToOrganic(prompt: string, seed = 0): { params: Partial<Organ
 }
 
 /** Vocabulary hint shown when nothing was recognised — so the box isn't a black one. */
-export const ORG_AI_HINTS = 'fleur mécanique · goutte · gourde · dôme · panneau · vase · totem · polypes · épines · rosettes · perles · écailles · cannelures · méandres · nid d\'abeille · résille · dentelle · os · corail · bracelet · hyphes · double paroi · bord plein · volants · lampe · torsadé · effilé · dense · aéré · turquoise · porcelaine · bleu · lilas'
+const isScatteredRelief = (r: OrgRelief) => r === 'polypes' || r === 'epines' || r === 'rosettes' || r === 'perles'
+
+export const ORG_AI_HINTS = 'fleur mécanique · goutte · gourde · dôme · panneau · vase · totem · polypes · épines · rosettes · perles · écailles · cannelures · méandres · nid d\'abeille · résille · dentelle · os · corail · bracelet · hyphes · double paroi · bord plein · volants · trame · damier · pastilles · pointe de diamant · gravé · sur pied · tulipe · sablier · gobelet · lampe · torsadé · effilé · dense · aéré · turquoise · porcelaine · bleu · lilas'

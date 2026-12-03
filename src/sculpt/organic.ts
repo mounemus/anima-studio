@@ -23,16 +23,18 @@ import {
 } from '../morpho/fields'
 import { flowerParts } from './flower'
 import { latticeRelief, isScattered, reliefCount, sampleSurface, plantElements, type OrgRelief } from './ornament'
+import { trame } from './trame'
 export { ORG_RELIEFS, reliefCount, isScattered, type OrgRelief } from './ornament'
 
 export const ORG_BOUND = 1.15
 
-export type OrgForm = 'ovoide' | 'colonne' | 'lyre' | 'tore' | 'ruban' | 'mesh' | 'goutte' | 'gourde' | 'dome' | 'dalle' | 'fleur' | 'anneau'
-export type OrgPore = 'aucun' | 'pores' | 'boucles' | 'lattice' | 'cellules' | 'grille' | 'alveoles' | 'resille'
+export type OrgForm = 'ovoide' | 'colonne' | 'lyre' | 'tore' | 'ruban' | 'mesh' | 'goutte' | 'gourde' | 'dome' | 'dalle' | 'fleur' | 'anneau' | 'profil'
+export type OrgPore = 'aucun' | 'pores' | 'boucles' | 'lattice' | 'cellules' | 'grille' | 'alveoles' | 'resille' | 'trame'
 
 export const ORG_FORMS: { kind: OrgForm; label: string }[] = [
   { kind: 'mesh', label: '📥 Ma forme (sculptée / importée)' },
   { kind: 'fleur', label: '🌺 Fleur mécanique (rubans, étamines, roue)' },
+  { kind: 'profil', label: '✏️ Profil sur mesure (tourné)' },
   { kind: 'lyre', label: '🏺 Lyre (bulbe · taille · bulbe)' },
   { kind: 'ovoide', label: '🥚 Ovoïde' },
   { kind: 'goutte', label: '💧 Goutte (ronde en bas, pointue en haut)' },
@@ -47,6 +49,7 @@ export const ORG_FORMS: { kind: OrgForm; label: string }[] = [
 export const ORG_PORES: { kind: OrgPore; label: string }[] = [
   { kind: 'alveoles', label: '🐝 Alvéoles de surface (nid d\'abeille ↔ veines)' },
   { kind: 'resille', label: '💠 Résille en losanges (hélices croisées)' },
+  { kind: 'trame', label: '🔲 Trame paramétrique (cases réglables)' },
   { kind: 'grille', label: '🔷 Grille paramétrique (design)' },
   { kind: 'boucles', label: '🔗 Boucles (fentes allongées)' },
   { kind: 'pores', label: '🕳 Pores (perforations rondes)' },
@@ -89,6 +92,15 @@ export interface OrganicParams {
   layerTwist: number    // 2 couches : glissement en hélice du motif de la paroi intérieure
   ruffle: number        // volants : amplitude des lobes de la paroi vers le bord
   ruffleCount: number   // volants : nombre de lobes
+  profile: number[]     // corps « profil » : rayons du pied au bord, à intervalles égaux
+  foot: number          // pied annulaire sous la pièce : sa hauteur (0 = aucun)
+  footSize: number      // pied : son diamètre, en part de celui de la base
+  cellGutter: number    // trame : largeur de la gouttière entre deux cases, en part du pas
+  cellCorner: number    // trame : 0 = coins vifs, 1 = cases rondes
+  cellRot: number       // trame : rotation de chaque case, en degrés
+  cellGrade: number     // trame : -1..1, cases de plus en plus petites vers le pied (−) ou le haut (+)
+  cellStagger: boolean  // trame : un rang sur deux décalé d'une demi-case
+  reliefSunk: boolean   // relief en nappe gravé en creux au lieu d'être en saillie
 }
 
 export const ORG_DEFAULTS: OrganicParams = {
@@ -98,6 +110,8 @@ export const ORG_DEFAULTS: OrganicParams = {
   poreJitter: 0.5, relief: 'aucun', reliefDensity: 0.4, reliefHeight: 0.08, reliefSize: 0.8, open: 0, seed: 1,
   petals: 9, curl: 0.85, stamens: 16,
   rim: 0, poreGrade: 0, layers: 1, layerTwist: 0.8, ruffle: 0, ruffleCount: 6,
+  profile: [0.3, 0.5, 0.52, 0.34, 0.22, 0.28], foot: 0, footSize: 0.85,
+  cellGutter: 0.24, cellCorner: 1, cellRot: 0, cellGrade: 0, cellStagger: false, reliefSunk: false,
 }
 
 const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
@@ -112,9 +126,30 @@ function revolve(prof: (t: number) => number, half: number): Field {
   }
 }
 
+/** PROFIL SUR MESURE — the radius read off a handful of control points, from the foot (t = 0)
+ *  to the lip (t = 1), joined by a smooth curve that passes through each of them. */
+export const PROFILE_POINTS = 6
+export function profileRadius(pr: number[], t: number): number {
+  const n = pr.length - 1, f = clamp(0, 1, t) * n, i = Math.min(n - 1, Math.floor(f)), u = f - i
+  const p0 = pr[Math.max(0, i - 1)], p1 = pr[i], p2 = pr[i + 1], p3 = pr[Math.min(n, i + 2)]
+  return Math.max(0.04, 0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (3 * p1 - p0 - 3 * p2 + p3) * u * u * u))
+}
+/** The profile turned around the axis. The radial distance is divided by the slope of the
+ *  profile, so a wall keeps its thickness on a shoulder as on a straight flank. */
+function profileBody(pr: number[], half: number): Field {
+  const e = 0.01
+  return (x, y, z) => {
+    const t = clamp(0, 1, (y + half) / (2 * half))
+    const slope = (profileRadius(pr, t + e) - profileRadius(pr, t - e)) / (2 * e * 2 * half)
+    const dr = (Math.hypot(x, z) - profileRadius(pr, t)) / Math.hypot(1, slope), dy = Math.abs(y) - half
+    return Math.min(Math.max(dr, dy), 0) + Math.hypot(Math.max(dr, 0), Math.max(dy, 0))
+  }
+}
+
 /** The base body silhouette. */
-export function formField(form: OrgForm): Field {
+export function formField(form: OrgForm, profile: number[] = ORG_DEFAULTS.profile): Field {
   switch (form) {
+    case 'profil': return profileBody(profile.length >= 2 ? profile : ORG_DEFAULTS.profile, 0.86)
     // bulbe · taille · bulbe — la silhouette « vase biologique »
     case 'lyre': return revolve((t) => 0.16 + 0.22 * Math.sin(Math.PI * t) + 0.12 * Math.sin(Math.PI * 3 * t), 0.86)
     case 'colonne': return opStretch(sdSphere(0.5), 0.62, 1.7, 0.62)
@@ -132,8 +167,8 @@ export function formField(form: OrgForm): Field {
 }
 
 /** Highest and lowest point of each body — what the « open » cut is measured between. */
-const FORM_TOP: Record<OrgForm, number> = { lyre: 0.86, colonne: 0.85, ovoide: 0.744, tore: 0.28, ruban: 0.79, goutte: 0.9, gourde: 0.9, dome: 0.4, dalle: 0.9, mesh: 0.9, fleur: 0.9, anneau: 0.31 }
-const FORM_BASE: Record<OrgForm, number> = { lyre: -0.86, colonne: -0.85, ovoide: -0.744, tore: -0.28, ruban: -0.79, goutte: -0.9, gourde: -0.9, dome: -0.45, dalle: -0.9, mesh: -0.9, fleur: -0.9, anneau: -0.31 }
+const FORM_TOP: Record<OrgForm, number> = { lyre: 0.86, colonne: 0.85, ovoide: 0.744, tore: 0.28, ruban: 0.79, goutte: 0.9, gourde: 0.9, dome: 0.4, dalle: 0.9, mesh: 0.9, fleur: 0.9, anneau: 0.31, profil: 0.86 }
+const FORM_BASE: Record<OrgForm, number> = { lyre: -0.86, colonne: -0.85, ovoide: -0.744, tore: -0.28, ruban: -0.79, goutte: -0.9, gourde: -0.9, dome: -0.45, dalle: -0.9, mesh: -0.9, fleur: -0.9, anneau: -0.31, profil: -0.86 }
 
 /** Thickness of what is left between two surface openings, from the « taille des ouvertures »
  *  slider — bounded by the cell so that openings AND ligaments both always exist. */
@@ -311,6 +346,7 @@ export function poreField(p: OrganicParams): Field | null {
   if (p.pore === 'grille') return gridPores(p.poreCount * 2, p.poreRows * 2, p.poreSize, 0.6)
   if (p.pore === 'alveoles') return surfaceCells(p.poreCount * 2, p.poreRows * 2, p.poreSize, p.poreJitter, p.seed, p.res, p.poreGrade)
   if (p.pore === 'resille') return helixNet(p.poreCount * 2, p.poreRows * 2, p.poreSize, p.res)
+  if (p.pore === 'trame') return trame({ cols: p.poreCount * 2, rows: p.poreRows * 2, gutter: p.cellGutter, corner: p.cellCorner, rot: p.cellRot, grade: p.cellGrade, stagger: p.cellStagger, res: p.res, bound: ORG_BOUND }).field
   if (p.pore === 'lattice') return gyroid(p.latticeFreq, 0.62, ORG_BOUND * 1.4)
   if (p.pore === 'cellules') return voronoiWalls(Math.max(1.2, p.latticeFreq * 0.5), 0.05, ORG_BOUND * 1.4)
   // Discrete holes on rings around the axis. Smooth-unioned by metaballs(), so neighbours
@@ -332,10 +368,47 @@ export function poreField(p: OrganicParams): Field | null {
   return p.pore === 'boucles' ? opStretch(balls, 1, 2.1, 1) : balls
 }
 
+/** Forms that stand on a base a ring can sit under. */
+const FOOTED: OrgForm[] = ['ovoide', 'colonne', 'lyre', 'goutte', 'gourde', 'dome', 'profil', 'mesh']
+/**
+ * PIED — a turned foot ring under the piece. Its place is read off the body itself : the
+ * lowest point on the axis, the width of the base just above it, then the ring climbs
+ * until it meets the surface, so it is fused to a round belly as well as to a flat bottom.
+ * `null` when the body has no bottom on its axis to stand on.
+ */
+function footRing(bare: Field, depth: number, size: number, res: number): Field | null {
+  let yb = NaN
+  for (let y = -1.1; y < 0.2; y += 0.01) if (bare(0, y, 0) < 0) { yb = y - 0.005; break }
+  if (!Number.isFinite(yb)) return null
+  const width = (y: number) => { let r = 0; for (let q = 0.01; q < 1.1; q += 0.01) { if (bare(q, y, 0) > 0) break; r = q } return r }
+  const w2 = Math.max(0.028, 1.2 * ((2 * ORG_BOUND) / Math.max(24, res)))
+  const Rf = Math.max(w2 + 0.02, clamp(0.3, 1, size) * Math.max(width(yb + 0.015), 0.75 * width(yb + 0.12)) - w2)
+  let ys = NaN
+  for (let y = yb; y < yb + 0.4; y += 0.005) if (bare(Rf, y, 0) < 0) { ys = y; break }
+  if (!Number.isFinite(ys)) return null
+  const lo = yb - Math.max(0.01, depth), hi = ys + 0.03, yc = (lo + hi) / 2, hh = (hi - lo) / 2, rr = 0.01
+  return (x, y, z) => {
+    const qx = Math.abs(Math.hypot(x, z) - Rf) - (w2 - rr), qy = Math.abs(y - yc) - (hh - rr)
+    return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - rr
+  }
+}
+
+/** What organicParts hands back. */
+export interface OrganicBuild {
+  field: Field
+  height: Field
+  /** The piece as a FULL solid : its outer skin with everything added to it, no hollow and
+   *  no ajour, through the same deformations. What a mould is cast around. Built on demand. */
+  solid: () => Field
+  /** Negative inside the hollow of an open vessel, BEFORE mirror / twist / taper / bend
+   *  (see `capacity` in mold.ts) ; null when the piece holds nothing. */
+  cavity: Field | null
+}
+
 /**
  * Compose the full field — and, alongside it, the HEIGHT field used to colour the result.
  *
- *   body → lattice relief → shell → perforate → plant elements → open the top
+ *   body → lattice relief → shell → perforate → plant elements → foot → open the top
  *        → mirror → twist / taper / bend → noise
  *
  * `bodyField` overrides the primitive body — that is how a SCULPTED or IMPORTED mesh (baked
@@ -346,11 +419,11 @@ export function poreField(p: OrganicParams): Field | null {
  * the body's skin, negative inside the wall and in the hollows. The glaze colours come
  * from it (see shade.ts) — which is why it ignores the ornament on purpose.
  */
-export function organicParts(p: OrganicParams, bodyField?: Field | null): { field: Field; height: Field } {
+export function organicParts(p: OrganicParams, bodyField?: Field | null): OrganicBuild {
   // La fleur est faite de pièces : elle fournit aussi de quoi les colorer une par une.
   const flower = p.form === 'fleur' ? flowerParts({ petals: p.petals, curl: p.curl, stamens: p.stamens, res: p.res, bound: ORG_BOUND }) : null
   const band = p.form === 'anneau'
-  const bare = flower ? flower.field : p.form === 'mesh' ? (bodyField ?? formField('ovoide')) : formField(p.form)
+  const bare = flower ? flower.field : p.form === 'mesh' ? (bodyField ?? formField('ovoide')) : formField(p.form, p.profile)
   // Un anneau est une paroi : il a toujours une épaisseur.
   const shell = band ? Math.max(0.025, p.shell) : p.shell > 0.001 ? p.shell : 0
   const top = FORM_TOP[p.form] ?? 0.9, base = FORM_BASE[p.form] ?? -0.9
@@ -359,9 +432,25 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): { fiel
   const relief = latticeRelief(p)
   // Côtes et écailles convergent aux pôles et y font des aiguilles : elles s'effacent près
   // du pied, et du sommet quand il n'est pas coupé. Une bande n'a pas de pôles.
-  const polar = (p.relief === 'cannelures' || p.relief === 'ecailles') && !band
+  // La trame aussi : sous un fond plat, ses rangs changent le long de la normale et
+  // détacheraient une lamelle par colonne (18 fragments mesurés sous un vase tourné).
+  const polar = (p.relief === 'cannelures' || p.relief === 'ecailles' || p.relief === 'trame') && !band
   const fade = (y: number) => { const a = clamp(0, 1, (y - base - 0.02) / 0.16), b = p.open > 0.01 ? 1 : clamp(0, 1, (top - 0.02 - y) / 0.16); return a * a * (3 - 2 * a) * b * b * (3 - 2 * b) }
-  const outer: Field = relief ? (polar ? (x, y, z) => body(x, y, z) - relief(x, y, z) * fade(y) : (x, y, z) => body(x, y, z) - relief(x, y, z)) : body
+  // En creux, le même relief est retiré au lieu d'être ajouté : une gravure, un estampage.
+  const sg = p.reliefSunk ? -1 : 1
+  // La trame est lue AU PIED du point sur le corps, pas au point lui-même. Lue sur place,
+  // elle change de rang quand on s'éloigne d'une surface en pente, et un morceau de la case
+  // voisine flotte au-dessus de la pièce (10 à 32 fragments mesurés avec un relief haut sur
+  // un profil tourné). Au pied, chaque case est un prisme droit, perpendiculaire à la peau.
+  // Plus loin que le relief ne porte, il ne peut pas déplacer la surface : on ne le calcule pas.
+  const reach = Math.max(0, p.reliefHeight) + shell + 0.03, E = 0.004
+  const outer: Field = !relief ? body : p.relief === 'trame' ? (x, y, z) => {
+    const d = body(x, y, z)
+    if (d > reach || d < -reach) return d
+    const gx = (body(x + E, y, z) - d) / E, gy = (body(x, y + E, z) - d) / E, gz = (body(x, y, z + E) - d) / E, k = d / Math.max(1e-6, gx * gx + gy * gy + gz * gz)
+    const fy = y - gy * k
+    return d - sg * relief(x - gx * k, fy, z - gz * k) * (polar ? fade(fy) : 1)
+  } : polar ? (x, y, z) => body(x, y, z) - sg * relief(x, y, z) * fade(y) : (x, y, z) => body(x, y, z) - sg * relief(x, y, z)
   let f = shell ? fShell(outer, shell) : outer
   let holes = poreField(p)
   // Deux parois ne tiennent ensemble que par leurs lisières : il leur en faut une.
@@ -387,6 +476,7 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): { fiel
       return smin(smin(first(x, y, z), inner(x, y, z), 0.006), join, 0.006)
     }
   }
+  let plant: ((base: Field) => Field) | null = null
   if (isScattered(p.relief) && p.reliefHeight > 1e-4) {
     // Les éléments se posent sur la peau extérieure (corps + épaisseur de coque).
     const skin: Field = (x, y, z) => outer(x, y, z) - shell
@@ -397,16 +487,23 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): { fiel
         && (p.form === 'dome' ? n[1] > -0.3 : true)       // pas sous la base du dôme
         && (p.form === 'dalle' ? n[2] > 0.5 : true),      // seulement la face avant du panneau
     })
-    const plant = plantElements({ ...p, shell }, anchors, spacing)
+    plant = plantElements({ ...p, shell }, anchors, spacing)
     if (plant) f = plant(f)
   }
+  const foot = p.foot > 0.001 && FOOTED.includes(p.form) ? footRing(bare, p.foot, p.footSize, p.res) : null
+  if (foot) { const b = f; f = (x, y, z) => smin(b(x, y, z), foot(x, y, z), 0.012) }
   if (p.open > 0.01 || band) f = fSubtract(f, (_x, y) => cutY - y, 0.012)
   if (band) f = fSubtract(f, (_x, y) => y - base, 0.012)
-  if (p.mirror) f = opMirrorX(f)
-  if (Math.abs(p.twist) > 0.001) f = opTwist(f, p.twist)
-  if (Math.abs(p.taper) > 0.001) f = opTaper(f, p.taper)
-  if (Math.abs(p.bend) > 0.001) f = opBend(f, p.bend)
-  if (p.noiseAmp > 0.001) f = fDisplace(f, p.noiseType, p.noiseAmp, p.noiseFreq)
+  /** miroir → torsion → effilé → courbure → grain : la même suite pour la pièce et son enveloppe. */
+  const warp = (g: Field): Field => {
+    if (p.mirror) g = opMirrorX(g)
+    if (Math.abs(p.twist) > 0.001) g = opTwist(g, p.twist)
+    if (Math.abs(p.taper) > 0.001) g = opTaper(g, p.taper)
+    if (Math.abs(p.bend) > 0.001) g = opBend(g, p.bend)
+    if (p.noiseAmp > 0.001) g = fDisplace(g, p.noiseType, p.noiseAmp, p.noiseFreq)
+    return g
+  }
+  f = warp(f)
 
   // Même chaîne de déformations que ci-dessus, dans l'ordre où le champ les traverse.
   const height: Field = (x, y, z) => {
@@ -416,7 +513,18 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): { fiel
     if (p.mirror) x = Math.abs(x)
     return flower ? flower.part(x, y, z) : body(x, y, z) - shell
   }
-  return { field: f, height }
+  const solid = (): Field => {
+    let s: Field = shell ? (x, y, z) => outer(x, y, z) - shell : outer
+    if (plant) s = plant(s)
+    if (foot) { const b = s; s = (x, y, z) => smin(b(x, y, z), foot(x, y, z), 0.012) }
+    if (p.open > 0.01 || band) { const b = s; s = (x, y, z) => Math.max(b(x, y, z), y - cutY) }
+    if (band) { const b = s; s = (x, y, z) => Math.max(b(x, y, z), base - y) }
+    return warp(s)
+  }
+  // Le creux d'un récipient : sous le bord, en deçà de la paroi (des deux, s'il y en a deux).
+  const inset = shell + (two ? gap : 0)
+  const cavity: Field | null = shell > 0 && p.open > 0.01 && !band && !flower ? (x, y, z) => Math.max(outer(x, y, z) + inset, y - cutY) : null
+  return { field: f, height, solid, cavity }
 }
 export function organicField(p: OrganicParams, bodyField?: Field | null): Field { return organicParts(p, bodyField).field }
 
@@ -427,7 +535,7 @@ export function buildOrganic(p: OrganicParams, onProgress?: (t: number) => void,
 
 /** Material + glaze colours + inner light that go with a preset (see organicAI OrgLook). */
 export interface PresetLook { material: string; colorA: string; colorB: string; colorC: string; lamp?: boolean }
-const PLAIN = { rim: 0, poreGrade: 0, layers: 1, ruffle: 0 } as const
+const PLAIN = { rim: 0, poreGrade: 0, layers: 1, ruffle: 0, foot: 0, reliefSunk: false, cellGutter: 0.24, cellCorner: 1, cellRot: 0, cellGrade: 0, cellStagger: false } as const
 const BARE = { ...PLAIN, relief: 'aucun', open: 0, noiseAmp: 0, twist: 0, taper: 0, bend: 0 } as const
 const SOLID = { ...PLAIN, pore: 'aucun', shell: 0, mirror: false, open: 0, noiseAmp: 0, twist: 0, taper: 0, bend: 0 } as const
 
@@ -447,6 +555,10 @@ export const ORG_PRESETS: { name: string; desc: string; params: Partial<OrganicP
   { name: '🌿 Lampe hyphes', desc: 'Grandes cellules au pied, de plus en plus fines vers le haut, comme un réseau de nervures qui pousse.', params: { ...BARE, form: 'ovoide', pore: 'alveoles', poreCount: 6, poreRows: 4, poreSize: 0.28, poreJitter: 1, poreGrade: 0.55, blend: 0.014, shell: 0.03, rim: 0.05, mirror: false, res: 132 }, look: { material: 'porcelaine', colorA: '#efe9df', colorB: '#fbf8f2', colorC: '#e9d9bd', lamp: true } },
   { name: '🌊 Coupe à volants', desc: 'Coupe dont la paroi part en lobes vers le bord, une vague fine sur la grande.', params: { ...SOLID, form: 'ovoide', relief: 'aucun', shell: 0.03, open: 0.42, ruffle: 0.1, ruffleCount: 7, res: 128 }, look: { material: 'email', colorA: '#a9c9b4', colorB: '#dcebdc', colorC: '#4f7f6c' } },
   { name: '🕸 Cage double', desc: 'Deux résilles emboîtées qui tournent en sens contraire, bord plein en haut et en bas.', params: { ...BARE, form: 'ovoide', pore: 'resille', poreCount: 8, poreRows: 6, poreSize: 0.24, blend: 0.01, shell: 0.028, rim: 0.07, layers: 2, layerTwist: 1.4, open: 0.14, mirror: false, res: 128 }, look: { material: 'matte', colorA: '#c9a8d8', colorB: '#e6d3ee', colorC: '#5a3f70' } },
+  { name: '🏮 Lanterne tramée', desc: 'Pastilles percées dans une coque tournée, de plus en plus petites vers le haut, sur un pied.', params: { ...BARE, form: 'profil', profile: [0.3, 0.5, 0.52, 0.34, 0.22, 0.28], pore: 'trame', poreCount: 8, poreRows: 6, cellGutter: 0.22, cellCorner: 1, cellGrade: 0.6, cellStagger: true, blend: 0.008, shell: 0.03, rim: 0.06, open: 0.06, foot: 0.05, mirror: false, res: 124 }, look: { material: 'porcelaine', colorA: '#efe9df', colorB: '#fbf8f2', colorC: '#e9d9bd', lamp: true } },
+  { name: '💎 Vase à pointes de diamant', desc: 'Trame de losanges taillés en pointe sur un profil tourné.', params: { ...SOLID, form: 'profil', profile: [0.3, 0.5, 0.52, 0.34, 0.22, 0.28], relief: 'trame', reliefDensity: 0.1, reliefHeight: 0.09, reliefSize: 0, cellGutter: 0.05, cellCorner: 0, cellRot: 45, cellStagger: true, shell: 0.035, open: 0.06, foot: 0.04, res: 128 }, look: { material: 'email', colorA: '#2c3f6e', colorB: '#3d5594', colorC: '#161f3a' } },
+  { name: '☕ Gobelet estampé', desc: 'Carreaux gravés en creux sur un gobelet tourné, avec son pied.', params: { ...SOLID, form: 'profil', profile: [0.32, 0.34, 0.36, 0.38, 0.4, 0.42], relief: 'trame', reliefSunk: true, reliefDensity: 0.22, reliefHeight: 0.022, reliefSize: 0.9, cellGutter: 0.3, cellCorner: 0.25, shell: 0.035, open: 0.05, foot: 0.045, footSize: 0.8, res: 128 }, look: { material: 'email', colorA: '#a9c9b4', colorB: '#dcebdc', colorC: '#4f7f6c' } },
+  { name: '🥣 Bol sur pied', desc: 'Bol tourné à cannelures creusées, sur un pied annulaire : il se moule en une partie.', params: { ...SOLID, form: 'profil', profile: [0.22, 0.4, 0.5, 0.56, 0.6, 0.62], relief: 'cannelures', reliefSunk: true, reliefDensity: 0.45, reliefHeight: 0.02, reliefSize: 0.5, shell: 0.03, open: 0.3, foot: 0.06, footSize: 0.9, res: 124 }, look: { material: 'email', colorA: '#c8794a', colorB: '#e2a476', colorC: '#7a3f2c' } },
   { name: '🪵 Panneau érodé', desc: 'Dalle pleine creusée de cellules aux bords fondus, comme du bois flotté.', params: { ...BARE, form: 'dalle', pore: 'cellules', latticeFreq: 6, blend: 0.12, shell: 0, mirror: false, res: 124 }, look: { material: 'matte', colorA: '#e9dcc9', colorB: '#f5ecdf', colorC: '#a8916f' } },
   { name: '🪻 Dentelle de veines', desc: 'Réseau de cellules irrégulières percé dans une coque — la corbeille lilas.', params: { ...BARE, form: 'ovoide', pore: 'alveoles', poreCount: 10, poreRows: 8, poreSize: 0.3, poreJitter: 1, blend: 0.02, shell: 0.028, mirror: false, res: 132 }, look: { material: 'matte', colorA: '#c9a8d8', colorB: '#e6d3ee', colorC: '#7d5c93' } },
   { name: '🔷 Vase ajouré (design)', desc: 'Grille régulière à dégradé sur une coque torsadée — le style « design paramétrique ».', params: { ...BARE, form: 'lyre', pore: 'grille', poreCount: 11, poreRows: 7, poreSize: 0.05, blend: 0.012, shell: 0.03, mirror: false, twist: 0.9, taper: 0.1, res: 120 }, look: { material: 'porcelaine', colorA: '#efe9df', colorB: '#fbf8f2', colorC: '#b3a592' } },

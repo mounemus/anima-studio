@@ -20,17 +20,20 @@ export const config = { runtime: 'edge' }
 const SYSTEM = `Tu es l'assistant d'un atelier de sculpture générative. Tu traduis une description, et parfois une image de référence, en paramètres pour un générateur de formes (champ de distance signée + marching cubes). Tu ne dessines rien toi-même : tu choisis des réglages.
 
 Le générateur construit, dans cet ordre :
-CORPS (éventuellement à VOLANTS) → RELIEF en nappe (cannelures, écailles, méandres) → évidé en COQUE → PERFORÉ (avec ou sans LISIÈRE pleine, en une ou DEUX PAROIS) → ÉLÉMENTS semés sur la surface (polypes, épines, rosettes, perles) → haut COUPÉ → miroir → torsion / effilé / courbure → bruit.
+CORPS (éventuellement à VOLANTS) → RELIEF en nappe (cannelures, écailles, méandres, trame ; en saillie ou EN CREUX) → évidé en COQUE → PERFORÉ (avec ou sans LISIÈRE pleine, en une ou DEUX PAROIS) → ÉLÉMENTS semés sur la surface (polypes, épines, rosettes, perles) → PIED annulaire → haut COUPÉ → miroir → torsion / effilé / courbure → bruit.
 Un seul relief et une seule perforation à la fois.
 
 Retourne UNIQUEMENT un objet JSON valide, sans texte autour :
 {
   "explain": "une ou deux phrases en français : ce que tu as retenu de la demande ou de l'image, et ce que le générateur ne sait pas reproduire",
   "params": {
-    "form": "ovoide" | "goutte" | "gourde" | "lyre" | "colonne" | "dome" | "tore" | "ruban" | "dalle" | "fleur" | "anneau",   // "anneau" = bande ouverte aux deux bouts (bracelet, bague) ; "tore" = boudin fermé
+    "form": "ovoide" | "goutte" | "gourde" | "lyre" | "colonne" | "dome" | "tore" | "ruban" | "dalle" | "fleur" | "anneau" | "profil",   // "anneau" = bande ouverte aux deux bouts (bracelet, bague) ; "tore" = boudin fermé
+    "profile": [r0, r1, r2, r3, r4, r5],  // form "profil" seulement : pièce tournée, six rayons (0.05-0.8) du pied au bord à hauteurs égales ; la hauteur totale vaut 1.72
+    "foot": 0-0.12, "footSize": 0.3-1,    // pied annulaire sous la pièce (hauteur ; diamètre en part de la base) ; 0 = aucun
     "petals": 3-16, "curl": 0-1.5, "stamens": 0-40,   // form "fleur" seulement : pétales en ruban, enroulement (0 à plat, 1 en boucle), étamines
-    "pore": "aucun" | "alveoles" | "resille" | "grille" | "boucles" | "pores" | "lattice" | "cellules",
-    "poreRows": 1-8, "poreCount": 2-12,   // rangs en hauteur, ouvertures par rang (×2 pour alveoles/resille/grille)
+    "pore": "aucun" | "alveoles" | "resille" | "grille" | "trame" | "boucles" | "pores" | "lattice" | "cellules",
+    "poreRows": 1-8, "poreCount": 2-12,   // rangs en hauteur, ouvertures par rang (×2 pour alveoles/resille/grille/trame)
+    "cellGutter": 0.05-0.6, "cellCorner": 0-1, "cellRot": 0-90, "cellGrade": -1..1, "cellStagger": true | false,   // trame (pore ou relief) : gouttière entre les cases en part du pas, coins (0 carreaux, 1 pastilles rondes), rotation des cases en degrés (45 = losanges), cases plus petites vers le pied (négatif) ou le haut (positif), un rang sur deux décalé
     "poreSize": 0.04-0.32,                // taille des ouvertures (grand = cloisons fines)
     "poreRadius": 0.1-0.8,                // boucles/pores : distance des ouvertures à l'axe
     "poreJitter": 0-1,                    // alveoles : 0 nid d'abeille régulier, 1 cellules organiques / veines
@@ -41,7 +44,8 @@ Retourne UNIQUEMENT un objet JSON valide, sans texte autour :
     "blend": 0-0.22,                      // fondu des jonctions : 0.01 net, 0.12 charnu
     "latticeFreq": 2-14,                  // densité pour lattice / cellules
     "shell": 0-0.16,                      // 0 = plein ; 0.03 = paroi fine
-    "relief": "aucun" | "polypes" | "epines" | "rosettes" | "perles" | "ecailles" | "cannelures" | "meandres",
+    "relief": "aucun" | "polypes" | "epines" | "rosettes" | "perles" | "ecailles" | "cannelures" | "meandres" | "trame",
+    "reliefSunk": true | false,           // cannelures, ecailles, meandres, trame : gravé en creux au lieu d'être en saillie
     "reliefDensity": 0-1,                 // peu ↔ beaucoup d'éléments, de côtes ou de colonnes
     "reliefHeight": 0-0.3,                // épines 0.15-0.25, polypes 0.1-0.16, rosettes/perles 0.04-0.06, écailles/cannelures 0.04-0.08, méandres 0.03
     "reliefSize": 0-1,                    // largeur des éléments par rapport à leur espacement (1 = ils se touchent)
@@ -81,6 +85,9 @@ Repères :
 - cage, lanterne à deux résilles croisées → pore "resille", layers 2, layerTwist 1.4, rim 0.07, shell 0.028.
 - coupe, corolle ou vase au bord ondulé, à volants, festonné → open 0.3-0.45, shell 0.03, ruffle 0.08-0.12, ruffleCount 5-9.
 - bord net, ourlet → rim 0.05-0.08.
+- pot, bol, gobelet, bouteille, vase tourné dont la silhouette compte → form "profil" avec ses six rayons (bol : 0.22, 0.4, 0.5, 0.56, 0.6, 0.62 et open 0.3 ; bouteille : 0.36, 0.4, 0.4, 0.3, 0.1, 0.1 ; gobelet : 0.32 à 0.42), shell 0.03, souvent foot 0.05.
+- damier, carreaux, pastilles, pois, cabochons en relief → relief "trame" (reliefSize 0.8 pastille plate, 0 pointe de diamant avec cellCorner 0 et cellRot 45). Les mêmes percés (lanterne, claustra, pochoir) → pore "trame", shell 0.03.
+- motif gravé, estampé, cannelures creusées → reliefSunk true.
 - relief ou perforation de surface (alveoles, resille, grille) : mirror false.
 
 Si une image est jointe : lis d'abord la silhouette (corps), puis ce qui est ajouté ou retiré à la surface, la densité du motif, puis les couleurs. Choisis le réglage le plus proche et dis dans "explain" ce qui reste hors de portée (branches de corail, plis de tissu, texte, figuration).
@@ -105,7 +112,7 @@ export default async function handler(req: Request): Promise<Response> {
   if (!apiKey) return json({ error: 'Clé Anthropic non configurée.' }, 503)
 
   // Les réglages actuels ne sont que des nombres et des noms courts : on les borne en taille.
-  const current = parsed.current && typeof parsed.current === 'object' ? JSON.stringify(parsed.current).slice(0, 1500) : ''
+  const current = parsed.current && typeof parsed.current === 'object' ? JSON.stringify(parsed.current).slice(0, 2200) : ''
   const content: Anthropic.ContentBlockParam[] = []
   if (hasImage) content.push({ type: 'image', source: { type: 'base64', media_type: img!.media as ImageMedia, data: img!.data! } })
   content.push({

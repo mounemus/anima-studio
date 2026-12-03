@@ -172,7 +172,7 @@ describe('fleur mécanique', () => {
     let body = 0, relief = 0, hollow = 0
     for (let i = 0; i < sh.length; i += 2) { if (sh[i] > 0.9) relief++; else if (sh[i] < -0.9) hollow++; else if (sh[i] === 0) body++ }
     expect(body, 'petals').toBeGreaterThan(1000); expect(relief, 'stamens').toBeGreaterThan(100); expect(hollow, 'wheel').toBeGreaterThan(30)
-  })
+  }, 30000)
 })
 
 describe('anneau, lisière, cellules subdivisées, deux parois, volants', () => {

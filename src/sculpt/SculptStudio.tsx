@@ -23,7 +23,8 @@ import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferG
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
-import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, ORG_PRESETS, reliefCount, isScattered, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
+import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, ORG_PRESETS, reliefCount, isScattered, profileRadius, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
+import { plasterMix, type MoldSpec, type Box } from './mold'
 import { textToOrganic, sanitiseOrganic, sanitiseLook, organicApiError, ORG_AI_HINTS, PALETTES, type OrgLook } from './organicAI'
 import { paletteColors } from './shade'
 import { importFile, geomToData, dataToGeom, IMPORT_ACCEPT, type MeshData } from '../morpho/imports'
@@ -97,7 +98,7 @@ const SURF_PATTERNS: { kind: SurfPattern; label: string }[] = [
   { kind: 'none', label: 'Aucune (lisse)' }, { kind: 'cells', label: '🪨 Cellules (voronoï)' }, { kind: 'stipple', label: '⋮⋮ Pointillé' },
   { kind: 'scales', label: '🐟 Écailles' }, { kind: 'ridges', label: '〰 Stries' },
 ]
-type OrgTab = 'idee' | 'forme' | 'surface' | 'matiere' | 'finition'
+type OrgTab = 'idee' | 'forme' | 'surface' | 'matiere' | 'finition' | 'atelier'
 type MatKind = 'clay' | 'chrome' | 'bio' | 'matte' | 'email' | 'porcelaine'
 const MATERIALS: { kind: MatKind; label: string; metal: number; rough: number }[] = [
   { kind: 'email', label: '🏺 Émail brillant', metal: 0.0, rough: 0.2 }, { kind: 'porcelaine', label: '🤍 Porcelaine / biscuit', metal: 0.0, rough: 0.52 },
@@ -116,6 +117,24 @@ async function shrinkImage(f: Blob): Promise<{ media: string; data: string; url:
   return { media: 'image/jpeg', data: url.slice(url.indexOf(',') + 1), url }
 }
 const FIRST = ORG_PRESETS[0]
+/** Profils tout faits du corps « profil » : rayons du pied au bord. */
+const PROFILES: { name: string; r: number[] }[] = [
+  { name: 'Vase', r: [0.3, 0.5, 0.52, 0.34, 0.22, 0.28] }, { name: 'Bol', r: [0.22, 0.4, 0.5, 0.56, 0.6, 0.62] }, { name: 'Bouteille', r: [0.36, 0.4, 0.4, 0.3, 0.1, 0.1] },
+  { name: 'Tulipe', r: [0.18, 0.42, 0.46, 0.38, 0.42, 0.54] }, { name: 'Sablier', r: [0.45, 0.3, 0.16, 0.16, 0.3, 0.45] }, { name: 'Gobelet', r: [0.32, 0.34, 0.36, 0.38, 0.4, 0.42] },
+]
+/** Masse volumique (g/cm³) pour estimer un poids. */
+const DENSITIES: { name: string; d: number }[] = [{ name: 'Terre crue (pâte)', d: 1.9 }, { name: 'Grès / porcelaine cuits', d: 2.3 }, { name: 'PLA', d: 1.24 }, { name: 'Résine', d: 1.15 }, { name: 'Plâtre', d: 1.1 }, { name: 'Bronze', d: 8.7 }]
+const FOOTED_FORMS: OrgForm[] = ['ovoide', 'colonne', 'lyre', 'goutte', 'gourde', 'dome', 'profil', 'mesh']
+interface Fab { realH: number; shrink: number; density: number; parts: 1 | 2; wallMm: number; key: MoldSpec['key']; keySize: number; tolMm: number }
+const FAB_KEY = 'digiart:sculpt:atelier'
+const FAB_DEFAULT: Fab = { realH: 180, shrink: 0, density: 1.9, parts: 2, wallMm: 25, key: 'sphere', keySize: 0.6, tolMm: 0.3 }
+function loadFab(): Fab {
+  try {
+    const o = JSON.parse(localStorage.getItem(FAB_KEY) ?? '{}') as Partial<Fab>, n = (v: unknown, a: number, b: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(a, Math.min(b, v)) : d)
+    return { realH: n(o.realH, 10, 3000, 180), shrink: n(o.shrink, 0, 25, 0), density: n(o.density, 0.5, 20, 1.9), parts: o.parts === 1 ? 1 : 2, wallMm: n(o.wallMm, 8, 80, 25), key: o.key === 'cone' ? 'cone' : 'sphere', keySize: n(o.keySize, 0, 1, 0.6), tolMm: n(o.tolMm, 0, 1.5, 0.3) }
+  } catch { return FAB_DEFAULT }
+}
+interface MoldInfo { n: 1 | 2; parts: { volume: number; watertight: boolean }[]; undercut: number; block: Box; scale: number }
 
 /** IFS growth of the metamorph transform tree. */
 function grow(maps: THREE.Matrix4[], depth: number, maxNodes: number): { mat: THREE.Matrix4; d: number }[] {
@@ -144,6 +163,41 @@ export function SculptStudio() {
   const [orgProgress, setOrgProgress] = useState(0)
   const [mainOnly, setMainOnly] = useState(false)          // ne garder que la plus grosse pièce
   const [orgStats, setOrgStats] = useState<FinishStats | null>(null)
+  // ── Atelier : mesures réelles et moule ──
+  const [measure, setMeasure] = useState<{ volume: number; capacity: number[] | null; size: [number, number, number] } | null>(null)
+  const [fab, setFabState] = useState<Fab>(loadFab)
+  const setFab = (o: Partial<Fab>) => setFabState((f) => { const n = { ...f, ...o }; try { localStorage.setItem(FAB_KEY, JSON.stringify(n)) } catch { /* stockage indisponible */ } return n })
+  const [fill, setFill] = useState(1)
+  const [moldInfo, setMoldInfo] = useState<MoldInfo | null>(null)
+  const [moldBusy, setMoldBusy] = useState(false)
+  const [moldProgress, setMoldProgress] = useState(0)
+  const [moldGap, setMoldGap] = useState(0.35)
+  const [moldMsg, setMoldMsg] = useState('')
+  const moldJobRef = useRef(0)                                   // numéros négatifs : jamais confondus avec ceux de la pièce
+  const moldGeoRef = useRef<THREE.BufferGeometry[]>([])
+  const moldDirtyRef = useRef(false)
+  // millimètres par unité de la scène, pièce finie, puis à façonner (retrait compensé)
+  const mmUnit = measure && measure.size[1] > 1e-6 ? fab.realH / measure.size[1] : 100
+  const wet = 1 / (1 - Math.min(25, Math.max(0, fab.shrink)) / 100)
+  const fabRef = useRef({ scale: 1, gap: 0.35 })
+  fabRef.current = { scale: mmUnit * wet, gap: moldGap }
+  const castMold = () => {
+    const w = orgWorkerRef.current
+    if (!w || orgBusy) return
+    const scale = mmUnit * wet
+    const spec: MoldSpec = { parts: fab.parts, wall: fab.wallMm / scale, key: fab.key, keySize: fab.keySize, tol: fab.tolMm / scale }
+    setMoldBusy(true); setMoldProgress(0); setMoldMsg('')
+    moldScaleRef.current = scale
+    w.postMessage({ id: --moldJobRef.current, kind: 'mold', mold: spec, params: org, smooth: 0, source: org.form === 'mesh' ? orgSourceRef.current : null })
+  }
+  const moldScaleRef = useRef(1)
+  const dropMold = () => { moldJobRef.current--; moldGeoRef.current = []; moldDirtyRef.current = true; setMoldInfo(null); setMoldBusy(false) }
+  const exportMoldPart = (i: number) => {
+    const g = moldGeoRef.current[i]; if (!g || !moldInfo) return
+    const c = g.clone().scale(moldInfo.scale, moldInfo.scale, moldInfo.scale)
+    const stl = new STLExporter().parse(new THREE.Mesh(c, new THREE.MeshStandardMaterial()), { binary: true }) as unknown as DataView
+    downloadBlob(new Blob([stl.buffer as ArrayBuffer], { type: 'model/stl' }), `moule-${moldInfo.n === 1 ? 'une-partie' : i === 0 ? 'A-cles' : 'B-logements'}-${Date.now()}.stl`); c.dispose()
+  }
   const [projName, setProjName] = useState('')
   const [projList, setProjList] = useState<ProjectMeta[]>([])
   const [projMsg, setProjMsg] = useState('')
@@ -321,8 +375,18 @@ export function SculptStudio() {
     let w: Worker | null = null
     try { w = new Worker(new URL('./organic.worker.ts', import.meta.url), { type: 'module' }) } catch { w = null }
     orgWorkerRef.current = w
-    if (w) w.onmessage = (e: MessageEvent<{ id: number; position?: Float32Array; normal?: Float32Array | null; index?: Uint32Array | null; shade?: Float32Array; tris?: number; stats?: FinishStats; empty?: boolean; error?: string; progress?: number }>) => {
+    if (w) w.onmessage = (e: MessageEvent<{ id: number; position?: Float32Array; normal?: Float32Array | null; index?: Uint32Array | null; shade?: Float32Array; tris?: number; stats?: FinishStats; empty?: boolean; error?: string; progress?: number; measure?: { volume: number; capacity: number[] | null }; parts?: { position: Float32Array; normal: Float32Array; index: Uint32Array; volume: number; watertight: boolean }[]; undercut?: number; block?: Box }>) => {
       const d = e.data
+      if (d.id < 0) {                                           // le moule
+        if (d.id !== moldJobRef.current) return
+        if (typeof d.progress === 'number') { setMoldProgress(d.progress); return }
+        setMoldBusy(false)
+        if (d.error || !d.parts || !d.block) { setMoldMsg(d.error ?? 'Le moule n\'a pas pu être calculé.'); return }
+        moldGeoRef.current = d.parts.map((q) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(q.position, 3)); g.setAttribute('normal', new THREE.BufferAttribute(q.normal, 3)); g.setIndex(new THREE.BufferAttribute(q.index, 1)); return g })
+        moldDirtyRef.current = true
+        setMoldInfo({ n: d.parts.length === 1 ? 1 : 2, parts: d.parts.map((q) => ({ volume: q.volume, watertight: q.watertight })), undercut: d.undercut ?? 0, block: d.block, scale: moldScaleRef.current })
+        return
+      }
       if (d.id !== orgJobRef.current) return                    // périmé : un job plus récent l'a remplacé
       if (typeof d.progress === 'number') { setOrgProgress(d.progress); return }
       setOrgBusy(false); setOrgProgress(100)
@@ -334,6 +398,8 @@ export function SculptStudio() {
       if (d.index) g.setIndex(new THREE.BufferAttribute(d.index, 1))
       if (!d.normal) g.computeVertexNormals()
       orgGeoRef.current = g; orgShadeRef.current = d.shade ?? null; orgDirtyRef.current = true
+      g.computeBoundingBox(); const bb = g.boundingBox!
+      setMeasure(d.measure ? { ...d.measure, size: [bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z] } : null)
       setOrgTris(d.tris ?? 0); if (d.stats) setOrgStats(d.stats)
       setStatus(`Forme organique générée — ${(d.tris ?? 0).toLocaleString('fr-FR')} triangles.`)
     }
@@ -344,6 +410,7 @@ export function SculptStudio() {
     const w = orgWorkerRef.current
     if (!w) { setStatus('Worker indisponible — génération organique impossible.'); return }
     setOrgBusy(true); setOrgProgress(0)
+    dropMold()                                                  // un moule ne vaut que pour la pièce qu'il entoure
     const t = setTimeout(() => { const id = ++orgJobRef.current; w.postMessage({ id, params: org, smooth: orgSmooth, mainOnly, source: org.form === 'mesh' ? orgSourceRef.current : null }) }, 200)
     return () => clearTimeout(t)
   }, [org, orgSmooth, mode, orgSourceVer, mainOnly])
@@ -422,6 +489,9 @@ export function SculptStudio() {
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.ShadowMaterial({ opacity: 0.26 }))
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; ground.visible = false; scene.add(ground)
     const cPal = [new THREE.Color(), new THREE.Color(), new THREE.Color()]
+    // Le moule : ses parties suivent la pièce (rotation, visibilité) et s'en écartent pour la montrer.
+    const moldGroup = new THREE.Group(); orgMesh.add(moldGroup)
+    const moldMat = new THREE.MeshStandardMaterial({ color: new THREE.Color('#f6f2ea'), roughness: 0.9, metalness: 0, side: THREE.DoubleSide, envMap: envTex, envMapIntensity: 0.9 })
     let palSig = ''
 
     // ── Surface texture painting (bump canvas) ──
@@ -645,6 +715,8 @@ export function SculptStudio() {
       else if (p.mode === 'morph' && inst.count > 0) { const geoms: THREE.BufferGeometry[] = []; const m4 = new THREE.Matrix4(); const wt = (warpGeo.getIndex()?.count ?? warpGeo.getAttribute('position').count) / 3; const n = Math.min(inst.count, 400, Math.max(1, Math.floor(3_000_000 / Math.max(1, wt)))); for (let i = 0; i < n; i++) { inst.getMatrixAt(i, m4); const g = warpGeo.clone().applyMatrix4(m4); geoms.push(g) } merged = mergeGeometries(geoms, false); geoms.forEach((g) => g.dispose()) }
       else merged = geo.clone()
       if (!merged) { setStatus('Export impossible.'); return }
+      // Pièce générée : le fichier sort en millimètres, à la taille à façonner (retrait compensé).
+      if (fmt === 'stl' && p.mode === 'organic') { const k = fabRef.current.scale; merged.scale(k, k, k) }
       if (fmt === 'stl') { const stl = new STLExporter().parse(new THREE.Mesh(merged, new THREE.MeshStandardMaterial()), { binary: false }); downloadBlob(new Blob([stl], { type: 'model/stl' }), `sculpt-${Date.now()}.stl`); merged.dispose(); setStatus('Export STL.') }
       else { const g = new THREE.Group(); const glazed = p.mode === 'organic' && !!merged.getAttribute('color'); g.add(new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: new THREE.Color(glazed ? '#ffffff' : p.colorA), vertexColors: glazed, roughness: 0.8, side: THREE.DoubleSide }))); new GLTFExporter().parse(g, (res) => { downloadBlob(new Blob([res as ArrayBuffer], { type: 'model/gltf-binary' }), `sculpt-${Date.now()}.glb`); merged!.dispose() }, () => setStatus('Échec GLB.'), { binary: true }); setStatus('Export GLB.') }
     }
@@ -695,6 +767,14 @@ export function SculptStudio() {
         ground.position.y = bb.min.y - 0.004; lampL.position.set(0, (bb.min.y + bb.max.y) / 2, 0)
         palSig = ''
       }
+      if (moldDirtyRef.current) {
+        moldDirtyRef.current = false
+        for (const c of [...moldGroup.children]) { moldGroup.remove(c); (c as THREE.Mesh).geometry.dispose() }
+        for (const g of moldGeoRef.current) { const m = new THREE.Mesh(g, moldMat); m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false; moldGroup.add(m) }
+      }
+      { const gap = fabRef.current.gap, n = moldGroup.children.length
+        if (n === 1) moldGroup.children[0].position.set(0, -gap * 1.6, 0)
+        else moldGroup.children.forEach((c, i) => c.position.set((i === 0 ? -1 : 1) * gap, 0, 0)) }
       // « Utiliser ma forme sculptée » : snapshot the current clay as the organic body.
       if (captureRef.current) {
         captureRef.current = false
@@ -903,10 +983,22 @@ export function SculptStudio() {
     { kind: 'surface', icon: '🕸', label: 'Surface', title: "Relief (ce qui s'ajoute), perforation (ce qui s'enlève), paroi", on: org.relief !== 'aucun' || org.pore !== 'aucun' },
     { kind: 'matiere', icon: '🎨', label: 'Matière', title: 'Matériau, émail à trois couleurs, lumière intérieure', on: lamp },
     { kind: 'finition', icon: '⚙️', label: 'Finition', title: 'Résolution, lissage, état du maillage, retouche à la main' },
+    { kind: 'atelier', icon: '📐', label: 'Atelier', title: 'Mesures réelles (taille, retrait, volume, poids, contenance) et moule en plâtre', on: !!moldInfo },
   ]
   const tabBtn = (on: boolean, teal: boolean): React.CSSProperties => ({ ...selStyle, padding: '6px 2px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, lineHeight: 1.15, background: on ? (teal ? 'rgba(120,220,200,0.28)' : 'rgba(255,140,60,0.3)') : 'rgba(255,255,255,0.06)', borderColor: on ? (teal ? 'rgba(120,220,200,0.6)' : 'rgba(255,140,60,0.6)') : 'rgba(255,255,255,0.14)' })
   const barBtn = (on = false, tint = '255,140,60'): React.CSSProperties => ({ ...selStyle, width: 'auto', padding: narrow ? '8px 9px' : '8px 11px', fontSize: 12, whiteSpace: 'nowrap', background: on ? `rgba(${tint},0.3)` : 'rgba(255,255,255,0.08)', borderColor: on ? `rgba(${tint},0.65)` : 'rgba(255,255,255,0.18)' })
   const fileLeft = panelOpen && !narrow ? 'calc(50% + 158px)' : '50%'
+  const cells = <>
+    <Field label={`Gouttière entre les cases — ${Math.round(org.cellGutter * 100)} %`}><input type="range" min={0.05} max={0.6} step={0.01} value={org.cellGutter} onChange={(e) => setOrgP('cellGutter', +e.target.value)} style={rngStyle} /></Field>
+    <Field label={`Coins — ${org.cellCorner < 0.05 ? 'vifs (carreaux)' : org.cellCorner > 0.95 ? 'ronds (pastilles)' : Math.round(org.cellCorner * 100) + ' %'}`}><input type="range" min={0} max={1} step={0.05} value={org.cellCorner} onChange={(e) => setOrgP('cellCorner', +e.target.value)} style={rngStyle} /></Field>
+    <Field label={`Rotation des cases — ${org.cellRot}°${org.cellRot === 45 ? ' (losanges)' : ''}`}><input type="range" min={0} max={90} step={5} value={org.cellRot} onChange={(e) => setOrgP('cellRot', +e.target.value)} style={rngStyle} /></Field>
+    <Field label={`Dégradé de taille — ${Math.abs(org.cellGrade) < 0.03 ? 'aucun' : `${org.cellGrade > 0 ? 'plus petites vers le haut' : 'plus petites vers le pied'} (${Math.round(Math.abs(org.cellGrade) * 100)} %)`}`}><input type="range" min={-1} max={1} step={0.05} value={org.cellGrade} onChange={(e) => setOrgP('cellGrade', +e.target.value)} style={rngStyle} /></Field>
+    <label style={chkRow} title="Un rang sur deux glisse d'une demi-case, comme un appareil de briques."><input type="checkbox" checked={org.cellStagger} onChange={(e) => setOrgP('cellStagger', e.target.checked)} style={{ accentColor: '#6fe0c8' }} /> 🧱 Un rang sur deux décalé</label>
+  </>
+  const nf = (v: number, d = 0) => v.toLocaleString('fr-FR', { maximumFractionDigits: d })
+  const cm3 = (u3: number) => (u3 * mmUnit ** 3) / 1000            // pièce finie
+  const holds = !!measure?.capacity && org.pore === 'aucun' && org.relief !== 'polypes'
+  const numStyle: React.CSSProperties = { width: 64, background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', padding: '4px 6px', borderRadius: 6, fontSize: 12, fontFamily: 'inherit' }
   const matiere = <>
           <Field label="Matériau"><select value={material} onChange={(e) => setMaterial(e.target.value as MatKind)} style={selStyle}>{MATERIALS.map((m) => <option key={m.kind} value={m.kind}>{m.label}</option>)}</select></Field>
           <Field label={mode === 'morph' ? 'Couleurs (dégradé par profondeur)' : mode === 'organic' ? 'Émail — corps · relief · creux' : 'Couleur'}><div style={{ display: 'flex', gap: 10, alignItems: 'center' }}><input type="color" value={colorA} onChange={(e) => setColorA(e.target.value)} title="Le corps" style={{ width: 40, height: 30, border: 'none', background: 'none', cursor: 'pointer' }} />{mode !== 'sculpt' && <input type="color" value={colorB} onChange={(e) => setColorB(e.target.value)} title="Ce qui est en relief" style={{ width: 40, height: 30, border: 'none', background: 'none', cursor: 'pointer' }} />}{mode === 'organic' && <input type="color" value={colorC} onChange={(e) => setColorC(e.target.value)} title="Les creux et l'intérieur" style={{ width: 40, height: 30, border: 'none', background: 'none', cursor: 'pointer' }} />}</div>
@@ -944,8 +1036,8 @@ export function SculptStudio() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5, marginBottom: 8 }}>{MODES.map((m) => (
               <button key={m.kind} onClick={() => setMode(m.kind)} title={m.title} aria-pressed={mode === m.kind} style={tabBtn(mode === m.kind, m.kind === 'organic')}><span style={{ fontSize: 16 }}>{m.icon}</span><span style={{ fontSize: 11 }}>{m.label}</span></button>
             ))}</div>
-            {mode === 'organic' && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 3, marginBottom: 8 }}>{ORG_TABS.map((t) => (
-              <button key={t.kind} onClick={() => setTab(t.kind)} title={t.title} aria-pressed={tab === t.kind} style={{ ...tabBtn(tab === t.kind, true), fontWeight: 500 }}><span style={{ fontSize: 14 }}>{t.icon}</span><span style={{ fontSize: 10 }}>{t.label}{t.on ? ' ●' : ''}</span></button>
+            {mode === 'organic' && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 2, marginBottom: 8 }}>{ORG_TABS.map((t) => (
+              <button key={t.kind} onClick={() => setTab(t.kind)} title={t.title} aria-pressed={tab === t.kind} style={{ ...tabBtn(tab === t.kind, true), fontWeight: 500 }}><span style={{ fontSize: 14 }}>{t.icon}</span><span style={{ fontSize: 9.5, whiteSpace: 'nowrap' }}>{t.label}{t.on ? '●' : ''}</span></button>
             ))}</div>}
           </div>
           {/* corps : seul lui défile */}
@@ -1041,6 +1133,11 @@ export function SculptStudio() {
           {mode === 'organic' && tab === 'forme' && <>
             <details open style={sect}><summary style={sum}>Corps</summary>
               <Field label="Forme"><select value={org.form} onChange={(e) => setOrgP('form', e.target.value as OrgForm)} style={selStyle}>{ORG_FORMS.map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</select></Field>
+              {org.form === 'profil' && <>
+                <ProfileEditor value={org.profile} onChange={(v) => setOrgP('profile', v)} />
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, margin: '6px 0 4px' }}>{PROFILES.map((q) => <button key={q.name} onClick={() => setOrgP('profile', q.r)} style={{ ...selStyle, width: 'auto', fontSize: 11, padding: '5px 8px', fontWeight: 500 }}>{q.name}</button>)}</div>
+                <p style={hint}>Tire les poignées : chacune règle le rayon à sa hauteur, du pied (en bas) au bord (en haut). Le profil est ensuite tourné autour de l'axe.</p>
+              </>}
               {org.form === 'fleur' && <>
                 <Field label={`Pétales — ${org.petals}`}><input type="range" min={3} max={16} step={1} value={org.petals} onChange={(e) => setOrgP('petals', +e.target.value)} style={rngStyle} /></Field>
                 <Field label={`Enroulement des rubans — ${org.curl.toFixed(2)}`}><input type="range" min={0} max={1.5} step={0.05} value={org.curl} onChange={(e) => setOrgP('curl', +e.target.value)} style={rngStyle} /></Field>
@@ -1054,6 +1151,10 @@ export function SculptStudio() {
                   <Field label={`Lobes — ${org.ruffleCount}`}><input type="range" min={3} max={16} step={1} value={org.ruffleCount} onChange={(e) => setOrgP('ruffleCount', +e.target.value)} style={rngStyle} /></Field>
                   <p style={hint}>La paroi part en lobes de la mi-hauteur jusqu'au bord{org.form === 'anneau' ? ' (sur toute la bande pour un anneau)' : ''}. {org.open === 0 && org.form !== 'anneau' ? 'Ouvre le haut pour voir le bord onduler.' : ''}</p>
                 </>}
+              </>}
+              {FOOTED_FORMS.includes(org.form) && <>
+                <Field label={`Pied annulaire — ${org.foot === 0 ? 'aucun' : org.foot.toFixed(3)}`}><input type="range" min={0} max={0.12} step={0.005} value={org.foot} onChange={(e) => setOrgP('foot', +e.target.value)} style={rngStyle} /></Field>
+                {org.foot > 0 && <Field label={`Diamètre du pied — ${Math.round(org.footSize * 100)} % de la base`}><input type="range" min={0.3} max={1} step={0.02} value={org.footSize} onChange={(e) => setOrgP('footSize', +e.target.value)} style={rngStyle} /></Field>}
               </>}
               {/* Ces deux actions basculent elles-mêmes le corps sur « Ma forme ». */}
               <Field label="Partir de MA forme (sculptée ou importée)">
@@ -1083,9 +1184,12 @@ export function SculptStudio() {
             <details open style={sect}><summary style={sum}>Relief — ce qui s'ajoute{org.relief !== 'aucun' ? ' ●' : ''}</summary>
               <Field label="Ornement"><select value={org.relief} onChange={(e) => setOrgP('relief', e.target.value as OrgRelief)} style={selStyle}>{ORG_RELIEFS.map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</select></Field>
               {org.relief !== 'aucun' && <>
-                <Field label={`${isScattered(org.relief) ? 'Éléments' : org.relief === 'cannelures' ? 'Côtes' : org.relief === 'ecailles' ? 'Colonnes' : 'Finesse'} — ${reliefCount(org)}`}><input type="range" min={0} max={1} step={0.01} value={org.reliefDensity} onChange={(e) => setOrgP('reliefDensity', +e.target.value)} style={rngStyle} /></Field>
+                <Field label={`${isScattered(org.relief) ? 'Éléments' : org.relief === 'cannelures' ? 'Côtes' : org.relief === 'ecailles' || org.relief === 'trame' ? 'Colonnes' : 'Finesse'} — ${reliefCount(org)}`}><input type="range" min={0} max={1} step={0.01} value={org.reliefDensity} onChange={(e) => setOrgP('reliefDensity', +e.target.value)} style={rngStyle} /></Field>
                 <Field label={`Hauteur — ${org.reliefHeight.toFixed(3)}`}><input type="range" min={0.005} max={0.3} step={0.005} value={org.reliefHeight} onChange={(e) => setOrgP('reliefHeight', +e.target.value)} style={rngStyle} /></Field>
-                <Field label={`${org.relief === 'meandres' ? 'Part de relief' : 'Largeur'} — ${Math.round(org.reliefSize * 100)} %`}><input type="range" min={0} max={1} step={0.01} value={org.reliefSize} onChange={(e) => setOrgP('reliefSize', +e.target.value)} style={rngStyle} /></Field>
+                <Field label={`${org.relief === 'meandres' ? 'Part de relief' : org.relief === 'trame' ? 'Méplat (0 = pointe de diamant)' : 'Largeur'} — ${Math.round(org.reliefSize * 100)} %`}><input type="range" min={0} max={1} step={0.01} value={org.reliefSize} onChange={(e) => setOrgP('reliefSize', +e.target.value)} style={rngStyle} /></Field>
+                {org.relief === 'trame' && cells}
+                {org.relief === 'trame' && <p style={hint}>Une trame déplace la peau : ses flancs restent inclinés, jamais verticaux, et sa hauteur est plafonnée à 0,12. Une coque plus épaisse ou une résolution plus haute autorisent des flancs plus raides.</p>}
+                {!isScattered(org.relief) && <label style={chkRow} title="Le même relief est retiré au lieu d'être ajouté : une gravure, un estampage. Les creux prennent la troisième couleur de l'émail."><input type="checkbox" checked={org.reliefSunk} onChange={(e) => setOrgP('reliefSunk', e.target.checked)} style={{ accentColor: '#6fe0c8' }} /> ⛏ En creux (gravé, estampé)</label>}
                 {isScattered(org.relief) && <>
                   <button onClick={() => setOrgP('seed', (org.seed * 7 + 13) % 9973)} style={{ ...selStyle, fontSize: 11, padding: 7, marginBottom: 6 }} title="Les éléments sont semés à intervalles réguliers sur la surface réelle ; ce bouton en change la répartition.">🎲 Autre répartition (tirage {org.seed})</button>
                   <p style={hint}>Les éléments sont plantés sur la surface réelle, le long de sa normale : cela marche aussi sur ta pâte sculptée ou un objet importé. {org.relief === 'polypes' ? 'Avec une coque, les tubes traversent la paroi.' : ''}</p>
@@ -1095,11 +1199,12 @@ export function SculptStudio() {
             <details open style={sect}><summary style={sum}>Perforation — ce qui s'enlève{org.pore !== 'aucun' ? ' ●' : ''}</summary>
               <Field label="Ajour"><select value={org.pore} onChange={(e) => setOrgP('pore', e.target.value as OrgPore)} style={selStyle}>{ORG_PORES.map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</select></Field>
               {org.pore !== 'aucun' && org.pore !== 'lattice' && org.pore !== 'cellules' && <>
-                {(() => { const surf = org.pore === 'grille' || org.pore === 'alveoles' || org.pore === 'resille'; return <>
+                {(() => { const surf = org.pore === 'grille' || org.pore === 'alveoles' || org.pore === 'resille' || org.pore === 'trame'; return <>
                   <Field label={`${surf ? 'Colonnes autour' : 'Symétrie radiale (par anneau)'} — ${surf ? org.poreCount * 2 : org.poreCount}`}><input type="range" min={2} max={12} step={1} value={org.poreCount} onChange={(e) => setOrgP('poreCount', +e.target.value)} style={rngStyle} /></Field>
                   <Field label={`${surf ? 'Rangs en hauteur' : 'Anneaux (hauteur)'} — ${surf ? org.poreRows * 2 : org.poreRows}`}><input type="range" min={1} max={8} step={1} value={org.poreRows} onChange={(e) => setOrgP('poreRows', +e.target.value)} style={rngStyle} /></Field>
                 </> })()}
-                <Field label={`Taille des ouvertures — ${org.poreSize.toFixed(2)}`}><input type="range" min={0.04} max={0.32} step={0.01} value={org.poreSize} onChange={(e) => setOrgP('poreSize', +e.target.value)} style={rngStyle} /></Field>
+                {org.pore === 'trame' && cells}
+                {org.pore !== 'trame' && <Field label={`Taille des ouvertures — ${org.poreSize.toFixed(2)}`}><input type="range" min={0.04} max={0.32} step={0.01} value={org.poreSize} onChange={(e) => setOrgP('poreSize', +e.target.value)} style={rngStyle} /></Field>}
                 {org.pore === 'alveoles' && <Field label={`Désordre — ${org.poreJitter < 0.15 ? 'nid d\'abeille' : org.poreJitter > 0.75 ? 'veines' : 'cellules'} (${Math.round(org.poreJitter * 100)} %)`}><input type="range" min={0} max={1} step={0.01} value={org.poreJitter} onChange={(e) => setOrgP('poreJitter', +e.target.value)} style={rngStyle} /></Field>}
                 {(org.pore === 'pores' || org.pore === 'boucles') && <Field label={`Écartement à l'axe — ${org.poreRadius.toFixed(2)}`}><input type="range" min={0.1} max={0.8} step={0.02} value={org.poreRadius} onChange={(e) => setOrgP('poreRadius', +e.target.value)} style={rngStyle} /></Field>}
               </>}
@@ -1113,7 +1218,7 @@ export function SculptStudio() {
                   <p style={{ ...hint, color: org.shell === 0 && org.form !== 'anneau' ? '#ffcf9a' : hint.color }}>{org.shell === 0 && org.form !== 'anneau' ? '⚠ Il faut une coque (épaisseur ci-dessous) : sur un corps plein, il n\'y a qu\'une paroi.' : 'La paroi intérieure prend la couleur des creux. Les deux tiennent par un bord plein en haut et au pied (0,06 au moins).'}</p>
                 </>}
               </>}
-              {(org.pore === 'grille' || org.pore === 'alveoles' || org.pore === 'resille') && <p style={hint}>Motif tracé sur la surface et percé droit à travers la paroi : bords nets, une seule pièce quel que soit le réglage. Il lui faut une coque (épaisseur ci-dessous).</p>}
+              {(org.pore === 'grille' || org.pore === 'alveoles' || org.pore === 'resille' || org.pore === 'trame') && <p style={hint}>Motif tracé sur la surface et percé droit à travers la paroi : bords nets, une seule pièce quel que soit le réglage. Il lui faut une coque (épaisseur ci-dessous).</p>}
             </details>
             <details open style={sect}><summary style={sum}>Paroi et symétrie</summary>
               <Field label={`Épaisseur de coque — ${org.shell === 0 ? 'plein' : org.shell.toFixed(3)}`}><input type="range" min={0} max={0.16} step={0.005} value={org.shell} onChange={(e) => setOrgP('shell', +e.target.value)} style={rngStyle} /></Field>
@@ -1139,6 +1244,60 @@ export function SculptStudio() {
               </p>}
             </details>
             <button onClick={() => { adoptRef.current = true; setMode('sculpt') }} disabled={orgBusy || orgTris === 0} style={{ ...selStyle, marginBottom: 4, fontSize: 12, opacity: orgBusy || orgTris === 0 ? 0.5 : 1, background: 'rgba(255,140,60,0.22)', borderColor: 'rgba(255,140,60,0.55)' }} title="Bascule cette forme générée dans le mode Sculpter : tu peux ensuite l'étirer, la pincer, la lisser à la main ou à la souris. L'historique repart à zéro (la topologie change).">🖐️ Retoucher cette pièce à la main</button>
+          </>}
+          {mode === 'organic' && tab === 'atelier' && <>
+            <details open style={sect}><summary style={sum}>Mesures réelles</summary>
+              <Field label="Hauteur de la pièce finie (mm)"><div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><input type="range" min={20} max={600} step={5} value={Math.min(600, fab.realH)} onChange={(e) => setFab({ realH: +e.target.value })} style={{ ...rngStyle, flex: 1 }} /><input type="number" min={10} max={3000} value={fab.realH} onChange={(e) => { const v = +e.target.value; if (Number.isFinite(v) && v >= 10 && v <= 3000) setFab({ realH: v }) }} aria-label="Hauteur en millimètres" style={numStyle} /></div></Field>
+              <Field label={`Retrait de la terre — ${fab.shrink === 0 ? 'aucun' : nf(fab.shrink, 1) + ' %'}`}><input type="range" min={0} max={20} step={0.5} value={fab.shrink} onChange={(e) => setFab({ shrink: +e.target.value })} style={rngStyle} /></Field>
+              {measure ? <>
+                <p style={{ ...hint, color: '#ece2d8', fontSize: 11, lineHeight: 1.5 }}>
+                  Pièce finie : <b>{nf(measure.size[0] * mmUnit)} × {nf(measure.size[1] * mmUnit)} × {nf(measure.size[2] * mmUnit)} mm</b> (largeur × hauteur × profondeur)<br />
+                  {fab.shrink > 0 && <>À façonner ou imprimer : <b>{nf(fab.realH * wet)} mm</b> de haut (× {wet.toFixed(3)})<br /></>}
+                  Matière : <b>{nf(cm3(measure.volume), cm3(measure.volume) < 100 ? 1 : 0)} cm³</b>
+                </p>
+                <Field label={`Poids estimé — ≈ ${nf(cm3(measure.volume) * wet ** 3 * fab.density)} g`}><select value={fab.density} onChange={(e) => setFab({ density: +e.target.value })} style={selStyle}>{DENSITIES.map((q) => <option key={q.name} value={q.d}>{q.name} · {nf(q.d, 2)} g/cm³</option>)}</select></Field>
+                {measure.capacity && (holds
+                  ? <Field label={`Contenance — ≈ ${nf(cm3(measure.capacity[Math.round(fill * (measure.capacity.length - 1))]))} mL, rempli à ${Math.round(fill * 100)} %`}><input type="range" min={0.1} max={1} step={0.05} value={fill} onChange={(e) => setFill(+e.target.value)} style={rngStyle} /></Field>
+                  : <p style={hint}>Pièce percée : elle ne retient pas un liquide, la contenance n'est pas affichée.</p>)}
+              </> : <p style={hint}>Les mesures s'affichent une fois la pièce calculée.</p>}
+              <p style={hint}>Le fichier .stl de la pièce sort à cette taille, en millimètres{fab.shrink > 0 ? ', retrait compensé' : ''}. Le volume est mesuré sur le maillage fermé ; la contenance est comptée par tranches dans le creux, à la taille finie.</p>
+            </details>
+            <details open style={sect}><summary style={sum}>Moule{moldInfo ? ' ●' : ''}</summary>
+              <Field label="Parties du moule">
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                  <button onClick={() => setFab({ parts: 1 })} aria-pressed={fab.parts === 1} style={tabBtn(fab.parts === 1, true)} title="Un bloc ouvert en haut : la pièce en sort par le dessus. Pour les formes qui s'évasent (bol, gobelet)."><span style={{ fontSize: 11 }}>1 · ouvert en haut</span></button>
+                  <button onClick={() => setFab({ parts: 2 })} aria-pressed={fab.parts === 2} style={tabBtn(fab.parts === 2, true)} title="Deux moitiés qui se rejoignent sur un plan vertical, avec clés de repérage et trou de coulée."><span style={{ fontSize: 11 }}>2 · moitiés à clés</span></button>
+                </div>
+              </Field>
+              <Field label={`Épaisseur autour de la pièce — ${fab.wallMm} mm`}><input type="range" min={10} max={60} step={1} value={fab.wallMm} onChange={(e) => setFab({ wallMm: +e.target.value })} style={rngStyle} /></Field>
+              {fab.parts === 2 && <>
+                <Field label="Clés de repérage"><select value={fab.key} onChange={(e) => setFab({ key: e.target.value as MoldSpec['key'] })} style={selStyle}><option value="sphere">⚪ Demi-sphères</option><option value="cone">🔺 Plots coniques</option></select></Field>
+                <Field label={`Taille des clés — ${Math.round(fab.keySize * 100)} %`}><input type="range" min={0} max={1} step={0.05} value={fab.keySize} onChange={(e) => setFab({ keySize: +e.target.value })} style={rngStyle} /></Field>
+                <Field label={`Jeu clé / logement — ${nf(fab.tolMm, 2)} mm`}><input type="range" min={0} max={1} step={0.05} value={fab.tolMm} onChange={(e) => setFab({ tolMm: +e.target.value })} style={rngStyle} /></Field>
+              </>}
+              <button onClick={castMold} disabled={orgBusy || moldBusy || orgTris === 0} style={{ ...selStyle, fontSize: 12, marginBottom: 6, opacity: orgBusy || moldBusy || orgTris === 0 ? 0.5 : 1, background: 'rgba(120,220,200,0.2)', borderColor: 'rgba(120,220,200,0.55)' }}>{moldBusy ? `⏳ Moule — ${moldProgress} %` : moldInfo ? '🧱 Refaire le moule' : '🧱 Fabriquer le moule'}</button>
+              {moldMsg && <p style={{ ...hint, color: '#ffcf9a' }}>{moldMsg}</p>}
+              {moldInfo && (() => {
+                const L = (v: number) => (v * moldInfo.scale ** 3) / 1e6, k = moldInfo.scale, b = moldInfo.block
+                const mix = plasterMix(moldInfo.parts.reduce((a, q) => a + L(q.volume), 0))
+                return <>
+                  <p style={{ ...hint, fontSize: 11, color: moldInfo.undercut > 0.01 ? '#ffcf9a' : '#a8f0e0' }}>{moldInfo.undercut > 0.01
+                    ? `⚠ Contre-dépouille : ${nf(moldInfo.undercut * 100, 1)} % de la pièce resterait prise dans un moule rigide. ${moldInfo.n === 1 ? 'Essaie deux parties, ou une forme qui s\'évase vers le haut.' : 'Allège le relief, ou prévois un moule souple.'}`
+                    : '✓ Dépouille : rien ne retient la pièce dans ce moule.'}</p>
+                  <p style={{ ...hint, color: '#ece2d8', fontSize: 11, lineHeight: 1.5 }}>
+                    Bloc : <b>{nf((b.max[0] - b.min[0]) * k)} × {nf((b.max[1] - b.min[1]) * k)} × {nf((b.max[2] - b.min[2]) * k)} mm</b><br />
+                    {moldInfo.parts.map((q, i) => `${moldInfo.n === 1 ? 'Moule' : i === 0 ? 'Partie A' : 'Partie B'} : ${nf(L(q.volume), 2)} L${q.watertight ? '' : ' (maillage à vérifier)'}`).join(' · ')}<br />
+                    Coulé en plâtre : ≈ <b>{nf(mix.plasterKg, 2)} kg</b> de plâtre et <b>{nf(mix.waterL, 2)} L</b> d'eau
+                  </p>
+                  <Field label={`Écart d'affichage — ${moldGap.toFixed(2)}`}><input type="range" min={0} max={1} step={0.01} value={moldGap} onChange={(e) => setMoldGap(+e.target.value)} style={rngStyle} /></Field>
+                  <div style={{ display: 'flex', gap: 5, marginBottom: 6 }}>
+                    {moldInfo.parts.map((_q, i) => <button key={i} onClick={() => exportMoldPart(i)} style={{ ...selStyle, flex: 1, fontSize: 11, padding: 7 }} title="Maillage fermé, en millimètres, retrait compensé.">🖨️ {moldInfo.n === 1 ? 'Moule' : i === 0 ? 'Partie A' : 'Partie B'} .stl</button>)}
+                    <button onClick={dropMold} style={{ ...selStyle, width: 34, fontSize: 11, padding: 7, background: 'rgba(255,80,80,0.18)', borderColor: 'rgba(255,80,80,0.4)' }} title="Retirer le moule de la vue">✕</button>
+                  </div>
+                </>
+              })()}
+              <p style={hint}>Le moule épouse la peau extérieure de la pièce : ni les ajours ni le creux. Les fichiers sont les parties elles-mêmes (à imprimer pour estamper, ou comme modèles) ; le dosage plâtre / eau est un repère pour les couler (environ 73 d'eau pour 100 de plâtre), la fiche de ton plâtre fait foi.</p>
+            </details>
           </>}
           </div>
         </div>
@@ -1187,6 +1346,33 @@ export function SculptStudio() {
       </div>
       {!narrow && <div style={{ position: 'absolute', right: 20, top: 66, zIndex: 9, fontSize: 10, color: bgMode === 'studio' ? '#6f6a62' : '#8a8a8a', pointerEvents: 'none', textAlign: 'right', lineHeight: 1.4 }}>{mode === 'sculpt' ? 'clic gauche : sculpter · clic droit : tourner' : 'glisser : tourner'} · molette : zoom</div>}
     </div>
+  )
+}
+
+/** Le profil d'une pièce tournée : six poignées, du pied au bord, à tirer de côté. */
+function ProfileEditor({ value, onChange }: { value: number[]; onChange: (v: number[]) => void }) {
+  const W = 268, H = 190, pad = 14, n = value.length, sc = (W / 2 - pad) / 0.84
+  const drag = useRef(-1)
+  const yOf = (t: number) => H - pad - t * (H - 2 * pad)
+  const side = Array.from({ length: 41 }, (_v, i) => [profileRadius(value, i / 40) * sc, yOf(i / 40)])
+  const path = `M ${side.map(([r, y]) => `${(W / 2 + r).toFixed(1)} ${y.toFixed(1)}`).join(' L ')} L ${[...side].reverse().map(([r, y]) => `${(W / 2 - r).toFixed(1)} ${y.toFixed(1)}`).join(' L ')} Z`
+  const move = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (drag.current < 0) return
+    const b = e.currentTarget.getBoundingClientRect(), r = Math.abs((e.clientX - b.left) * (W / b.width) - W / 2) / sc
+    const v = value.slice(); v[drag.current] = Math.round(clamp(0.05, 0.8, r) * 100) / 100
+    if (v[drag.current] !== value[drag.current]) onChange(v)
+  }
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Profil de la pièce" onPointerMove={move} onPointerUp={() => { drag.current = -1 }} onPointerLeave={() => { drag.current = -1 }}
+      style={{ width: '100%', display: 'block', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.14)', borderRadius: 8, touchAction: 'none' }}>
+      <line x1={W / 2} y1={4} x2={W / 2} y2={H - 4} stroke="rgba(255,255,255,0.22)" strokeDasharray="3 4" />
+      <path d={path} fill="rgba(111,224,200,0.16)" stroke="#6fe0c8" strokeWidth={1.5} />
+      {value.map((r, i) => <g key={i}>
+        <line x1={W / 2} y1={yOf(i / (n - 1))} x2={W / 2 + r * sc} y2={yOf(i / (n - 1))} stroke="rgba(255,140,60,0.35)" />
+        <circle cx={W / 2 + r * sc} cy={yOf(i / (n - 1))} r={7} fill="#ff8c3c" stroke="#1a1310" strokeWidth={1.5} style={{ cursor: 'ew-resize' }}
+          onPointerDown={(e) => { drag.current = i; try { (e.currentTarget.ownerSVGElement as SVGSVGElement).setPointerCapture(e.pointerId) } catch { /* pointeur fabriqué */ } }}><title>{`Rayon ${r.toFixed(2)}`}</title></circle>
+      </g>)}
+    </svg>
   )
 }
 

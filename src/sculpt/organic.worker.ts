@@ -17,8 +17,9 @@ import { shadeMesh } from './shade'
 import { meshToField } from './meshField'
 import { finishMesh } from './finish'
 import type { Field } from '../morpho/marching'
+import { meshVolume, capacityCurve, solidBox, undercut, moldFields, outward, type MoldSpec } from './mold'
 
-interface Req { id: number; params: OrganicParams; smooth: number; mainOnly?: boolean; source?: { pos: number[] | Float32Array; idx?: number[] | Uint32Array } | null }
+interface Req { id: number; kind?: 'mold'; mold?: MoldSpec; params: OrganicParams; smooth: number; mainOnly?: boolean; source?: { pos: number[] | Float32Array; idx?: number[] | Uint32Array } | null }
 
 self.onmessage = (e: MessageEvent<Req>) => {
   const { id, params, smooth, source } = e.data
@@ -39,6 +40,7 @@ self.onmessage = (e: MessageEvent<Req>) => {
     }
     const base = usesMesh ? 0.45 : 0
     const parts = organicParts(params, body)
+    if (e.data.kind === 'mold' && e.data.mold) { castMold(id, parts.solid(), e.data.mold, params.res, base, report, (msg, t) => post(msg, t ?? [])); return }
     const raw = marchingCubes(parts.field, Math.max(24, Math.min(160, Math.round(params.res))), ORG_BOUND, 0, (t) => report(base + t * (1 - base)), true)
     if (raw.getAttribute('position').count < 3) { post({ id, empty: true }); return }
     post({ id, progress: 94 })
@@ -55,8 +57,39 @@ self.onmessage = (e: MessageEvent<Req>) => {
     const transfer: Transferable[] = [pos.buffer, shade.buffer]
     if (nrm) transfer.push(nrm.buffer)
     if (idx) transfer.push(idx.buffer)
-    post({ id, position: pos, normal: nrm, index: idx, shade, tris: (idx ? idx.length : pos.length / 3) / 3, stats }, transfer)
+    // Mesures : la matière (volume du maillage fermé) et, pour un récipient, ce qu'il contient
+    // à chaque niveau de remplissage.
+    const measure = { volume: meshVolume(geo), capacity: parts.cavity ? capacityCurve(parts.cavity, params) : null }
+    post({ id, position: pos, normal: nrm, index: idx, shade, tris: (idx ? idx.length : pos.length / 3) / 3, stats, measure }, transfer)
   } catch (err) {
     post({ id, error: String((err as Error)?.message ?? err) })
   }
+}
+
+/** The mould : each part meshed at the piece's own grain, on a grid centred on the block. */
+function castMold(id: number, solid: Field, m: MoldSpec, pieceRes: number, base: number, report: (t: number) => void, post: (msg: unknown, transfer?: Transferable[]) => void) {
+  const sb = solidBox(solid)
+  if (!sb) { post({ id, kind: 'mold', error: 'Rien à mouler : la pièce est vide.' }); return }
+  const wall = Math.max(m.wall, 0.06)
+  const half = Math.max(sb.box.max[0] - sb.box.min[0], sb.box.max[1] - sb.box.min[1] + 0.2, sb.box.max[2] - sb.box.min[2]) / 2 + wall + 0.06
+  const res = Math.max(48, Math.min(160, Math.round((2 * half) / ((2 * ORG_BOUND) / Math.max(40, pieceRes)))))
+  const vox = (2 * half) / res
+  // Loin de la pièce, sa distance n'a pas à être calculée : celle à sa boîte suffit.
+  const [a0, a1, a2] = sb.box.min, [b0, b1, b2] = sb.box.max
+  const near: Field = (x, y, z) => { const q = Math.hypot(Math.max(a0 - x, 0, x - b0), Math.max(a1 - y, 0, y - b1), Math.max(a2 - z, 0, z - b2)); return q > 0.06 ? q : solid(x, y, z) }
+  const { fields, block, keys } = moldFields(near, sb.box, sb.top, { ...m, wall }, vox)
+  const c = [(block.min[0] + block.max[0]) / 2, (block.min[1] + block.max[1]) / 2, (block.min[2] + block.max[2]) / 2]
+  const out: { position: Float32Array; normal: Float32Array; index: Uint32Array; volume: number; watertight: boolean }[] = []
+  const transfer: Transferable[] = []
+  fields.forEach((f, i) => {
+    const raw = marchingCubes((x, y, z) => f(x + c[0], y + c[1], z + c[2]), res, half, 0, (t) => report(base + ((i + t) / fields.length) * (1 - base) * 0.92), true)
+    raw.translate(c[0], c[1], c[2])
+    const { geo, stats } = finishMesh(raw, { smooth: 0, minFrac: 0.02 })
+    outward(geo)
+    const position = (geo.getAttribute('position').array as Float32Array).slice(), normal = (geo.getAttribute('normal').array as Float32Array).slice()
+    const index = new Uint32Array(geo.getIndex()!.array as ArrayLike<number>)
+    out.push({ position, normal, index, volume: meshVolume(geo), watertight: stats.watertight && stats.components - stats.removed === 1 })
+    transfer.push(position.buffer, normal.buffer, index.buffer)
+  })
+  post({ id, kind: 'mold', parts: out, undercut: undercut(solid, sb.box, m.parts), block, keys }, transfer)
 }

@@ -20,8 +20,9 @@
 import type { Field } from '../morpho/marching'
 import { noise3, smin } from '../morpho/fields'
 import type { OrganicParams } from './organic'
+import { trame } from './trame'
 
-export type OrgRelief = 'aucun' | 'cannelures' | 'ecailles' | 'meandres' | 'polypes' | 'epines' | 'rosettes' | 'perles'
+export type OrgRelief = 'aucun' | 'cannelures' | 'ecailles' | 'meandres' | 'polypes' | 'epines' | 'rosettes' | 'perles' | 'trame'
 export const ORG_RELIEFS: { kind: OrgRelief; label: string }[] = [
   { kind: 'aucun', label: '— Aucun (surface nue)' },
   { kind: 'polypes', label: '🪸 Polypes (tubes et coupes)' },
@@ -31,6 +32,7 @@ export const ORG_RELIEFS: { kind: OrgRelief; label: string }[] = [
   { kind: 'ecailles', label: '🍃 Écailles / pétales imbriqués' },
   { kind: 'cannelures', label: '🐚 Cannelures (côtes)' },
   { kind: 'meandres', label: '🧠 Méandres (corail cerveau)' },
+  { kind: 'trame', label: '🔲 Trame paramétrique (pastilles, carreaux, pointes)' },
 ]
 const SCATTERED: OrgRelief[] = ['polypes', 'epines', 'rosettes', 'perles']
 export const isScattered = (r: OrgRelief) => SCATTERED.includes(r)
@@ -48,6 +50,7 @@ export function reliefCount(p: Pick<OrganicParams, 'relief' | 'reliefDensity'>):
     case 'cannelures': return Math.round(4 + d * 36)
     case 'ecailles': return Math.round(5 + d * 23)
     case 'meandres': return Math.round(8 + d * 26)
+    case 'trame': return Math.round(6 + d * 42)
     default: return Math.round(8 + d * d * 250)
   }
 }
@@ -89,6 +92,31 @@ export function latticeRelief(p: OrganicParams): Field | null {
         if (v > best) best = v
       }
       return H * best * fits(rad)
+    }
+  }
+  if (p.relief === 'trame') {
+    // Une case de la trame par pastille, à peu près carrée sur le ventre de la pièce.
+    // « Largeur » règle le chanfrein : 100 % = pastille plate, 0 % = pointe de diamant.
+    const rows = Math.max(1, Math.round(1.75 / ((TAU * 0.4) / n)))
+    const t = trame({ cols: n, rows, gutter: p.cellGutter, corner: p.cellCorner, rot: p.cellRot, grade: p.cellGrade, stagger: p.cellStagger, res: p.res })
+    // Un relief en nappe DÉPLACE la peau : il ne sait pas faire un flanc vertical.
+    //  - Étroit et raide, il s'émiette : vu en biais par la grille, un point isolé se détache
+    //    du sommet (2 à 4 grains mesurés sur des pointes de 3 mailles de large). Sous trois
+    //    mailles de méplat, la pente est bornée à 0,75 et la hauteur suit.
+    //  - Sur une coque, la paroi suit le relief : un flanc raide l'amincit jusqu'à la rompre
+    //    (583 fragments mesurés avec des pastilles plates hautes de 0,2). La pente est bornée
+    //    par ce que l'épaisseur de paroi permet ; sur un corps plein, par 2,5.
+    //  - Plus haute que 0,12, une case en prisme en croise d'autres dans les creux du corps.
+    const Hc = Math.min(H, 0.12)
+    const steep = p.shell > 0.001 ? Math.min(2.5, Math.sqrt(Math.max(0.06, ((2 * p.shell) / (1.6 * vox)) ** 2 - 1))) : 2.5
+    return (x, y, z) => {
+      const d = t.field(x, y, z)
+      if (d >= 0) return 0
+      const half = t.half(), want = Math.max(0.4 * vox, (1 - 0.85 * size) * half)
+      const wide = sat((half - Math.min(half, Math.max(want, Hc / steep)) - vox) / vox)
+      const slope = Math.min(0.75, steep) + (steep - Math.min(0.75, steep)) * wide
+      const bevel = Math.min(half, Math.max(want, Hc / slope))
+      return Math.min(Hc, slope * bevel) * sat(-d / bevel)
     }
   }
   if (p.relief === 'meandres') {
