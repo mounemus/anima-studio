@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Camera, Mic, Sun, Maximize2, MessageCircle, Video, ImageDown, Settings, Monitor, MonitorPlay, Music, ScanFace, Glasses, Clock, Sparkles, Aperture, PenTool, Disc3, Atom, Workflow, Shapes, Guitar, MonitorDown, Flower2, Radar } from 'lucide-react'
+import { Camera, Mic, Sun, Maximize2, MessageCircle, Video, ImageDown, Settings, Monitor, MonitorPlay, Music, ScanFace, Glasses, Clock, Sparkles, Aperture, PenTool, Disc3, Atom, Workflow, Shapes, Guitar, MonitorDown, Flower2, Radar, Hexagon } from 'lucide-react'
 import { useInstall } from './install'
 import { startMood, stopMood, isMoodActive, triggerMoodReflect } from '../engine/MoodEngine'
 import { Link } from 'react-router-dom'
@@ -386,6 +386,9 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
         </Link>
         <Link to="/kinect" title="Atelier Kinect — nuage de points 3D, squelettes, masque de présence pour le mapping, scan 3D" style={{ display: 'inline-flex' }}>
           <button className="ghost icon"><Radar size={16} /></button>
+        </Link>
+        <Link to="/islamic" title="Art islamique — motifs géométriques, arabesques, calligraphie et muqarnas, à plat et en volume, avec mesures et fichiers de fabrication" style={{ display: 'inline-flex' }}>
+          <button className="ghost icon"><Hexagon size={16} /></button>
         </Link>
         <Link to="/admin" title="Administration" style={{ display: 'inline-flex' }}>
           <button className="ghost icon"><Settings size={16} /></button>

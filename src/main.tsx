@@ -15,6 +15,7 @@ import { registerServiceWorker } from './ui/install'
 import { MorphogenesisStudio } from './morpho/MorphogenesisStudio'
 import { KineticStudio } from './kinetic/KineticStudio'
 import { KinectStudio } from './kinect/KinectStudio'
+import { IslamicStudio } from './islamic/IslamicStudio'
 import { ErrorBoundary } from './ui/ErrorBoundary'
 import { FrontGate } from './FrontGate'
 
@@ -36,6 +37,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/morpho"element={<FrontGate><MorphogenesisStudio /></FrontGate>} />
           <Route path="/kinetic" element={<FrontGate><KineticStudio /></FrontGate>} />
           <Route path="/kinect" element={<FrontGate><KinectStudio /></FrontGate>} />
+          <Route path="/islamic" element={<FrontGate><IslamicStudio /></FrontGate>} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
