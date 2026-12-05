@@ -7,7 +7,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { giveScan } from './handoff'
+import { giveScan, hasPhotos } from './handoff'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
@@ -17,7 +17,7 @@ import { useKinect, kinect, kinectView, connectKinect, turnKinectOff, autoConnec
 import { senseBus } from '../senses/SenseBus'
 import { BONES, SCAN_DEFAULTS, pointAt, present, meshFromDepth, depthStats, type DepthFrame, type ScanOpts, type MaskMode, type Mesh } from './core'
 import { refine, meshStats, RECIPE_DEFAULTS, type Recipe, type Holes } from './refine'
-import { askAdvice, localAdvice, type Advice } from './advice'
+import { askAdvice, localAdvice, type Advice, type Origin } from './advice'
 import { AtelierMenu } from '../ui/ateliers'
 import { PhotoScan } from './PhotoScan'
 
@@ -74,7 +74,7 @@ export function KinectStudio() {
   const k = useKinect(), navigate = useNavigate()
   const { settings } = k, m = settings.mask
   const mountRef = useRef<HTMLDivElement>(null), insetRef = useRef<HTMLCanvasElement>(null), fusionRef = useRef<HTMLCanvasElement>(null)
-  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 700)   // sur téléphone, le panneau couvrirait la scène
+  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 700 || hasPhotos())   // sur téléphone, le panneau couvrirait la scène ; sauf si des photos attendent
   const [mirror, setMirror] = useState(true)
   const [ptSize, setPtSize] = useState(2)
   const [tiltWant, setTiltWant] = useState<number | null>(null)
@@ -85,14 +85,15 @@ export function KinectStudio() {
   const [note, setNote] = useState('')
   const [stats, setStats] = useState({ fps: 0, valid: 0, near: 0, people: [] as string[] })
   const [scanInfo, setScanInfo] = useState('')
-  const [mode, setMode] = useState<'vue' | 'autour' | 'photo'>('vue')   // une vue (Kinect posé), autour d'un objet (Kinect à la main), photos du téléphone
+  const [mode, setMode] = useState<'vue' | 'autour' | 'photo'>(() => (hasPhotos() ? 'photo' : 'vue'))   // une vue (Kinect posé), autour d'un objet (Kinect à la main), photos du téléphone
   const around = mode === 'autour'
   const [cube, setCube] = useState({ size: 1.5, vox: 384, dist: 1.3 })
   const [meshStep, setMeshStep] = useState(1)
   const live = useRef({ mirror, ptSize, scan, showScan })
   live.current = { mirror, ptSize, scan, showScan }
   const three = useRef<{ mesh: THREE.Mesh; cloud: THREE.Points; shot: () => string; look: () => void } | null>(null)
-  const raw = useRef<{ mesh: Mesh; around: boolean } | null>(null)   // le scan tel qu'il est sorti, avant finition
+  const [fromCapture] = useState(hasPhotos)   // arrivé de la page de prise de vue avec des photos : la section Scan 3D s'ouvre
+  const raw = useRef<{ mesh: Mesh; around: boolean; origine?: Origin } | null>(null)   // le scan tel qu'il est sorti, avant finition
   const [recipe, setRecipe] = useState<Recipe>(RECIPE_DEFAULTS)
   const [advice, setAdvice] = useState<Advice | null>(null)
   const [aiNote, setAiNote] = useState('')
@@ -280,7 +281,7 @@ export function KinectStudio() {
     setBusy(true); setAiNote('Le modèle regarde le scan…')
     const stats = meshStats(src.mesh)
     try {
-      const a = await askAdvice(t.shot(), stats, src.around)
+      const a = await askAdvice(t.shot(), stats, src.around, src.origine)
       setAdvice(a); setRecipe(a.recette); setAiNote('')
     } catch (e: any) {
       setAdvice(null); setRecipe(localAdvice(stats))
@@ -302,10 +303,11 @@ export function KinectStudio() {
   }
   const backToRaw = () => { const src = raw.current; if (src) { show(src.mesh, '', false); setRefined('') } }
 
-  /** Un scan par photogrammétrie, déjà redressé et à l'échelle : montré tel qu'il est (pas en miroir), vue cadrée sur lui. */
-  const fromPhotos = (r: Mesh) => {
+  /** Un scan d'après photos (photogrammétrie ou silhouettes), déjà redressé et à l'échelle : montré tel qu'il est (pas en miroir), vue cadrée sur lui. */
+  const fromPhotos = (r: Mesh, origine: Origin) => {
     setSnap(null); setMirror(false); live.current.mirror = false
     show(r, "Rien autour du point visé : agrandir « Garder autour du point visé ».", 'autour'); setShowScan(true)
+    if (raw.current) raw.current.origine = origine
     requestAnimationFrame(() => requestAnimationFrame(() => three.current?.look()))   // après que la vue a quitté le miroir
   }
 
@@ -370,7 +372,7 @@ export function KinectStudio() {
             {stats.people.map((p) => <div key={p}>{p}</div>)}{!stats.people.length && <div style={{ color: '#9a9aa5' }}>Personne en vue (se tenir entre 1 et 4 m, corps entier visible).</div>}</div>}
           {note && <div role="status" style={{ ...hint, color: '#ffd200' }}>{note}</div>}
 
-          <Section title="Capteur et vue" open>
+          <Section title="Capteur et vue" open={!fromCapture}>
             <Slider label="Inclinaison du capteur (moteur)" value={tiltWant ?? k.tilt} min={-27} max={27} unit="°" onChange={setTiltWant}
               onCommit={() => { if (tiltWant !== null) { sendKinect({ cmd: 'tilt', angle: tiltWant }); setTimeout(() => setTiltWant(null), 2500) } }} />
             <Check label="Couleur de la caméra sur les points" checked={settings.color} onChange={(v) => setKinectSettings({ color: v })} />
@@ -410,9 +412,9 @@ export function KinectStudio() {
             <Slider label="Décalage vertical" value={m.dy} min={-0.5} max={0.5} step={0.005} onChange={(v) => setMaskOpts({ dy: v })} />
           </Section>
 
-          <Section title="Scan 3D">
+          <Section title="Scan 3D" open={fromCapture}>
             <div style={{ display: 'flex', gap: 6, margin: '8px 0' }}>
-              {([['vue', 'Une vue', 'Kinect posé : une vue en relief'], ['autour', 'Autour', "Kinect à la main : autour d'un objet"], ['photo', 'Téléphone', 'Photogrammétrie : des photos prises au téléphone']] as const).map(([id, label, title]) => (
+              {([['vue', 'Une vue', 'Kinect posé : une vue en relief'], ['autour', 'Autour', "Kinect à la main : autour d'un objet"], ['photo', 'Photos', 'D’après des photos prises tout autour de l’objet (téléphone)']] as const).map(([id, label, title]) => (
                 <button key={id} onClick={() => setMode(id)} aria-pressed={mode === id} title={title} disabled={k.fusion.on && id !== 'autour'} style={{ ...btn, padding: '8px 4px', fontSize: 12, background: mode === id ? ACCENT : btn.background, color: mode === id ? '#000' : '#fff' }}>{label}</button>
               ))}
             </div>

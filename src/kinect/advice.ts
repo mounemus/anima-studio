@@ -65,10 +65,12 @@ export function localAdvice(s: MeshStats): Recipe {
 }
 
 /** Montre le scan au modèle. Rejette avec un message lisible si la route ne répond pas (pas de session, pas de clé, hors ligne). */
-export async function askAdvice(jpegBase64: string, stats: MeshStats, around: boolean): Promise<Advice> {
+/** D'où vient le scan, quand ce n'est pas le Kinect : le modèle ne lit pas ses défauts de la même façon. */
+export type Origin = 'photogrammetrie' | 'silhouettes'
+export async function askAdvice(jpegBase64: string, stats: MeshStats, around: boolean, origine?: Origin): Promise<Advice> {
   let r: Response
   try {
-    r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ image: jpegBase64, stats, around }) })
+    r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ image: jpegBase64, stats, around, origine }) })
   } catch { throw new Error('serveur injoignable') }
   const body = await r.json().catch(() => null) as { error?: string; advice?: unknown } | null
   if (!r.ok) throw new Error(r.status === 401 ? 'session du studio fermée (se reconnecter)' : body?.error || `erreur ${r.status}`)

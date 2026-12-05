@@ -23,6 +23,10 @@ Tu reçois une image du scan tel qu'il s'affiche (maillage coloré sur fond somb
 - « une vue » : le capteur était posé, on n'a que la face tournée vers lui. C'est un relief ouvert derrière, pas un objet fermé.
 - « autour d'un objet » : le capteur a tourné autour de l'objet, on a un volume, avec des manques là où il n'est pas passé (souvent le dessus, le dessous, les creux).
 
+Le scan peut aussi venir de photos prises au téléphone, sans Kinect ; le message le dit alors :
+- « photogrammétrie » : surface mesurée d'après des dizaines de photos, fidèle mais granuleuse là où l'objet est lisse, brillant ou mince, avec parfois un reste de table.
+- « silhouettes » : volume sculpté d'après les contours de l'objet sur chaque photo. Pas de bruit ni de trou, mais les creux que les contours ne montrent pas sont comblés (intérieur d'un bol, d'un vase), le dessus et le dessous peuvent finir en pointe ou en cône s'ils n'ont pas été photographiés, et les couleurs sont floues. Pour lui : support false, holes "aucun", smooth 1 ou 2, et dis dans "manque" ce que cette méthode a dû combler.
+
 Dis ce que tu vois, puis choisis la recette de finition que l'atelier appliquera lui-même par calcul :
 - support : true s'il y a autour de l'objet une grande surface plane qui n'en fait pas partie (mur derrière, table ou sol dessous) et qu'il faut retirer pour isoler l'objet. false si le plan fait partie du sujet ou s'il n'y en a pas.
 - debris : true pour retirer les petits morceaux flottants détachés du sujet. false seulement si le sujet est lui-même fait de plusieurs pièces séparées qu'il faut garder.
@@ -39,7 +43,7 @@ export default async function handler(req: Request): Promise<Response> {
   const gate = await guard(req, { bucket: 'scan', perMin: 10 })
   if (gate instanceof Response) return gate
   // Une vue réduite à 1024 px en JPEG pèse 60 à 300 ko en base64.
-  const parsed = await readJsonCapped<{ image?: unknown; stats?: unknown; around?: unknown }>(req, 1400 * 1024)
+  const parsed = await readJsonCapped<{ image?: unknown; stats?: unknown; around?: unknown; origine?: unknown }>(req, 1400 * 1024)
   if (parsed instanceof Response) return parsed
   const image = typeof parsed.image === 'string' && parsed.image.length > 100 && /^[A-Za-z0-9+/=]+$/.test(parsed.image) ? parsed.image : ''
   if (!image) return json({ error: 'Image du scan manquante.' }, 400)
@@ -53,7 +57,7 @@ export default async function handler(req: Request): Promise<Response> {
     role: 'user' as const,
     content: [
       { type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: image } },
-      { type: 'text' as const, text: `Scan ${parsed.around === true ? '« autour d\'un objet »' : '« une vue »'}. Mesures (tailles en millimètres, "holes" = nombre de trous, "pieces" = morceaux séparés) : ${stats}` },
+      { type: 'text' as const, text: `Scan ${parsed.origine === 'silhouettes' ? '« silhouettes », d’après des photos' : parsed.origine === 'photogrammetrie' ? '« photogrammétrie », d’après des photos' : parsed.around === true ? '« autour d\'un objet »' : '« une vue »'}. Mesures (tailles en millimètres, "holes" = nombre de trous, "pieces" = morceaux séparés) : ${stats}` },
     ],
   }]
   try {

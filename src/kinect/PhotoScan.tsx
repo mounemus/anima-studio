@@ -1,55 +1,83 @@
 /**
- * Acquisition 3D — scan par photogrammétrie, côté PC : recevoir les photos du téléphone (ou en choisir sur le
- * disque), les confier au pont local qui lance COLMAP, suivre le calcul, puis mettre le maillage en place.
+ * Acquisition 3D — scan d'après photos : les recevoir du téléphone (ou en prendre / en choisir sur cet appareil),
+ * puis reconstruire l'objet, par l'un de deux moteurs :
+ * - « sur cet appareil » (`segment.ts`, `hull.ts`) : silhouettes détourées par MediaPipe puis volume sculpté par
+ *   calcul. Rien à installer, marche sur le téléphone lui-même ; forme approchée (creux comblés) ;
+ * - « COLMAP » (`photo.ts`) : photogrammétrie par le pont local d'un PC. Mesure fidèle, mais il faut le pont.
  */
 import { useEffect, useRef, useState } from 'react'
 import { hostLink, type Link, type LinkState } from '../remote/link'
 import { Qr } from '../remote/Qr'
 import type { Mesh } from './core'
+import type { Origin } from './advice'
+import { takePhotos } from './handoff'
 import { PHOTO_BRIDGE, PLACEMENT, frameFromPoses, parseBridge, photoInbox, placeScan, plyToMesh, type BridgeState, type Frame, type Placement } from './photo'
+import type { ScanResult } from './segment'
 
 type SliderProps = { label: string; value: number; min: number; max: number; step?: number; unit?: string; onChange: (v: number) => void; onCommit?: () => void }
 interface Ui { btn: React.CSSProperties; hint: React.CSSProperties; accent: string; Slider: (p: SliderProps) => React.ReactNode; Check: (p: { label: string; checked: boolean; onChange: (v: boolean) => void }) => React.ReactNode }
 
 // durées mesurées avec COLMAP 4.2.1 sur une RTX 4070, 36 photos de 1 600 × 1 200 : 2 min 43 s et 5 min 50 s
 const QUALITY = [['low', 'Rapide (aperçu : des parties peuvent manquer)'], ['medium', 'Normale (quelques minutes)'], ['high', 'Fine (long, carte graphique chargée)']]
+/** Finesse de la grille du moteur sur l'appareil (cases par côté). */
+const FINESSE = [['64', 'Rapide'], ['96', 'Normale'], ['128', 'Fine']]
 const mmss = (s: number) => `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`
+const okPose = (b: unknown): b is number[] => Array.isArray(b) && b.length === 9 && b.every((v) => typeof v === 'number' && Number.isFinite(v))
+type Engine = 'ici' | 'colmap'
 
 /** `onMesh` : le maillage mis en place, à afficher comme un nouveau scan. */
-export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh) => void }) {
+export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: Origin) => void }) {
   const { btn, hint, accent, Slider, Check } = ui
-  const photos = useRef<Blob[]>([]), seen = useRef(new Set<number>()), link = useRef<Link | null>(null)
-  const raw = useRef<{ mesh: Mesh; frame: Frame | null } | null>(null)
-  const [count, setCount] = useState({ n: 0, mb: 0, thumb: '' })
+  const photos = useRef<Blob[]>([]), bases = useRef<(number[] | null)[]>([]), seen = useRef(new Set<number>()), poseOf = useRef(new Map<number, number[]>()), link = useRef<Link | null>(null)
+  const raw = useRef<{ mesh: Mesh; frame: Frame | null; hull: boolean } | null>(null)
+  const [count, setCount] = useState({ n: 0, mb: 0, thumb: '', posed: 0 })
   const [phone, setPhone] = useState<{ state: LinkState; code?: string; note?: string }>({ state: 'off' })
+  const [engine, setEngine] = useState<Engine>('ici')
   const [st, setSt] = useState<BridgeState | null>(null)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState('')
   const [quality, setQuality] = useState('medium')
+  const [res, setRes] = useState('96'), [elev, setElev] = useState(25), [cut, setCut] = useState(0)
+  const [prog, setProg] = useState<{ label: string; t: number } | null>(null)
+  const [report, setReport] = useState<ScanResult | null>(null)
   const [place, setPlace] = useState<Placement>(PLACEMENT)
   const [placed, setPlaced] = useState(false)
   const placeNow = useRef(place); placeNow.current = place
 
-  const add = (list: Blob[]) => {
-    photos.current.push(...list)
-    setCount((c) => { if (c.thumb) URL.revokeObjectURL(c.thumb); const last = photos.current[photos.current.length - 1]; return { n: photos.current.length, mb: photos.current.reduce((s, b) => s + b.size, 0) / 1e6, thumb: last ? URL.createObjectURL(last) : '' } })
+  const add = (list: Blob[], poses: (number[] | null)[] = []) => {
+    photos.current.push(...list); bases.current.push(...list.map((_, i) => poses[i] ?? null))
+    setCount((c) => { if (c.thumb) URL.revokeObjectURL(c.thumb); const last = photos.current[photos.current.length - 1]; return { n: photos.current.length, mb: photos.current.reduce((s, b) => s + b.size, 0) / 1e6, thumb: last ? URL.createObjectURL(last) : '', posed: bases.current.filter(Boolean).length } })
   }
-  const clear = () => { photos.current = []; seen.current.clear(); add([]); link.current?.send({ t: 'recu', total: 0 }) }
+  const clear = () => { photos.current = []; bases.current = []; seen.current.clear(); poseOf.current.clear(); add([]); setReport(null); link.current?.send({ t: 'recu', total: 0 }) }
   useEffect(() => () => link.current?.close(), [])
 
   // ───────── le téléphone ─────────
   const pair = () => {
     if (phone.state !== 'off') { link.current?.close(); return }
     setPhone({ state: 'waiting' })
-    const inbox = photoInbox((n, photo) => { if (!seen.current.has(n)) { seen.current.add(n); add([photo]) } link.current?.send({ t: 'recu', total: seen.current.size }) })
+    const inbox = photoInbox((n, photo) => { if (!seen.current.has(n)) { seen.current.add(n); add([photo], [poseOf.current.get(n) ?? null]) } link.current?.send({ t: 'recu', total: seen.current.size }) })
+    // l'orientation de l'appareil précède chaque photo : elle sert au moteur « sur cet appareil »
+    const pose = (m: string) => { try { const j = JSON.parse(m); if (j?.t === 'pose' && Number.isInteger(j.n) && okPose(j.b)) poseOf.current.set(j.n, j.b) } catch { /* pas pour nous */ } }
     void hostLink({
       onCode: (code) => setPhone((p) => ({ ...p, code })),
       onState: (state, n) => { if (state === 'off') setPhone({ state, note: n }); else setPhone((p) => ({ ...p, state })); if (state === 'on') link.current?.send({ t: 'recu', total: seen.current.size }) },
-      onMsg: (m) => { inbox.msg(m) }, onBin: inbox.bin,
+      onMsg: (m) => { if (!inbox.msg(m)) pose(m) }, onBin: inbox.bin,
     }).then((l) => { link.current = l })
   }
 
-  // ───────── le pont ─────────
+  // ───────── moteur sur cet appareil : silhouettes ─────────
+  const scanHere = async (trim = cut) => {
+    setNote(''); setReport(null); setProg({ label: 'Chargement du détourage (6 Mo, une fois)', t: 0 })
+    try {
+      const { silhouetteScan } = await import('./segment')   // MediaPipe n'est chargé que si l'on s'en sert
+      const r = await silhouetteScan(photos.current, bases.current, { res: Number(res), elev, cut: trim, onStep: (label, t) => setProg({ label, t }) })
+      raw.current = { mesh: r.mesh, frame: null, hull: true }; setReport(r); apply(placeNow.current)
+    } catch (e: any) { setNote(`Reconstruction impossible : ${e?.message ?? e}`) } finally { setProg(null) }
+  }
+  // arrivé de la page de prise de vue sur ce même appareil : les photos sont là, on reconstruit tout de suite
+  useEffect(() => { const p = takePhotos(); if (p?.photos.length) { add(p.photos, p.bases); void scanHere() } }, [])
+
+  // ───────── moteur COLMAP : le pont d'un PC ─────────
   const ask = async (path: string, init?: RequestInit) => {
     const r = await fetch(PHOTO_BRIDGE + path, init), j = r.headers.get('content-type')?.includes('json') ? await r.json().catch(() => null) : null
     if (!r.ok) throw new Error(j?.error ?? `le pont a répondu ${r.status}`)
@@ -57,7 +85,7 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh) => void })
   }
   const refresh = async (): Promise<BridgeState | null> => {
     try { const s = parseBridge(await ask('/etat')); setSt(s); if (!s) setNote('Autre chose que le pont répond sur ce port.'); return s }
-    catch { setSt(null); setNote('Pont de photogrammétrie introuvable sur ce PC.'); return null }
+    catch { setSt(null); setNote('Pont COLMAP introuvable sur ce PC : le lancer, ou choisir le moteur « Sur cet appareil », qui n’en a pas besoin.'); return null }
   }
   // pendant un calcul, l'état est relu toutes les secondes et demie ; à la fin, le maillage est chargé
   const computing = st?.phase === 'calcul'
@@ -76,7 +104,7 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh) => void })
       await ask('/nouveau', { method: 'POST' })
       for (let i = 0; i < photos.current.length; i++) { setBusy(`Envoi des photos au pont : ${i + 1} / ${photos.current.length}`); await ask(`/photo?n=${i}`, { method: 'POST', body: photos.current[i] }) }
       await ask(`/lancer?qualite=${quality}`, { method: 'POST' })
-      raw.current = null; setPlaced(false); await refresh()
+      raw.current = null; setPlaced(false); setReport(null); await refresh()
     } catch (e: any) { setNote(`Refusé : ${e?.message ?? e}`) } finally { setBusy('') }
   }
   const load = async (s: BridgeState) => {
@@ -84,8 +112,9 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh) => void })
     try {
       const r = await fetch(`${PHOTO_BRIDGE}/maillage`)
       if (!r.ok) throw new Error(`le pont a répondu ${r.status}`)
-      raw.current = { mesh: plyToMesh(await r.arrayBuffer()), frame: frameFromPoses(s.poses) }
+      raw.current = { mesh: plyToMesh(await r.arrayBuffer()), frame: frameFromPoses(s.poses), hull: false }
       if (!raw.current.frame) setNote('Position des photos inconnue : le maillage est montré entier, sans redressement.')
+      else if (s.poses.length < s.photos * 0.8) setNote(`Seulement ${s.poses.length} photos sur ${s.photos} ont trouvé leur place : l'objet peut être incomplet. Refaire des photos qui se recouvrent davantage.`)
       apply(placeNow.current)
     } catch (e: any) { setNote(`Maillage illisible : ${e?.message ?? e}`); setBusy('') }
   }
@@ -93,14 +122,18 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh) => void })
     const src = raw.current
     if (!src) return
     setBusy('Mise en place…')
-    setTimeout(() => { onMesh(placeScan(src.mesh, src.frame, p)); setPlaced(true); setBusy('') }, 30)   // laisser l'écran afficher le message
+    // le volume sculpté est déjà droit (la verticale est celle du gyroscope) et sans table : seule l'échelle reste à donner
+    setTimeout(() => { onMesh(placeScan(src.mesh, src.frame, src.hull ? { ...p, support: false } : p), src.hull ? 'silhouettes' : 'photogrammetrie'); setPlaced(true); setBusy('') }, 30)   // laisser l'écran afficher le message
   }
   const stop = async () => { try { await ask('/arreter', { method: 'POST' }); await refresh() } catch { /* pont parti */ } }
 
-  const on = phone.state === 'on', tris = raw.current ? raw.current.mesh.indices.length / 3 : 0
+  const on = phone.state === 'on', here = engine === 'ici', tris = raw.current ? raw.current.mesh.indices.length / 3 : 0, working = !!busy || computing || !!prog
+  const need = here ? 8 : 5, allPosed = count.n > 0 && count.posed === count.n
+  const pick = (id: Engine, label: string, title: string) => <button onClick={() => setEngine(id)} aria-pressed={engine === id} title={title} disabled={working} style={{ ...btn, padding: '8px 4px', fontSize: 12, background: engine === id ? accent : btn.background, color: engine === id ? '#000' : '#fff' }}>{label}</button>
+  const bad = report ? report.flags.filter((f) => f && f !== 'objet coupé par le bord').length : 0, cropped = report ? report.flags.filter((f) => f === 'objet coupé par le bord').length : 0
   return (
     <>
-      <p style={hint}>Photogrammétrie : 30 à 60 photos nettes prises tout autour de l'objet, à trois hauteurs, chacune recouvrant la précédente aux deux tiers. Objet et éclairage immobiles ; une surface mate et à motifs marche bien, une surface lisse, brillante ou transparente marche mal.</p>
+      <p style={hint}>Des photos prises tout autour de l'objet, en le gardant au centre de l'image, de préférence à deux hauteurs. Objet et éclairage immobiles.</p>
       <button onClick={pair} aria-pressed={on} style={{ ...btn, background: on ? accent : btn.background, color: on ? '#000' : '#fff' }}>
         📱 {on ? 'Téléphone relié (couper)' : phone.state === 'waiting' ? 'Annuler le code' : 'Relier le téléphone'}
       </button>
@@ -112,37 +145,66 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh) => void })
       )}
       {phone.note && <div role="status" style={{ ...hint, color: '#ffb86b' }}>{phone.note}</div>}
       <label style={{ ...btn, display: 'flex', marginTop: 6, fontWeight: 400 }}>
-        … ou choisir des photos sur ce PC
+        … ou prendre / choisir des photos sur cet appareil
         <input type="file" accept="image/jpeg,image/png" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])].filter((f) => /^image\/(jpeg|png)$/.test(f.type))); e.target.value = '' }} />
       </label>
       {count.n > 0 && (
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '8px 0' }}>
           {count.thumb && <img src={count.thumb} alt="Dernière photo reçue" style={{ width: 64, height: 48, objectFit: 'cover', borderRadius: 6 }} />}
           <div role="status" style={{ flex: 1, fontSize: 12, color: '#7ddc9a' }}>{count.n} photo{count.n > 1 ? 's' : ''} · {count.mb.toFixed(1)} Mo</div>
-          <button onClick={clear} disabled={!!busy || computing} style={{ ...btn, width: 'auto', padding: '6px 10px' }}>Vider</button>
+          <button onClick={clear} disabled={working} style={{ ...btn, width: 'auto', padding: '6px 10px' }}>Vider</button>
         </div>
       )}
-      <label style={{ fontSize: 11, color: '#aaa', display: 'block', marginTop: 8 }}>Qualité du calcul
+      <div style={{ fontSize: 11, color: '#aaa', marginTop: 8 }}>Moteur de reconstruction</div>
+      <div style={{ display: 'flex', gap: 6, margin: '4px 0 6px' }}>
+        {pick('ici', 'Sur cet appareil', 'Silhouettes : calcul dans le navigateur, téléphone compris. Rien à installer.')}
+        {pick('colmap', 'COLMAP (pont du PC)', 'Photogrammétrie par le pont local : mesure fidèle, demande un PC avec le pont lancé.')}
+      </div>
+      {here ? <>
+        <p style={hint}>Silhouettes : chaque photo est détourée (MediaPipe, sur l'appareil), puis le volume est sculpté par calcul. Rien n'est envoyé ni installé. Forme approchée : les creux que les contours ne montrent pas sont comblés. 16 à 40 photos.</p>
+        <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Finesse
+          <select value={res} onChange={(e) => setRes(e.target.value)} disabled={working} style={{ ...btn, fontWeight: 400, marginTop: 3 }}>{FINESSE.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+        </label>
+        {count.n > 0 && !allPosed && <>
+          <Slider label="Hauteur des prises de vue" value={elev} min={0} max={60} step={5} unit="°" onChange={setElev} />
+          <p style={hint}>Ces photos n'ont pas l'orientation de l'appareil (prises hors de la page de prise de vue) : on suppose un tour complet et régulier autour de l'objet, à cette hauteur.</p>
+        </>}
+      </> : <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Qualité du calcul
         <select value={quality} onChange={(e) => setQuality(e.target.value)} disabled={computing} style={{ ...btn, fontWeight: 400, marginTop: 3 }}>
           {QUALITY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
-      </label>
-      {computing ? <>
+      </label>}
+      {prog ? <>
+        <div role="status" style={{ ...hint, color: '#7ddc9a' }}>{prog.label} · {Math.round(prog.t * 100)} %</div>
+        <div style={{ height: 6, borderRadius: 3, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}><div style={{ width: `${prog.t * 100}%`, height: '100%', background: accent, transition: 'width 0.3s' }} /></div>
+      </> : computing ? <>
         <div role="status" style={{ ...hint, color: '#7ddc9a' }}>{st!.etape} · {st!.pct} % · {mmss(st!.secondes)}</div>
         <div style={{ height: 6, borderRadius: 3, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}><div style={{ width: `${st!.pct}%`, height: '100%', background: accent, transition: 'width 0.6s' }} /></div>
         <button onClick={stop} style={{ ...btn, marginTop: 6 }}>Arrêter le calcul</button>
-      </> : <button onClick={rebuild} disabled={!!busy || count.n < 5} style={{ ...btn, background: accent, color: '#000', marginTop: 6 }}>{busy || `Reconstruire en 3D (${count.n} photo${count.n > 1 ? 's' : ''})`}</button>}
+      </> : <button onClick={() => void (here ? scanHere() : rebuild())} disabled={!!busy || count.n < need} style={{ ...btn, background: accent, color: '#000', marginTop: 6 }}>{busy || `Reconstruire en 3D (${count.n} photo${count.n > 1 ? 's' : ''})`}</button>}
+      {!working && count.n > 0 && count.n < need && <div style={hint}>Il en faut au moins {need}.</div>}
       {note && <div role="status" style={{ ...hint, color: '#ffd200' }}>{note}</div>}
-      {st?.phase === 'erreur' && <div role="status" style={{ ...hint, color: '#ff6b6b' }}>{st.note}</div>}
-      {st?.phase === 'fini' && <div style={{ ...hint, color: '#7ddc9a' }}>{st.moteur} : {st.note}, en {mmss(st.secondes)}.{tris ? ` Maillage brut : ${tris.toLocaleString('fr')} triangles.` : ''}</div>}
-      {st ? st.sim && <div style={{ ...hint, color: '#ffd200' }}>Moteur simulé : le résultat est un objet d'essai, pas celui des photos.</div>
-        : <p style={hint}>Le calcul se fait sur ce PC, par le pont : double-clic sur <code>bridge\photo\lancer.cmd</code> dans le dossier de DigiArt. Il lui faut COLMAP (libre) ; sa fenêtre dit où le poser. Chrome demandera l'accès au réseau local, comme pour le Kinect.</p>}
+      {here && report && (
+        <div role="status" style={{ fontSize: 11, lineHeight: 1.5, background: 'rgba(53,224,200,0.08)', border: '1px solid rgba(53,224,200,0.3)', borderRadius: 8, padding: 8, margin: '6px 0' }}>
+          <div style={{ color: report.coherence >= 0.85 ? '#7ddc9a' : report.coherence >= 0.7 ? '#ffd200' : '#ff6b6b', fontWeight: 600, fontSize: 12 }}>
+            Accord des silhouettes : {Math.round(report.coherence * 100)} % · {report.coherence >= 0.85 ? 'bon' : report.coherence >= 0.7 ? 'moyen' : 'faible'}
+          </div>
+          <div>{report.views} photo{report.views > 1 ? 's' : ''} utilisée{report.views > 1 ? 's' : ''} sur {report.flags.length}{bad ? ` ; ${bad} écartée${bad > 1 ? 's' : ''} (objet absent du centre, détourage raté ou désaccord avec les autres)` : ''}{cropped ? ` ; ${cropped} où le cadre coupe l'objet` : ''}.</div>
+          {report.coherence < 0.85 && <div style={{ color: '#ffb86b' }}>Pour mieux faire : garder l'objet au centre du cercle, rester à la même distance, fond dégagé derrière l'objet.</div>}
+          <div>{report.posed ? 'Orientation de chaque photo donnée par le gyroscope.' : 'Sans gyroscope : tour régulier supposé.'} {report.table ? 'Table trouvée : dessous à plat.' : 'Une seule hauteur de prise de vue : le dessous n’est pas connu (réglage ci-dessous, ou refaire avec un second tour, de plus haut).'}</div>
+        </div>
+      )}
+      {!here && st?.phase === 'erreur' && <div role="status" style={{ ...hint, color: '#ff6b6b' }}>{st.note}</div>}
+      {!here && st?.phase === 'fini' && <div style={{ ...hint, color: '#7ddc9a' }}>{st.moteur} : {st.note}, en {mmss(st.secondes)}.{tris ? ` Maillage brut : ${tris.toLocaleString('fr')} triangles.` : ''}</div>}
+      {!here && (st ? st.sim && <div style={{ ...hint, color: '#ffd200' }}>Moteur simulé : le résultat est un objet d'essai, pas celui des photos.</div>
+        : <p style={hint}>Le calcul se fait sur un PC, par le pont : double-clic sur <code>bridge\photo\lancer.cmd</code> dans le dossier de DigiArt. Il lui faut COLMAP (libre) ; sa fenêtre dit où le poser. Chrome demandera l'accès au réseau local, comme pour le Kinect.</p>)}
       {placed && <>
         <div style={{ fontSize: 11, color: '#aaa', marginTop: 10 }}>Mise en place de l'objet</div>
-        <Slider label="Garder autour du point visé" value={place.rayon} min={0.15} max={1.5} step={0.05} unit=" × la distance" onChange={(v) => setPlace({ ...place, rayon: v })} onCommit={() => apply(place)} />
+        {raw.current?.hull ? (report && !report.table && <Slider label="Couper le dessous" value={Math.round(cut * 100)} min={0} max={40} step={2} unit=" % de la hauteur" onChange={(v) => setCut(v / 100)} onCommit={() => void scanHere(cut)} />)
+          : <Slider label="Garder autour du point visé" value={place.rayon} min={0.15} max={1.5} step={0.05} unit=" × la distance" onChange={(v) => setPlace({ ...place, rayon: v })} onCommit={() => apply(place)} />}
         <Slider label="Plus grande dimension réelle" value={place.taille} min={10} max={2000} step={5} unit=" mm" onChange={(v) => setPlace({ ...place, taille: v })} onCommit={() => apply(place)} />
-        <Check label="Retirer la table sous l'objet" checked={place.support} onChange={(v) => { const p = { ...place, support: v }; setPlace(p); apply(p) }} />
-        <p style={hint}>La photogrammétrie ne connaît ni l'échelle ni la verticale : l'objet est redressé d'après la tenue du téléphone, et mis à la dimension donnée ici. Mesurer l'objet pour un export juste.</p>
+        {!raw.current?.hull && <Check label="Retirer la table sous l'objet" checked={place.support} onChange={(v) => { const p = { ...place, support: v }; setPlace(p); apply(p) }} />}
+        <p style={hint}>Des photos ne donnent pas l'échelle : l'objet est mis à la dimension donnée ici. Mesurer l'objet pour un export juste.</p>
       </>}
     </>
   )

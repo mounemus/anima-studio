@@ -1,21 +1,26 @@
 /**
- * Prise de vue pour la photogrammétrie (`/capture`) : le téléphone photographie l'objet sous tous ses angles et
- * envoie chaque photo à l'atelier « Acquisition 3D » ouvert sur le PC, par la liaison de la télécommande.
+ * Prise de vue pour le scan 3D d'après photos (`/capture`) : le téléphone photographie l'objet sous tous ses angles.
+ * Deux usages : relié à un PC (chaque photo part à l'atelier « Acquisition 3D » par la liaison de la télécommande),
+ * ou « sans PC » (les photos restent sur le téléphone, qui reconstruit l'objet lui-même : moteur silhouettes).
+ * Chaque photo porte l'orientation de l'appareil lue au gyroscope : c'est elle qui dit d'où l'objet a été vu.
  * Déclenchement à la main, ou tout seul : une photo chaque fois que l'appareil a tourné d'un dixième de quart
  * de tour et qu'il est stable (gyroscope), pour ne pas garder de photo floue.
  */
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { joinLink, type Link, type LinkState } from '../remote/link'
 import { codeFromSearch } from '../remote/Qr'
 import { angleDiff, devicePose } from '../spatial/tablet'
 import { sendPhoto } from './photo'
+import { cameraBasis } from './hull'
+import { givePhotos } from './handoff'
 import { AtelierMenu } from '../ui/ateliers'
 
 const ACCENT = '#35e0c8'
 const SECTORS = 36
 /** Réglages à ajuster sur de vrais appareils : côté le plus long d'une photo (px), pas entre deux photos (rad),
  *  vitesse de rotation au-delà de laquelle l'appareil « bouge » (°/s), et temps de calme exigé avant de déclencher (ms). */
-const LONG_SIDE = 2400, STEP = Math.PI / 18, MOVING = 14, CALM_MS = 280, MIN_GAP_MS = 700
+const LONG_SIDE = 2400, SOLO_SIDE = 1600, SOLO_MIN = 8, STEP = Math.PI / 18, MOVING = 14, CALM_MS = 280, MIN_GAP_MS = 700
 
 const draw = (src: CanvasImageSource, w: number, h: number, max: number, q: number) => new Promise<Blob | null>((res) => {
   const k = Math.min(1, max / Math.max(w, h)), c = document.createElement('canvas')
@@ -25,7 +30,9 @@ const draw = (src: CanvasImageSource, w: number, h: number, max: number, q: numb
 })
 
 export function CapturePage() {
+  const navigate = useNavigate()
   const [state, setState] = useState<LinkState>('off')
+  const [solo, setSolo] = useState(false)    // sans PC : les photos restent ici, ce téléphone reconstruit
   const [note, setNote] = useState('')
   const [code, setCode] = useState(() => codeFromSearch(location.search))
   const [cam, setCam] = useState<'off' | 'on' | 'refus'>('off')
@@ -37,14 +44,20 @@ export function CapturePage() {
   const [here, setHere] = useState(-1)       // secteur vers lequel l'appareil est tourné
   const [flash, setFlash] = useState(false)
   const video = useRef<HTMLVideoElement>(null), link = useRef<Link | null>(null)
-  const g = useRef({ n: 0, queue: [] as { n: number; blob: Blob }[], pumping: false, heading: NaN, lastHeading: NaN, lastShot: 0, fastAt: 0, sensed: false, busy: false, auto: false }).current
-  g.auto = auto
+  const g = useRef({ n: 0, queue: [] as { n: number; blob: Blob }[], pumping: false, heading: NaN, lastHeading: NaN, lastShot: 0, fastAt: 0, sensed: false, busy: false, auto: false, solo: false, asked: false,
+    basis: null as number[] | null, kept: [] as { blob: Blob; basis: number[] | null }[] }).current
+  g.auto = auto; g.solo = solo
+  const active = state === 'on' || solo
 
   const handlers = {
     onState: (s: LinkState, n?: string) => { setState(s); if (s === 'off') setNote(n ?? '') },
     onMsg: (raw: string) => { try { const m = JSON.parse(raw); if (m?.t === 'recu' && Number.isInteger(m.total)) setGot(m.total) } catch { /* pas pour nous */ } },
   }
+  // iPhone et iPad : l'accès au gyroscope se demande, depuis un toucher
+  const askGyro = async () => { g.asked = true; for (const E of [(window as any).DeviceOrientationEvent, (window as any).DeviceMotionEvent]) try { await E?.requestPermission?.() } catch { /* refusé : les photos partiront sans orientation */ } }
   const join = async () => { if (code.length === 6 && state !== 'waiting') { setNote(''); link.current = await joinLink(code, handlers) } }
+  const startSolo = () => { void askGyro(); g.n = 0; g.kept = []; setShot(0); setRing(Array(SECTORS).fill(0)); setNote(''); setSolo(true) }
+  const finish = () => { givePhotos({ photos: g.kept.map((k) => k.blob), bases: g.kept.map((k) => k.basis) }); navigate('/kinect') }
   // arrivé par le QR code : la liaison part toute seule, et le code quitte l'adresse (il ne sert qu'une fois)
   const scanned = useRef(false)
   useEffect(() => { if (code.length === 6 && !scanned.current) { scanned.current = true; history.replaceState(null, '', location.pathname); void join() } }, [])
@@ -52,7 +65,7 @@ export function CapturePage() {
 
   // ───────── appareil photo (celui du dos), à la plus haute définition que le navigateur accorde ─────────
   useEffect(() => {
-    if (state !== 'on') return
+    if (!active) return
     let stream: MediaStream | null = null, dead = false, lock: any
     navigator.mediaDevices?.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } }).then((s) => {
       if (dead) { s.getTracks().forEach((t) => t.stop()); return }
@@ -61,7 +74,7 @@ export function CapturePage() {
     }, () => setCam('refus'))
     ;(navigator as any).wakeLock?.request('screen').then((l: any) => { lock = l }).catch(() => { /* refusé : l'écran pourra s'éteindre */ })
     return () => { dead = true; stream?.getTracks().forEach((t) => t.stop()); setCam('off'); lock?.release?.().catch(() => { /* déjà relâché */ }) }
-  }, [state])
+  }, [active])
 
   // ───────── envoi, une photo à la fois ─────────
   const pump = async () => {
@@ -78,13 +91,17 @@ export function CapturePage() {
     const v = video.current
     if (!v?.videoWidth || g.busy) return
     g.busy = true
+    if (!g.asked) await askGyro()           // arrivé par le QR code : premier toucher de la page
+    const basis = g.basis                   // l'orientation au moment du déclenchement, pas après le tirage de l'image
     // ponytail: image tirée du flux vidéo (nette et droite partout) ; `ImageCapture.takePhoto()` donnerait la pleine
     // définition du capteur là où il existe, au prix d'une demi-seconde par photo et d'une orientation à corriger.
-    const blob = await draw(v, v.videoWidth, v.videoHeight, LONG_SIDE, 0.9)
+    const blob = await draw(v, v.videoWidth, v.videoHeight, g.solo ? SOLO_SIDE : LONG_SIDE, 0.9)
     g.busy = false
     if (!blob) return
     g.lastShot = performance.now(); g.lastHeading = g.heading
-    g.queue.push({ n: g.n++, blob }); setShot(g.n); void pump()
+    if (g.solo) { g.kept.push({ blob, basis }); g.n++ }
+    else { const n = g.n++; if (basis) link.current?.send({ t: 'pose', n, b: basis }); g.queue.push({ n, blob }); void pump() }   // l'orientation précède sa photo
+    setShot(g.n)
     if (Number.isFinite(g.heading)) { const s = sector(g.heading); setRing((r) => r.map((c, i) => (i === s ? c + 1 : c))) }
     navigator.vibrate?.(25); setFlash(true); setTimeout(() => setFlash(false), 90)
   }
@@ -96,7 +113,9 @@ export function CapturePage() {
     const turn = (e: DeviceOrientationEvent) => {
       if (e.alpha === null || e.beta === null || e.gamma === null) return
       g.sensed = true
-      g.heading = devicePose(e.alpha, e.beta, e.gamma, screen.orientation?.angle ?? 0).heading
+      const turned = screen.orientation?.angle ?? 0
+      g.heading = devicePose(e.alpha, e.beta, e.gamma, turned).heading
+      g.basis = cameraBasis(e.alpha, e.beta, e.gamma, turned)
       setHere(sector(g.heading))
       const now = performance.now()
       if (g.auto && now - g.fastAt > CALM_MS && now - g.lastShot > MIN_GAP_MS && (!Number.isFinite(g.lastHeading) || Math.abs(angleDiff(g.heading, g.lastHeading)) >= STEP)) void shoot()
@@ -107,8 +126,7 @@ export function CapturePage() {
   }, [cam])
   const toggleAuto = async () => {
     if (auto) { setAuto(false); return }
-    // iPhone et iPad : l'accès au gyroscope se demande, depuis un toucher
-    for (const E of [(window as any).DeviceOrientationEvent, (window as any).DeviceMotionEvent]) try { await E?.requestPermission?.() } catch { /* refusé : dit plus bas */ }
+    await askGyro()
     setAuto(true)
     setTimeout(() => { if (!g.sensed) { setAuto(false); setNote('Pas de gyroscope sur cet appareil : déclenche à la main.') } }, 1500)
   }
@@ -116,14 +134,17 @@ export function CapturePage() {
   const btn: React.CSSProperties = { background: 'rgba(20,22,32,0.78)', border: '1px solid rgba(255,255,255,0.25)', color: '#fff', borderRadius: 12, padding: '10px 14px', fontSize: 14, fontWeight: 600, justifyContent: 'center', cursor: 'pointer' }
   const shell: React.CSSProperties = { position: 'fixed', inset: 0, background: '#05060d', color: '#ddd', fontFamily: 'system-ui', overflow: 'hidden' }
 
-  if (state !== 'on') return (
+  if (!active) return (
     <div style={{ ...shell, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
       <div style={{ width: 'min(360px, 100%)', display: 'grid', gap: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><strong style={{ color: '#fff', fontSize: 18 }}>Prise de vue 3D</strong><AtelierMenu /></div>
-        <p style={{ fontSize: 13, lineHeight: 1.5, margin: 0 }}>Sur le PC : atelier Acquisition 3D → Scan 3D → Téléphone → « Relier le téléphone ». Scanne son QR code, ou tape ici le code à six chiffres.</p>
+        <button onClick={startSolo} style={{ ...btn, background: ACCENT, color: '#000' }}>📱 Scanner sans PC</button>
+        <p style={{ fontSize: 13, lineHeight: 1.5, margin: 0 }}>Les photos restent sur ce téléphone, qui reconstruit l'objet lui-même. Rien à installer, rien n'est envoyé.</p>
+        <div style={{ borderTop: '1px solid rgba(255,255,255,0.15)', margin: '6px 0' }} />
+        <p style={{ fontSize: 13, lineHeight: 1.5, margin: 0 }}>… ou envoyer les photos à un PC : atelier Acquisition 3D → Scan 3D → Photos → « Relier le téléphone ». Scanne son QR code, ou tape ici le code à six chiffres.</p>
         <input inputMode="numeric" autoComplete="one-time-code" aria-label="Code à six chiffres affiché sur le PC" placeholder="000000" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
           onKeyDown={(e) => { if (e.key === 'Enter') void join() }} style={{ fontSize: 30, letterSpacing: 8, textAlign: 'center', padding: 10, borderRadius: 12, border: '1px solid rgba(255,255,255,0.25)', background: '#0e1018', color: '#fff' }} />
-        <button onClick={join} disabled={code.length !== 6 || state === 'waiting'} style={{ ...btn, background: ACCENT, color: '#000', opacity: code.length === 6 ? 1 : 0.5 }}>{state === 'waiting' ? 'Liaison…' : 'Relier au PC'}</button>
+        <button onClick={() => { void askGyro(); void join() }} disabled={code.length !== 6 || state === 'waiting'} style={{ ...btn, opacity: code.length === 6 ? 1 : 0.5 }}>{state === 'waiting' ? 'Liaison…' : 'Relier au PC'}</button>
         {note && <div role="status" style={{ fontSize: 13, color: '#ffb86b', lineHeight: 1.45 }}>{note}</div>}
       </div>
     </div>
@@ -133,15 +154,22 @@ export function CapturePage() {
     <div style={shell}>
       <video ref={video} playsInline muted autoPlay onLoadedMetadata={(e) => setRes(`${e.currentTarget.videoWidth} × ${e.currentTarget.videoHeight}`)} onClick={() => void video.current?.play()}
         style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000' }} />
+      {/* la visée : l'objet entier dans le cercle, à chaque photo. Le moteur silhouettes prend ce qui est au centre. */}
+      <svg viewBox="-50 -50 100 100" aria-hidden style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
+        <circle r={30} fill="none" stroke="rgba(255,255,255,0.75)" strokeWidth={0.5} strokeDasharray="2.5 2.5" /><path d="M-3 0H3M0 -3V3" stroke="rgba(255,255,255,0.75)" strokeWidth={0.5} />
+      </svg>
       {flash && <div style={{ position: 'absolute', inset: 0, background: '#fff', opacity: 0.55, pointerEvents: 'none' }} />}
       <div style={{ position: 'absolute', top: 0, left: 0, right: 0, padding: '10px 12px', display: 'flex', gap: 10, alignItems: 'flex-start', justifyContent: 'space-between', background: 'linear-gradient(rgba(0,0,0,0.65), transparent)' }}>
         <div role="status" style={{ fontSize: 13, lineHeight: 1.4, color: '#fff', textShadow: '0 1px 3px #000' }}>
-          <strong style={{ fontSize: 16 }}>{shot} photo{shot > 1 ? 's' : ''}</strong> · {got} reçue{got > 1 ? 's' : ''} par le PC
+          <strong style={{ fontSize: 16 }}>{shot} photo{shot > 1 ? 's' : ''}</strong> · {solo ? 'sur ce téléphone' : `${got} reçue${got > 1 ? 's' : ''} par le PC`}
           <div style={{ color: '#cfd3dc', fontSize: 12 }}>{cam === 'refus' ? 'Appareil photo refusé : l’autoriser pour ce site (cadenas de la barre d’adresse), puis recharger.'
-            : slow ? 'Liaison lente (par le serveur) : les photos partent réduites à 1280 px.' : `Tourne autour de l’objet, à trois hauteurs. 30 à 60 photos.${res ? ` Image ${res}.` : ''}`}</div>
+            : slow ? 'Liaison lente (par le serveur) : les photos partent réduites à 1280 px.' : `Objet entier dans le cercle, toujours à la même distance. Un tour bas puis un tour de plus haut : 24 à 40 photos.${res ? ` Image ${res}.` : ''}`}</div>
           {note && <div style={{ color: '#ffd200', fontSize: 12 }}>{note}</div>}
         </div>
-        <button onClick={() => link.current?.close()} style={{ ...btn, padding: '8px 12px', flexShrink: 0 }}>Quitter</button>
+        <div style={{ display: 'grid', gap: 8, flexShrink: 0 }}>
+          {solo && <button onClick={finish} disabled={shot < SOLO_MIN} title={shot < SOLO_MIN ? `Il faut au moins ${SOLO_MIN} photos` : undefined} style={{ ...btn, padding: '8px 12px', background: ACCENT, color: '#000', opacity: shot < SOLO_MIN ? 0.45 : 1 }}>Reconstruire ▶</button>}
+          <button onClick={() => (solo ? setSolo(false) : link.current?.close())} style={{ ...btn, padding: '8px 12px' }}>Quitter</button>
+        </div>
       </div>
       <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, padding: '14px 16px calc(18px + env(safe-area-inset-bottom))', display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 12, alignItems: 'center', justifyItems: 'center', background: 'linear-gradient(transparent, rgba(0,0,0,0.7))' }}>
         <button onClick={toggleAuto} aria-pressed={auto} style={{ ...btn, minWidth: 96, background: auto ? ACCENT : btn.background, color: auto ? '#000' : '#fff' }}>{auto ? 'Auto : oui' : 'Auto'}</button>
