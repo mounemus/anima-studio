@@ -9,7 +9,7 @@ export const takeScan = (): File | null => { const f = waiting; waiting = null; 
 
 /** Photos prises sur ce même appareil (page `/capture`, mode « sans PC »), avec l'orientation de l'appareil pour
  *  chacune quand son gyroscope la donne : l'atelier les prend à son ouverture et reconstruit sur place. */
-export interface PhotoSet { photos: Blob[]; bases: (number[] | null)[] }
+export interface PhotoSet { photos: Blob[]; bases: (number[] | null)[]; sujet?: string; forme?: string }
 let shots: PhotoSet | null = null
 export const givePhotos = (p: PhotoSet) => { shots = p }
 export const hasPhotos = () => !!shots

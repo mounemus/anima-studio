@@ -11,6 +11,7 @@ import { Qr } from '../remote/Qr'
 import type { Mesh } from './core'
 import type { Origin } from './advice'
 import { takePhotos } from './handoff'
+import { SHAPES, SUBJECTS, shapeOf, subjectOf, type Shape, type Subject } from './hull'
 import { PHOTO_BRIDGE, PLACEMENT, frameFromPoses, parseBridge, photoInbox, placeScan, plyToMesh, type BridgeState, type Frame, type Placement } from './photo'
 import type { ScanResult } from './segment'
 
@@ -38,6 +39,9 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
   const [busy, setBusy] = useState('')
   const [quality, setQuality] = useState('medium')
   const [res, setRes] = useState('96'), [elev, setElev] = useState(25), [cut, setCut] = useState(0)
+  const [subject, setSubject] = useState<Subject>('objet'), [shape, setShape] = useState<Shape>('libre')
+  const [skip, setSkip] = useState<ReadonlySet<number>>(new Set())      // photos écartées à la main, sur la planche de contrôle
+  const now = useRef({ subject, shape, skip }); now.current = { subject, shape, skip }
   const [prog, setProg] = useState<{ label: string; t: number } | null>(null)
   const [report, setReport] = useState<ScanResult | null>(null)
   const [place, setPlace] = useState<Placement>(PLACEMENT)
@@ -48,7 +52,7 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
     photos.current.push(...list); bases.current.push(...list.map((_, i) => poses[i] ?? null))
     setCount((c) => { if (c.thumb) URL.revokeObjectURL(c.thumb); const last = photos.current[photos.current.length - 1]; return { n: photos.current.length, mb: photos.current.reduce((s, b) => s + b.size, 0) / 1e6, thumb: last ? URL.createObjectURL(last) : '', posed: bases.current.filter(Boolean).length } })
   }
-  const clear = () => { photos.current = []; bases.current = []; seen.current.clear(); poseOf.current.clear(); add([]); setReport(null); link.current?.send({ t: 'recu', total: 0 }) }
+  const clear = () => { photos.current = []; bases.current = []; seen.current.clear(); poseOf.current.clear(); add([]); setReport(null); setSkip(new Set()); link.current?.send({ t: 'recu', total: 0 }) }
   useEffect(() => () => link.current?.close(), [])
 
   // ───────── le téléphone ─────────
@@ -70,12 +74,17 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
     setNote(''); setReport(null); setProg({ label: 'Chargement du détourage (6 Mo, une fois)', t: 0 })
     try {
       const { silhouetteScan } = await import('./segment')   // MediaPipe n'est chargé que si l'on s'en sert
-      const r = await silhouetteScan(photos.current, bases.current, { res: Number(res), elev, cut: trim, onStep: (label, t) => setProg({ label, t }) })
+      const r = await silhouetteScan(photos.current, bases.current, { res: Number(res), elev, cut: trim, ...now.current, onStep: (label, t) => setProg({ label, t }) })
       raw.current = { mesh: r.mesh, frame: null, hull: true }; setReport(r); apply(placeNow.current)
     } catch (e: any) { setNote(`Reconstruction impossible : ${e?.message ?? e}`) } finally { setProg(null) }
   }
   // arrivé de la page de prise de vue sur ce même appareil : les photos sont là, on reconstruit tout de suite
-  useEffect(() => { const p = takePhotos(); if (p?.photos.length) { add(p.photos, p.bases); void scanHere() } }, [])
+  useEffect(() => {
+    const p = takePhotos()
+    if (!p?.photos.length) return
+    const sub = subjectOf(p.sujet).id, sh = shapeOf(p.forme).id
+    setSubject(sub); setShape(sh); now.current = { subject: sub, shape: sh, skip: now.current.skip }; add(p.photos, p.bases); void scanHere()
+  }, [])
 
   // ───────── moteur COLMAP : le pont d'un PC ─────────
   const ask = async (path: string, init?: RequestInit) => {
@@ -128,12 +137,15 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
   const stop = async () => { try { await ask('/arreter', { method: 'POST' }); await refresh() } catch { /* pont parti */ } }
 
   const on = phone.state === 'on', here = engine === 'ici', tris = raw.current ? raw.current.mesh.indices.length / 3 : 0, working = !!busy || computing || !!prog
-  const need = here ? 8 : 5, allPosed = count.n > 0 && count.posed === count.n
+  const form = shapeOf(shape), need = here ? form.min : 5, allPosed = count.n > 0 && count.posed === count.n
+  const toggle = (i: number) => setSkip((old) => { const n = new Set(old); if (!n.delete(i)) n.add(i); return n })
+  const sel: React.CSSProperties = { ...btn, fontWeight: 400, marginTop: 3, colorScheme: 'dark' }, opt: React.CSSProperties = { color: '#f2f2f5', background: '#16171f' }
   const pick = (id: Engine, label: string, title: string) => <button onClick={() => setEngine(id)} aria-pressed={engine === id} title={title} disabled={working} style={{ ...btn, padding: '8px 4px', fontSize: 12, background: engine === id ? accent : btn.background, color: engine === id ? '#000' : '#fff' }}>{label}</button>
   const bad = report ? report.flags.filter((f) => f && f !== 'objet coupé par le bord').length : 0, cropped = report ? report.flags.filter((f) => f === 'objet coupé par le bord').length : 0
+  const level = !report ? '' : report.coherence >= 0.85 ? 'bon' : report.coherence >= 0.7 ? 'moyen' : report.coherence >= 0.6 ? 'faible' : 'échec'
   return (
     <>
-      <p style={hint}>Des photos prises tout autour de l'objet, en le gardant au centre de l'image, de préférence à deux hauteurs. Objet et éclairage immobiles.</p>
+      <p style={hint}>Des photos du sujet, gardé seul au centre de l'image, toujours à la même distance. Sujet et éclairage immobiles, fond dégagé.</p>
       <button onClick={pair} aria-pressed={on} style={{ ...btn, background: on ? accent : btn.background, color: on ? '#000' : '#fff' }}>
         📱 {on ? 'Téléphone relié (couper)' : phone.state === 'waiting' ? 'Annuler le code' : 'Relier le téléphone'}
       </button>
@@ -161,13 +173,21 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
         {pick('colmap', 'COLMAP (pont du PC)', 'Photogrammétrie par le pont local : mesure fidèle, demande un PC avec le pont lancé.')}
       </div>
       {here ? <>
-        <p style={hint}>Silhouettes : chaque photo est détourée (MediaPipe, sur l'appareil), puis le volume est sculpté par calcul. Rien n'est envoyé ni installé. Forme approchée : les creux que les contours ne montrent pas sont comblés. 16 à 40 photos.</p>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+          <label style={{ fontSize: 11, color: '#aaa' }}>Sujet
+            <select value={subject} onChange={(e) => setSubject(e.target.value as Subject)} disabled={working} style={sel}>{SUBJECTS.map((x) => <option key={x.id} value={x.id} style={opt}>{x.label}</option>)}</select>
+          </label>
+          <label style={{ fontSize: 11, color: '#aaa' }}>Forme
+            <select value={shape} onChange={(e) => setShape(e.target.value as Shape)} disabled={working} style={sel}>{SHAPES.map((x) => <option key={x.id} value={x.id} style={opt}>{x.label}</option>)}</select>
+          </label>
+        </div>
+        <p style={hint}><strong style={{ color: '#fff' }}>{form.hint}</strong> {subjectOf(subject).hint} Plus la forme est connue d'avance, moins il faut de photos. Calcul sur l'appareil ; les creux que les contours ne montrent pas sont comblés.</p>
         <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Finesse
-          <select value={res} onChange={(e) => setRes(e.target.value)} disabled={working} style={{ ...btn, fontWeight: 400, marginTop: 3 }}>{FINESSE.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
+          <select value={res} onChange={(e) => setRes(e.target.value)} disabled={working} style={sel}>{FINESSE.map(([v, l]) => <option key={v} value={v} style={opt}>{l}</option>)}</select>
         </label>
         {count.n > 0 && !allPosed && <>
           <Slider label="Hauteur des prises de vue" value={elev} min={0} max={60} step={5} unit="°" onChange={setElev} />
-          <p style={hint}>Ces photos n'ont pas l'orientation de l'appareil (prises hors de la page de prise de vue) : on suppose un tour complet et régulier autour de l'objet, à cette hauteur.</p>
+          <p style={hint}>Ces photos n'ont pas l'orientation de l'appareil (prises hors de la page de prise de vue) : {shape === 'revolution' ? 'on suppose qu’elles sont prises à cette hauteur.' : shape === 'symetrique' ? 'on suppose un demi-tour régulier, de la face au dos, à cette hauteur.' : 'on suppose un tour complet et régulier autour de l’objet, à cette hauteur.'}</p>
         </>}
       </> : <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Qualité du calcul
         <select value={quality} onChange={(e) => setQuality(e.target.value)} disabled={computing} style={{ ...btn, fontWeight: 400, marginTop: 3 }}>
@@ -185,13 +205,23 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
       {!working && count.n > 0 && count.n < need && <div style={hint}>Il en faut au moins {need}.</div>}
       {note && <div role="status" style={{ ...hint, color: '#ffd200' }}>{note}</div>}
       {here && report && (
-        <div role="status" style={{ fontSize: 11, lineHeight: 1.5, background: 'rgba(53,224,200,0.08)', border: '1px solid rgba(53,224,200,0.3)', borderRadius: 8, padding: 8, margin: '6px 0' }}>
-          <div style={{ color: report.coherence >= 0.85 ? '#7ddc9a' : report.coherence >= 0.7 ? '#ffd200' : '#ff6b6b', fontWeight: 600, fontSize: 12 }}>
-            Accord des silhouettes : {Math.round(report.coherence * 100)} % · {report.coherence >= 0.85 ? 'bon' : report.coherence >= 0.7 ? 'moyen' : 'faible'}
+        <div role="status" style={{ fontSize: 11, lineHeight: 1.5, background: level === 'échec' ? 'rgba(255,107,107,0.1)' : 'rgba(53,224,200,0.08)', border: `1px solid ${level === 'échec' ? 'rgba(255,107,107,0.5)' : 'rgba(53,224,200,0.3)'}`, borderRadius: 8, padding: 8, margin: '6px 0' }}>
+          <div style={{ color: level === 'bon' ? '#7ddc9a' : level === 'moyen' ? '#ffd200' : '#ff6b6b', fontWeight: 600, fontSize: 12 }}>
+            {level === 'échec' ? `Reconstruction non fiable : accord des silhouettes ${Math.round(report.coherence * 100)} %` : `Accord des silhouettes : ${Math.round(report.coherence * 100)} % · ${level}`}
           </div>
-          <div>{report.views} photo{report.views > 1 ? 's' : ''} utilisée{report.views > 1 ? 's' : ''} sur {report.flags.length}{bad ? ` ; ${bad} écartée${bad > 1 ? 's' : ''} (objet absent du centre, détourage raté ou désaccord avec les autres)` : ''}{cropped ? ` ; ${cropped} où le cadre coupe l'objet` : ''}.</div>
-          {report.coherence < 0.85 && <div style={{ color: '#ffb86b' }}>Pour mieux faire : garder l'objet au centre du cercle, rester à la même distance, fond dégagé derrière l'objet.</div>}
-          <div>{report.posed ? 'Orientation de chaque photo donnée par le gyroscope.' : 'Sans gyroscope : tour régulier supposé.'} {report.table ? 'Table trouvée : dessous à plat.' : 'Une seule hauteur de prise de vue : le dessous n’est pas connu (réglage ci-dessous, ou refaire avec un second tour, de plus haut).'}</div>
+          {level === 'échec' && <div style={{ color: '#ffb86b' }}>Les photos ne désignent pas un même objet : regarder les vignettes ci-dessous. La partie claire est ce que le moteur a pris pour le sujet ; si c'est le décor, refaire les photos avec le sujet seul, sur un fond dégagé, bien au centre.</div>}
+          <div>{report.views} photo{report.views > 1 ? 's' : ''} utilisée{report.views > 1 ? 's' : ''} sur {report.flags.length}{bad ? ` ; ${bad} écartée${bad > 1 ? 's' : ''}` : ''}{cropped ? ` ; ${cropped} où le cadre coupe le sujet` : ''}.</div>
+          {level !== 'échec' && level !== 'bon' && <div style={{ color: '#ffb86b' }}>Pour mieux faire : sujet au centre du cercle, même distance, fond dégagé.</div>}
+          <div>Orientation : {report.pose === 'tour régulier' ? (allPosed ? 'le gyroscope ne s’accordait pas avec les photos, tour régulier supposé.' : 'pas de gyroscope, tour régulier supposé.') : `${report.pose}.`} {report.table ? 'Table trouvée : dessous à plat.' : 'Une seule hauteur de prise de vue : le cône sous le pied est retiré quand il est reconnu ; sinon, réglage ci-dessous ou une photo de plus haut.'}</div>
+          <div style={{ color: '#aaa', marginTop: 6 }}>Contrôle des détourages (toucher une vignette pour l'écarter ou la reprendre, puis reconstruire) :</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(52px, 1fr))', gap: 4, marginTop: 4 }}>
+            {report.previews.map((src, i) => { const f = report.flags[i], off = skip.has(i), out = off || (f && f !== 'objet coupé par le bord')
+              return <button key={i} onClick={() => toggle(i)} aria-pressed={!off} title={`Photo ${i + 1}${off ? ' : écartée à la main' : f ? ` : ${f}` : ''}`}
+                style={{ padding: 0, border: `2px solid ${off ? '#888' : out ? '#ff6b6b' : f ? '#ffd200' : 'transparent'}`, borderRadius: 6, overflow: 'hidden', background: '#000', cursor: 'pointer', opacity: off ? 0.35 : 1, aspectRatio: '3 / 4' }}>
+                {src ? <img src={src} alt={`Détourage de la photo ${i + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} /> : <span style={{ fontSize: 10, color: '#ff6b6b' }}>raté</span>}
+              </button> })}
+          </div>
+          {skip.size > 0 && <div style={{ color: '#ffd200', marginTop: 4 }}>{skip.size} écartée{skip.size > 1 ? 's' : ''} à la main : relancer « Reconstruire ».</div>}
         </div>
       )}
       {!here && st?.phase === 'erreur' && <div role="status" style={{ ...hint, color: '#ff6b6b' }}>{st.note}</div>}

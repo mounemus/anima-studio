@@ -12,7 +12,7 @@ import { joinLink, type Link, type LinkState } from '../remote/link'
 import { codeFromSearch } from '../remote/Qr'
 import { angleDiff, devicePose } from '../spatial/tablet'
 import { sendPhoto } from './photo'
-import { cameraBasis } from './hull'
+import { cameraBasis, SHAPES, SUBJECTS, shapeOf, subjectOf, type Shape, type Subject } from './hull'
 import { givePhotos } from './handoff'
 import { AtelierMenu } from '../ui/ateliers'
 
@@ -20,7 +20,7 @@ const ACCENT = '#35e0c8'
 const SECTORS = 36
 /** Réglages à ajuster sur de vrais appareils : côté le plus long d'une photo (px), pas entre deux photos (rad),
  *  vitesse de rotation au-delà de laquelle l'appareil « bouge » (°/s), et temps de calme exigé avant de déclencher (ms). */
-const LONG_SIDE = 2400, SOLO_SIDE = 1600, SOLO_MIN = 8, STEP = Math.PI / 18, MOVING = 14, CALM_MS = 280, MIN_GAP_MS = 700
+const LONG_SIDE = 2400, SOLO_SIDE = 1600, STEP = Math.PI / 18, MOVING = 14, CALM_MS = 280, MIN_GAP_MS = 700
 
 const draw = (src: CanvasImageSource, w: number, h: number, max: number, q: number) => new Promise<Blob | null>((res) => {
   const k = Math.min(1, max / Math.max(w, h)), c = document.createElement('canvas')
@@ -33,6 +33,8 @@ export function CapturePage() {
   const navigate = useNavigate()
   const [state, setState] = useState<LinkState>('off')
   const [solo, setSolo] = useState(false)    // sans PC : les photos restent ici, ce téléphone reconstruit
+  const [subject, setSubject] = useState<Subject>('objet'), [shape, setShape] = useState<Shape>('libre')
+  const form = shapeOf(shape), SOLO_MIN = form.min
   const [note, setNote] = useState('')
   const [code, setCode] = useState(() => codeFromSearch(location.search))
   const [cam, setCam] = useState<'off' | 'on' | 'refus'>('off')
@@ -57,7 +59,7 @@ export function CapturePage() {
   const askGyro = async () => { g.asked = true; for (const E of [(window as any).DeviceOrientationEvent, (window as any).DeviceMotionEvent]) try { await E?.requestPermission?.() } catch { /* refusé : les photos partiront sans orientation */ } }
   const join = async () => { if (code.length === 6 && state !== 'waiting') { setNote(''); link.current = await joinLink(code, handlers) } }
   const startSolo = () => { void askGyro(); g.n = 0; g.kept = []; setShot(0); setRing(Array(SECTORS).fill(0)); setNote(''); setSolo(true) }
-  const finish = () => { givePhotos({ photos: g.kept.map((k) => k.blob), bases: g.kept.map((k) => k.basis) }); navigate('/kinect') }
+  const finish = () => { givePhotos({ photos: g.kept.map((k) => k.blob), bases: g.kept.map((k) => k.basis), sujet: subject, forme: shape }); navigate('/kinect') }
   // arrivé par le QR code : la liaison part toute seule, et le code quitte l'adresse (il ne sert qu'une fois)
   const scanned = useRef(false)
   useEffect(() => { if (code.length === 6 && !scanned.current) { scanned.current = true; history.replaceState(null, '', location.pathname); void join() } }, [])
@@ -132,18 +134,28 @@ export function CapturePage() {
   }
 
   const btn: React.CSSProperties = { background: 'rgba(20,22,32,0.78)', border: '1px solid rgba(255,255,255,0.25)', color: '#fff', borderRadius: 12, padding: '10px 14px', fontSize: 14, fontWeight: 600, justifyContent: 'center', cursor: 'pointer' }
+  const pick: React.CSSProperties = { display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 4, padding: '9px 8px', borderRadius: 10, border: '1px solid rgba(255,255,255,0.25)', background: '#0e1018', color: '#fff', fontSize: 14, colorScheme: 'dark' }, opt: React.CSSProperties = { color: '#f2f2f5', background: '#16171f' }
   const shell: React.CSSProperties = { position: 'fixed', inset: 0, background: '#05060d', color: '#ddd', fontFamily: 'system-ui', overflow: 'hidden' }
 
   if (!active) return (
     <div style={{ ...shell, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-      <div style={{ width: 'min(360px, 100%)', display: 'grid', gap: 12 }}>
+      <div style={{ width: 'min(360px, 100%)', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><strong style={{ color: '#fff', fontSize: 18 }}>Prise de vue 3D</strong><AtelierMenu /></div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
+          <label style={{ fontSize: 12, color: '#aaa' }}>Sujet
+            <select value={subject} onChange={(e) => setSubject(e.target.value as Subject)} style={pick}>{SUBJECTS.map((x) => <option key={x.id} value={x.id} style={opt}>{x.label}</option>)}</select>
+          </label>
+          <label style={{ fontSize: 12, color: '#aaa' }}>Forme
+            <select value={shape} onChange={(e) => setShape(e.target.value as Shape)} style={pick}>{SHAPES.map((x) => <option key={x.id} value={x.id} style={opt}>{x.label}</option>)}</select>
+          </label>
+        </div>
+        <p style={{ fontSize: 13, lineHeight: 1.5, margin: 0 }}><strong style={{ color: '#fff' }}>{form.hint}</strong> {subjectOf(subject).hint}</p>
         <button onClick={startSolo} style={{ ...btn, background: ACCENT, color: '#000' }}>📱 Scanner sans PC</button>
-        <p style={{ fontSize: 13, lineHeight: 1.5, margin: 0 }}>Les photos restent sur ce téléphone, qui reconstruit l'objet lui-même. Rien à installer, rien n'est envoyé.</p>
+        <p style={{ fontSize: 13, lineHeight: 1.5, margin: 0 }}>Les photos restent sur ce téléphone, qui reconstruit le sujet lui-même. Rien à installer.</p>
         <div style={{ borderTop: '1px solid rgba(255,255,255,0.15)', margin: '6px 0' }} />
         <p style={{ fontSize: 13, lineHeight: 1.5, margin: 0 }}>… ou envoyer les photos à un PC : atelier Acquisition 3D → Scan 3D → Photos → « Relier le téléphone ». Scanne son QR code, ou tape ici le code à six chiffres.</p>
         <input inputMode="numeric" autoComplete="one-time-code" aria-label="Code à six chiffres affiché sur le PC" placeholder="000000" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-          onKeyDown={(e) => { if (e.key === 'Enter') void join() }} style={{ fontSize: 30, letterSpacing: 8, textAlign: 'center', padding: 10, borderRadius: 12, border: '1px solid rgba(255,255,255,0.25)', background: '#0e1018', color: '#fff' }} />
+          onKeyDown={(e) => { if (e.key === 'Enter') void join() }} style={{ width: '100%', boxSizing: 'border-box', fontSize: 30, letterSpacing: 8, textAlign: 'center', padding: 10, borderRadius: 12, border: '1px solid rgba(255,255,255,0.25)', background: '#0e1018', color: '#fff' }} />
         <button onClick={() => { void askGyro(); void join() }} disabled={code.length !== 6 || state === 'waiting'} style={{ ...btn, opacity: code.length === 6 ? 1 : 0.5 }}>{state === 'waiting' ? 'Liaison…' : 'Relier au PC'}</button>
         {note && <div role="status" style={{ fontSize: 13, color: '#ffb86b', lineHeight: 1.45 }}>{note}</div>}
       </div>
@@ -163,7 +175,7 @@ export function CapturePage() {
         <div role="status" style={{ fontSize: 13, lineHeight: 1.4, color: '#fff', textShadow: '0 1px 3px #000' }}>
           <strong style={{ fontSize: 16 }}>{shot} photo{shot > 1 ? 's' : ''}</strong> · {solo ? 'sur ce téléphone' : `${got} reçue${got > 1 ? 's' : ''} par le PC`}
           <div style={{ color: '#cfd3dc', fontSize: 12 }}>{cam === 'refus' ? 'Appareil photo refusé : l’autoriser pour ce site (cadenas de la barre d’adresse), puis recharger.'
-            : slow ? 'Liaison lente (par le serveur) : les photos partent réduites à 1280 px.' : `Objet entier dans le cercle, toujours à la même distance. Un tour bas puis un tour de plus haut : 24 à 40 photos.${res ? ` Image ${res}.` : ''}`}</div>
+            : slow ? 'Liaison lente (par le serveur) : les photos partent réduites à 1280 px.' : solo ? `Sujet seul et entier dans le cercle, même distance, fond dégagé. ${form.hint}` : `Sujet seul et entier dans le cercle, même distance, fond dégagé. Le nombre de photos dépend de la forme choisie sur le PC.${res ? ` Image ${res}.` : ''}`}</div>
           {note && <div style={{ color: '#ffd200', fontSize: 12 }}>{note}</div>}
         </div>
         <div style={{ display: 'grid', gap: 8, flexShrink: 0 }}>

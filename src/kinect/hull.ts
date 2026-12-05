@@ -48,10 +48,57 @@ export function cameraBasis(alpha: number, beta: number, gamma: number, screenAn
 }
 /** Sans gyroscope (photos choisies sur le disque) : on suppose un tour régulier autour de l'objet, à hauteur fixe.
  *  `sens` : +1 ou −1, le sens dans lequel on a tourné. */
-export function ringBasis(i: number, n: number, elevDeg: number, sens = 1): number[] {
-  const a = sens * 2 * Math.PI * i / n, e = elevDeg * Math.PI / 180
+export function ringBasis(i: number, n: number, elevDeg: number, sens = 1, half = false): number[] {
+  // `half` : demi-tour, de la face (première photo) au dos (dernière), pour un objet symétrique
+  const a = sens * (half ? Math.PI * i / Math.max(1, n - 1) : 2 * Math.PI * i / n), e = elevDeg * Math.PI / 180
   const f: V3 = [-Math.cos(e) * Math.cos(a), -Math.sin(e), -Math.cos(e) * Math.sin(a)], r = unit(cross(f, [0, 1, 0]))
   return [...r, ...cross(r, f), ...f]
+}
+/** Les mêmes photos, comme si l'on avait tourné dans l'autre sens autour de l'objet (monde vu dans un miroir, image
+ *  non retournée). Sert à essayer l'hypothèse « le cap du gyroscope est lu à l'envers sur cet appareil ». */
+export const yawFlip = (b: number[]): number[] => [-b[0], -b[1], b[2], b[3], b[4], -b[5], b[6], b[7], -b[8]]
+/** Hauteur de la prise de vue (degrés au-dessus de l'horizontale) d'après le repère de la caméra : elle ne dépend
+ *  que de la gravité, donc elle est sûre même quand le cap ne l'est pas. */
+export const elevationOf = (b: number[]) => Math.asin(Math.max(-1, Math.min(1, -b[7]))) * 180 / Math.PI
+
+// ───────── ce que l'on sait d'avance de l'objet : chaque certitude remplace des photos ─────────
+
+export type Shape = 'libre' | 'symetrique' | 'revolution'
+export type Subject = 'objet' | 'personne'
+/** `min` : le plus petit nombre de photos avec lequel le moteur accepte de travailler. */
+export const SHAPES: { id: Shape; label: string; min: number; hint: string }[] = [
+  { id: 'libre', label: 'Libre', min: 8, hint: 'Forme quelconque : 12 à 24 photos, un tour complet puis quelques-unes de plus haut (8 au minimum).' },
+  { id: 'symetrique', label: 'Symétrique', min: 4, hint: 'Sujet symétrique gauche-droite (visage, buste, véhicule, chaise) : 6 à 10 photos sur un demi-tour, la première bien de face, la dernière de dos.' },
+  { id: 'revolution', label: 'De révolution', min: 1, hint: 'Objet tourné (vase, bol, bouteille, verre) : 1 à 3 photos de côté, appareil à mi-hauteur de l’objet.' },
+]
+export const SUBJECTS: { id: Subject; label: string; hint: string }[] = [
+  { id: 'objet', label: 'Objet', hint: 'Objet seul, posé sur une surface dégagée, fond uni si possible.' },
+  { id: 'personne', label: 'Personne, buste', hint: 'Personne immobile, expression neutre, devant un fond clair.' },
+]
+export const shapeOf = (id: unknown) => SHAPES.find((x) => x.id === id) ?? SHAPES[0]
+export const subjectOf = (id: unknown) => SUBJECTS.find((x) => x.id === id) ?? SUBJECTS[0]
+
+const rotY = (v: number[], a: number): number[] => { const c = Math.cos(a), s = Math.sin(a); return [c * v[0] + s * v[2], v[1], -s * v[0] + c * v[2]] }
+/** Objet de révolution (tourné : vase, bol, bouteille) : une photo vaut pour tous les azimuts. Chaque vue est
+ *  répétée `per` fois autour de la verticale. Rend aussi, pour chaque vue produite, le numéro de la photo d'origine. */
+export function revolve(views: View[], per: number): { views: View[]; owner: number[] } {
+  const out: View[] = [], owner: number[] = []
+  views.forEach((v, i) => { for (let k = 0; k < per; k++) { const a = 2 * Math.PI * (k + i / views.length) / per; out.push({ ...v, r: rotY(v.r, a), u: rotY(v.u, a), f: rotY(v.f, a) }); owner.push(i) } })
+  return { views: out, owner }
+}
+/** Objet symétrique gauche-droite (visage, buste, véhicule, chaise) : chaque photo vaut aussi pour le point de vue
+ *  d'en face, image retournée. Le plan de symétrie est vertical et contient `front`, la visée de la photo de face. */
+export function mirror(views: View[], front: number[]): { views: View[]; owner: number[] } {
+  const owner = views.map((_, i) => i)
+  if (Math.hypot(front[0], front[2]) < 0.2) return { views, owner }                       // photo « de face » prise du dessus : pas de plan
+  const n = unit([front[2], 0, -front[0]]), R = (v: number[]) => { const d = 2 * dot(v, n); return [v[0] - d * n[0], v[1] - d * n[1], v[2] - d * n[2]] }
+  const flip = <T extends Float32Array | Uint8ClampedArray | Uint8Array>(m: T, w: number, h: number, c: number): T => {
+    const o = new (m.constructor as new (n: number) => T)(m.length)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let k = 0; k < c; k++) o[(y * w + x) * c + k] = m[(y * w + (w - 1 - x)) * c + k]
+    return o
+  }
+  const twins = views.map((v): View => ({ ...v, mask: flip(v.mask, v.w, v.h, 1), rgb: v.rgb ? flip(v.rgb as Uint8ClampedArray, v.cw, v.ch, 4) : null, r: R(v.r).map((x) => -x), u: R(v.u), f: R(v.f), ox: -v.ox }))
+  return { views: [...views, ...twins], owner: [...owner, ...owner] }
 }
 
 // ───────── silhouettes ─────────
@@ -192,6 +239,35 @@ export function trimBottom(grid: Float32Array, n: number, part: number): void {
   const cut = lo + Math.max(0, Math.min(0.6, part)) * (hi - lo)
   for (let q = 0; q < grid.length; q++) if (row(q) < cut) grid[q] = 0
 }
+/**
+ * Photos prises d'une seule hauteur : un bout plat de l'objet (pied, dessus) devient un cône que personne n'a vu,
+ * et l'objet sort trop haut. Ce cône se reconnaît : son bord est aligné avec l'appareil (à distance 1, hauteur
+ * sin φ), donc son rayon croît en ligne droite depuis sa pointe, avec une pente que l'on connaît. On suit cette
+ * droite depuis chaque bout et l'on coupe là où l'objet s'en écarte : c'est le vrai pied (ou le vrai dessus).
+ * Ne coupe rien si le bout ne ressemble pas à ce cône (bout arrondi, section allongée) : mieux vaut laisser.
+ */
+export function trimCones(grid: Float32Array, n: number, bound: number, elevDeg: number): void {
+  if (Math.abs(elevDeg) < 4) return                                           // vu de côté : pas de cône
+  const dim = n + 1, step = 2 * bound / n, e = elevDeg * Math.PI / 180, dc = Math.cos(e), hc = Math.sin(e), R = new Float64Array(dim)
+  for (let q = 0; q < grid.length; q++) if (grid[q] > 0.5) R[Math.floor(q / dim) % dim]++
+  for (let j = 0; j < dim; j++) R[j] = Math.sqrt(R[j] / Math.PI) * step       // rayon du disque de même aire
+  let lo = 0, hi = dim - 1
+  while (lo < dim && !R[lo]) lo++
+  while (hi >= 0 && !R[hi]) hi--
+  if (hi - lo < 8) return
+  const y = (j: number) => -bound + j * step
+  const cone = (from: number, dir: 1 | -1) => {                               // nombre de couches qui suivent la droite du cône
+    const tip = y(from) - dir * step / 2
+    if (hc - tip < 0.05) return 0                                             // appareil pas au-dessus de ce bout : pas de cône de ce genre
+    let k = 0
+    for (let j = from; j >= lo && j <= hi; j += dir, k++) { const line = dc * Math.abs(y(j) - tip) / (hc - tip); if (Math.abs(R[j] - line) > Math.max(1.5 * step, 0.12 * line)) break }
+    return k
+  }
+  const below = cone(lo, 1), above = cone(hi, -1), zero = (a: number, b: number) => { for (let q = 0; q < grid.length; q++) { const j = Math.floor(q / dim) % dim; if (j >= a && j <= b) grid[q] = 0 } }
+  // les deux dernières couches qui suivent encore la droite sont déjà l'objet (le cône rejoint le bord du pied)
+  if (below >= 4 && below < (hi - lo) / 2) zero(lo, lo + below - 3)
+  if (above >= 4 && above < (hi - lo) / 2) zero(hi - above + 3, hi)
+}
 
 // ───────── surface et couleur ─────────
 
@@ -244,8 +320,9 @@ export function colorize(m: Mesh, views: View[], grid: Float32Array, n: number, 
 
 // ───────── le tout ─────────
 
-/** `cut` : part de la hauteur à couper sous l'objet quand la table n'a pas pu être trouvée (une seule hauteur de prise de vue). */
-export interface HullOptions { res: number; tol: number; cut?: number; onStep?: (label: string, t: number) => void }
+/** `cut` : part de la hauteur à couper sous l'objet quand la table n'a pas pu être trouvée (une seule hauteur de prise de vue).
+ *  `color: false` : sans couleur, pour un essai rapide (comparer des hypothèses). */
+export interface HullOptions { res: number; tol: number; cut?: number; color?: boolean; onStep?: (label: string, t: number) => void }
 export interface HullResult { mesh: Mesh; coherence: number; worst: number[]; table: boolean; views: number }
 export const HULL_DEFAULTS: HullOptions = { res: 96, tol: 0.05 }
 const breathe = () => new Promise<void>((ok) => setTimeout(ok, 0))
@@ -268,12 +345,14 @@ export async function reconstruct(views: View[], o: HullOptions = HULL_DEFAULTS)
   }
   o.onStep?.('Sculpture du volume', 0.5); await breathe()
   const floor = tableHeight(views), grid = carve(views, o.res, bound, o.tol, floor ?? -Infinity)
-  if (floor === null && o.cut) trimBottom(grid, o.res, o.cut)
+  if (floor === null) {
+    trimCones(grid, o.res, bound, views.reduce((s, v) => s + Math.asin(Math.max(-1, Math.min(1, -v.f[1]))), 0) / views.length * 180 / Math.PI)
+    if (o.cut) trimBottom(grid, o.res, o.cut)
+  }
   o.onStep?.('Surface', 0.75); await breathe()
   const mesh = surface(grid, o.res, bound)
   if (mesh.indices.length < 12) throw new Error('les silhouettes ne se recoupent pas : objet pas au centre des photos, ou détourage raté')
-  o.onStep?.('Couleur', 0.85); await breathe()
-  mesh.colors = colorize(mesh, views, grid, o.res, bound)
+  if (o.color !== false) { o.onStep?.('Couleur', 0.85); await breathe(); mesh.colors = colorize(mesh, views, grid, o.res, bound) }
   const fit = reproject(views, grid, o.res, bound), coherence = fit.reduce((s, f) => s + f.iou, 0) / fit.length
   const worst = fit.map((f, i) => [f.iou, i]).filter(([iou]) => iou < coherence - 0.15).sort((a, b) => a[0] - b[0]).map(([, i]) => i)
   return { mesh, coherence, worst, table: floor !== null, views: views.length }

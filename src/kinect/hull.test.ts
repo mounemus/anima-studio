@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { FOCAL, cameraBasis, ringBasis, softMask, maskStats, makeView, carve, boundOf, reproject, tableHeight, reconstruct, dissent, type View } from './hull'
+import { FOCAL, cameraBasis, ringBasis, softMask, maskStats, makeView, carve, boundOf, reproject, tableHeight, reconstruct, dissent, revolve, mirror, yawFlip, elevationOf, SHAPES, type View } from './hull'
 import { centralBlob, judge } from './segment'
 
 // Vérité terrain : le vase des essais (200 mm de haut, section ovale 140 × 98 mm), en unités « distance de prise de
@@ -7,16 +7,17 @@ import { centralBlob, judge } from './segment'
 const K = 1 / 0.55, H = 0.2 * K
 const PROFILE: [number, number][] = [[0, 0.045], [0.03, 0.062], [0.075, 0.07], [0.125, 0.058], [0.16, 0.036], [0.18, 0.034], [0.2, 0.046]]
 const radius = (y: number) => { const t = (y + H / 2) / K; if (t < 0 || t > 0.2) return 0; for (let i = 1; i < PROFILE.length; i++) if (t <= PROFILE[i][0]) { const [y0, r0] = PROFILE[i - 1], [y1, r1] = PROFILE[i]; return (r0 + (r1 - r0) * (t - y0) / (y1 - y0)) * K } return 0 }
-const inside = (x: number, y: number, z: number) => { const r = radius(y); return r > 0 && x * x + (z / 0.7) ** 2 <= r * r }
-const POINTS = (() => { const p: number[] = [], s = 0.004; for (let y = -H / 2; y <= H / 2; y += s) for (let x = -0.14; x <= 0.14; x += s) for (let z = -0.1; z <= 0.1; z += s) if (inside(x, y, z)) p.push(x, y, z); return p })()
+const cloud = (flat: number) => { const p: number[] = [], s = 0.004; for (let y = -H / 2; y <= H / 2; y += s) for (let x = -0.14; x <= 0.14; x += s) for (let z = -0.14; z <= 0.14; z += s) { const r = radius(y); if (r > 0 && x * x + (z / flat) ** 2 <= r * r) p.push(x, y, z) } return p }
+const POINTS = cloud(0.7), ROUND = cloud(1)   // le vase ovale des essais, et le même tourné (de révolution)
 
+const ROUND_OR_OVAL = POINTS
 let seed = 11
 const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1
 const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 const unit = (a: number[]) => { const l = Math.hypot(...a); return a.map((v) => v / l) }
 
 /** Une photo de synthèse : silhouette et couleurs, prise d'où l'on veut, visée approximative. */
-function shot(azim: number, elev: number, dist = 1, aim = [0, 0, 0], W = 120, Hh = 160) {
+function shot(azim: number, elev: number, dist = 1, aim = [0, 0, 0], W = 120, Hh = 160, POINTS = ROUND_OR_OVAL) {
   const e = elev * Math.PI / 180, P = [dist * Math.cos(e) * Math.cos(azim), dist * Math.sin(e), dist * Math.cos(e) * Math.sin(azim)]
   const f = unit([aim[0] - P[0], aim[1] - P[1], aim[2] - P[2]]), r = unit(cross(f, [0, 1, 0])), u = cross(r, f), L = Math.max(W, Hh)
   const bin = new Uint8Array(W * Hh), rgb = new Uint8Array(W * Hh * 4), depth = new Float32Array(W * Hh).fill(1e9)
@@ -134,4 +135,43 @@ describe('silhouettes : contrôle du détourage', () => {
     expect(judge(paint([[15, 30, 25, H]]), W, H).flag).toBe('objet coupé par le bord')
     expect(judge(paint([[15, 20, 25, 40]]), W, H).flag).toBe('')
   })
+})
+
+describe('silhouettes : ce que l’on sait de la forme remplace des photos', () => {
+  it('le cap lu à l’envers est le même tour, fait dans l’autre sens ; la hauteur se lit sur la gravité', () => {
+    for (const i of [0, 3, 7]) yawFlip(ringBasis(i, 12, 25, 1)).forEach((v, k) => expect(v).toBeCloseTo(ringBasis(i, 12, 25, -1)[k], 9))
+    expect(elevationOf(ringBasis(5, 12, 25))).toBeCloseTo(25, 6)
+    expect(SHAPES.map((x) => x.min)).toEqual([8, 4, 1])
+  })
+  it('objet de révolution : une seule photo de côté suffit', async () => {
+    const one = [shot(0.4, 8, 1, [0, 0, 0], 120, 160, ROUND)], x = revolve(one, 36)
+    expect(x.views.length).toBe(36); expect(new Set(x.owner)).toEqual(new Set([0]))
+    const r = await reconstruct(x.views, { res: 64, tol: 0.05 }), { d } = size(r.mesh.positions)
+    expect(d[0] / (0.14 * K)).toBeGreaterThan(0.93); expect(d[0] / (0.14 * K)).toBeLessThan(1.07)
+    expect(d[2] / d[0]).toBeGreaterThan(0.97); expect(d[2] / d[0]).toBeLessThan(1.03)          // rond
+    expect(d[1] / H).toBeGreaterThan(0.97); expect(d[1] / H).toBeLessThan(1.12)                  // dessous en léger cône : 8° de plongée
+    expect(r.coherence).toBeGreaterThan(0.9)
+  }, 60_000)
+  it('une seule hauteur de prise de vue : le cône sous le pied et sur le dessus est retiré', async () => {
+    // une photo à 25° de plongée, objet de révolution : sans correction la hauteur sortirait 20 % trop grande
+    const r = await reconstruct(revolve([shot(1.1, 25, 1, [0, 0, 0], 120, 160, ROUND)], 36).views, { res: 96, tol: 0.05, color: false }), { d } = size(r.mesh.positions)
+    expect(d[1] / H).toBeGreaterThan(0.93); expect(d[1] / H).toBeLessThan(1.07)
+    expect(d[0] / (0.14 * K)).toBeGreaterThan(0.93); expect(d[0] / (0.14 * K)).toBeLessThan(1.07)
+  }, 60_000)
+  it('objet symétrique : un demi-tour vaut un tour', async () => {
+    // six photos de la face (azimut 0) au dos, vase ovale : symétrique par rapport au plan qui contient la visée de face
+    const half = Array.from({ length: 6 }, (_, i) => shot(Math.PI * i / 5, i % 2 ? 45 : 15)), x = mirror(half, half[0].f)
+    expect(x.views.length).toBe(12); expect(x.owner).toEqual([0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5])
+    // la jumelle regarde depuis l'autre côté du plan : même hauteur, azimut opposé
+    expect(x.views[7].f[1]).toBeCloseTo(half[1].f[1], 9); expect(x.views[7].f[2]).toBeCloseTo(-half[1].f[2], 9); expect(x.views[7].f[0]).toBeCloseTo(half[1].f[0], 9)
+    const alone = await reconstruct(half.map((v) => ({ ...v })), { res: 48, tol: 0.05, color: false }), both = await reconstruct(x.views, { res: 48, tol: 0.05, color: false })
+    const a = size(alone.mesh.positions).d, b = size(both.mesh.positions).d
+    // avec les jumelles, la profondeur (z) est bornée des deux côtés : plus proche de la vérité que le demi-tour seul
+    expect(Math.abs(b[2] / TRUE[2] - 1)).toBeLessThanOrEqual(Math.abs(a[2] / TRUE[2] - 1) + 0.01)
+    expect(b[0] / TRUE[0]).toBeGreaterThan(0.9); expect(b[0] / TRUE[0]).toBeLessThan(1.12)
+    expect(b[2] / TRUE[2]).toBeGreaterThan(0.9); expect(b[2] / TRUE[2]).toBeLessThan(1.15)
+    expect(both.coherence).toBeGreaterThan(0.85)
+    // photo « de face » prise du dessus : pas de plan de symétrie, rien n'est ajouté
+    expect(mirror(half, [0, -1, 0]).views.length).toBe(6)
+  }, 60_000)
 })
