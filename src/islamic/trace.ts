@@ -172,6 +172,20 @@ export function piercedSolid(f: ArrayLike<number>, z: ArrayLike<number>, nx: num
   return { positions: new Float32Array(pos), indices: new Uint32Array(idx) }
 }
 
+/**
+ * Dessus bombé ou biseauté d'une forme quelconque : la hauteur relative de la matière suit sa distance au bord,
+ * sur `r` points de grille (`shape(1)` au bord, `shape(0)` à `r` du bord et au-delà). `f` : couverture (0 à 1) ;
+ * le dehors de l'image compte comme du vide. Distance par chanfrein, deux passes.
+ */
+export function crownMap(f: ArrayLike<number>, nx: number, ny: number, r: number, shape: (u: number) => number): Float32Array {
+  const d = new Float32Array(nx * ny), S = Math.SQRT2
+  for (let i = 0; i < d.length; i++) d[i] = f[i] >= 0.999 ? 1e9 : Math.max(0, f[i] - 0.5)
+  const at = (i: number, j: number, w: number) => (i < 0 || j < 0 || i >= nx || j >= ny ? w - 0.5 : d[j * nx + i] + w)
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) d[j * nx + i] = Math.min(d[j * nx + i], at(i - 1, j, 1), at(i, j - 1, 1), at(i - 1, j - 1, S), at(i + 1, j - 1, S))
+  for (let j = ny - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) d[j * nx + i] = Math.min(d[j * nx + i], at(i + 1, j, 1), at(i, j + 1, 1), at(i + 1, j + 1, S), at(i - 1, j + 1, S))
+  return d.map((v) => shape(1 - Math.min(1, v / Math.max(1e-6, r))))
+}
+
 /** Volume signé d'un maillage (positif si les faces regardent dehors) et test « chaque arête deux fois, en sens opposés ». */
 export function solidCheck(s: Solid): { volume: number; closed: boolean } {
   const p = s.positions, ix = s.indices, dir = new Map<number, number>(), nv = p.length / 3

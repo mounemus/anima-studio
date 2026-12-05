@@ -87,6 +87,8 @@ describe('interprète local', () => {
   it('entrelacs en volume demandé ou refusé', () => {
     expect(ask('des étoiles à 8 branches en nœud celtique, en relief').state.panneau).toMatchObject({ noeud: 0.6, rendu: 'relief' })
     expect(ask('étoiles à 8 branches, bandes plates').state.panneau.noeud).toBe(0)
+    expect(ask('un entrelacs aux brins bombés').state.panneau.profil).toBe('bombe'); expect(ask('lettres biseautées').state.panneau.profil).toBe('biseau')
+    expect(sanitisePanneau({ profil: 'quart' }).profil).toBe('plat'); expect(sanitisePanneau({ profil: 'bombe' }).profil).toBe('bombe')
   })
   it('arabesque', () => {
     expect(ask('une frise de rinceaux dense').state).toMatchObject({ mode: 'arabesque', arabesque: { sym: 'frise', depth: 3 } })

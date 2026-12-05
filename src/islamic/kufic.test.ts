@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { compose, check, encode, decode, images, plot, between, resize, shift, invert, blank, readable, KUFIC_MAX, type KuficOpts, type Grid } from './kufic'
+import { compose, check, encode, decode, images, plot, between, resize, shift, invert, blank, readable, straight, outline, flood, fromLuminance, KUFIC_MAX, type KuficOpts, type Grid } from './kufic'
 
 const o = (p: Partial<KuficOpts> = {}): KuficOpts => ({ disposition: 'ligne', hampe: 6, dent: 2, espace: 1, cadre: false, ...p })
 const count = (g: Grid) => g.on.reduce((s, v) => s + v, 0)
@@ -101,5 +101,31 @@ describe('trame à la main', () => {
     const g = blank(4, 4); plot(g, [[0, 0], [1, 0], [0, 1], [1, 1]], 1, 'aucune')
     const c = check(g)
     expect(c.pleins).toEqual([0]); expect(c.vides.length).toBeGreaterThan(0); expect(c.cases).toBe(4); expect(c.morceaux).toBe(1)
+  })
+})
+
+describe('outils de dessin', () => {
+  it('trait droit : horizontal ou vertical, jamais oblique', () => {
+    expect(straight(2, 3, 6, 4)).toEqual([[2, 3], [3, 3], [4, 3], [5, 3], [6, 3]])
+    expect(straight(2, 3, 3, 7).every(([c]) => c === 2)).toBe(true); expect(straight(2, 3, 3, 7)).toHaveLength(5)
+    expect(straight(4, 4, 4, 4)).toEqual([[4, 4]])
+  })
+  it("contour de rectangle : une case d'épaisseur, vide dedans", () => {
+    const g = blank(8, 6); plot(g, outline(1, 1, 5, 4), 1, 'aucune')
+    expect(check(g).cases).toBe(14); expect(g.on[2 * 8 + 3]).toBe(0); expect(check(g).pleins).toHaveLength(0)
+  })
+  it('pot : remplit la zone fermée, ou efface le trait touché, sans déborder', () => {
+    const g = blank(8, 6); plot(g, outline(1, 1, 5, 4), 1, 'aucune')
+    const plein = flood(g, 3, 2)
+    expect(check(plein).cases).toBe(20); expect(plein.on[0]).toBe(0); expect(check(g).cases).toBe(14)      // la trame d'origine n'est pas touchée
+    expect(check(flood(g, 1, 1)).cases).toBe(0)
+    expect(check(flood(g, 0, 0)).cases).toBe(8 * 6 - 6)                                                     // le dehors : tout sauf le dedans
+    expect(flood(g, -1, 9).on).toEqual(g.on)
+  })
+  it("image → trame : l'encre est la teinte la moins répandue, une image unie ne donne rien", () => {
+    const lum = Float32Array.from({ length: 6 * 4 }, (_, i) => (i % 6 === 2 ? 0.1 : 0.95))
+    expect(Array.from(fromLuminance(lum, 6, 4).on).filter(Boolean)).toHaveLength(4)
+    expect(fromLuminance(lum.map((v) => 1 - v), 6, 4).on).toEqual(fromLuminance(lum, 6, 4).on)          // blanc sur noir : même dessin
+    expect(check(fromLuminance(new Float32Array(24).fill(0.5), 6, 4)).cases).toBe(0)
   })
 })

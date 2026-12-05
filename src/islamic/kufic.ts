@@ -242,3 +242,36 @@ export function resize(g: Grid, cols: number, rows: number, ax = 0.5): Grid {
 }
 export const shift = (g: Grid, dx: number, dy: number): Grid => { const out = blank(g.cols, g.rows); plot(out, [...g.on].flatMap((v, i) => (v ? [[(i % g.cols) + dx, Math.floor(i / g.cols) + dy] as Cell] : [])), 1, 'aucune'); return out }
 export const invert = (g: Grid): Grid => ({ cols: g.cols, rows: g.rows, on: g.on.map((v) => (v ? 0 : 1)) })
+
+// ---------- outils de dessin ----------
+/** Trait droit d'une case à une autre : horizontal ou vertical, selon le plus grand des deux écarts (le coufique carré n'a pas d'oblique). */
+export const straight = (c0: number, r0: number, c1: number, r1: number): Cell[] => (Math.abs(c1 - c0) >= Math.abs(r1 - r0) ? between(c0, r0, c1, r0) : between(c0, r0, c0, r1))
+/** Contour d'un rectangle, d'une case d'épaisseur. */
+export const outline = (c0: number, r0: number, c1: number, r1: number): Cell[] => [...between(c0, r0, c1, r0), ...between(c1, r0, c1, r1), ...between(c1, r1, c0, r1), ...between(c0, r1, c0, r0)]
+/** Pot : la zone (pleine ou vide, voisines par les côtés) qui contient la case change d'état. Rend une nouvelle trame. */
+export function flood(g: Grid, c: number, r: number): Grid {
+  const out: Grid = { cols: g.cols, rows: g.rows, on: g.on.slice() }
+  if (c < 0 || r < 0 || c >= g.cols || r >= g.rows) return out
+  const from = g.on[r * g.cols + c], to = from ? 0 : 1
+  for (const q = [r * g.cols + c]; q.length;) {
+    const i = q.pop()!
+    if (out.on[i] !== from) continue
+    out.on[i] = to
+    const x = i % g.cols
+    if (x > 0) q.push(i - 1); if (x < g.cols - 1) q.push(i + 1); if (i >= g.cols) q.push(i - g.cols); if (i + g.cols < out.on.length) q.push(i + g.cols)
+  }
+  return out
+}
+/**
+ * Image → trame : `lum` est la luminance moyenne de chaque case (0 noir, 1 blanc), rangées de haut en bas.
+ * Le seuil est à mi-chemin du plus sombre et du plus clair ; l'encre est la teinte la moins répandue (dessin noir sur blanc ou blanc sur noir).
+ */
+export function fromLuminance(lum: ArrayLike<number>, cols: number, rows: number): Grid {
+  const g = blank(cols, rows)
+  let lo = Infinity, hi = -Infinity, dark = 0
+  for (let i = 0; i < g.on.length; i++) { lo = Math.min(lo, lum[i]); hi = Math.max(hi, lum[i]) }
+  if (!(hi - lo > 0.08)) return g                                        // image unie : rien à relever
+  const th = (lo + hi) / 2
+  for (let i = 0; i < g.on.length; i++) if (lum[i] < th) { g.on[i] = 1; dark++ }
+  return dark * 2 > g.on.length ? invert(g) : g
+}

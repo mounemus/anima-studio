@@ -115,3 +115,103 @@ export function knotField(k: KnotInput, o: KnotOpts): KnotField {
   for (let i = 0; i < h.length; i++) h[i] = f[i] * z[i]
   return { f, z, h }
 }
+
+// ---------- tressage réel : chaque brin est un ruban qui passe vraiment dessus ou dessous ----------
+export type Profil = 'plat' | 'bombe' | 'biseau'
+/** Coupes en travers d'un ruban (u de −1 à 1) : là où son dessus change de pente. */
+const ACROSS: Record<Profil, number[]> = { plat: [-1, 1], biseau: [-1, -0.55, 0.55, 1], bombe: Array.from({ length: 9 }, (_, k) => -Math.cos((k * Math.PI) / 8)) }
+/** Hauteur du dessus au-dessus de l'axe, en part de la demi-épaisseur : 1 au milieu, 0,4 au bord pour un brin bombé ou biseauté. */
+export const crown = (p: Profil, u: number) => (p === 'plat' ? 1 : p === 'biseau' ? Math.min(1, 0.4 + (1 - Math.abs(u)) / 0.75) : 0.4 + 0.6 * Math.sqrt(Math.max(0, 1 - u * u)))
+
+export interface RibbonOpts { W: number; H: number; bande: number; epaisseur: number; amp: number; cadre: number; profil: Profil; socle: number }
+interface V { x: number; y: number; zt: number; zb: number; wall: boolean }   // `wall` : l'arête qui part de ce point est un flanc à fermer
+
+/**
+ * Les brins en rubans d'épaisseur constante, qui ondulent : au croisement, celui du dessus est posé sur celui du
+ * dessous (ils se pénètrent un peu, pour ne faire qu'une pièce à l'impression) et ses flancs restent verticaux.
+ * Hauteur totale `epaisseur` ; `amp` (0 à 1) règle l'écart entre les deux nappes (0 : rubans à plat).
+ * `socle` > 0 : une semelle sous les rubans, qui descendent jusqu'à elle (bas-relief sans contre-dépouille).
+ * Chaque ruban, la bordure et la semelle sont des volumes fermés qui se recouvrent ; y vers le haut, z vers le haut.
+ */
+export function knotRibbons(k: KnotInput, o: RibbonOpts): { positions: Float32Array; indices: Uint32Array } {
+  const { segs, cont } = k, { W, H } = o, w2 = o.bande / 2, t = o.epaisseur / (1 + o.amp), gap = o.epaisseur - t, flat = 0.6 * o.bande, top = o.socle + o.epaisseur
+  const pos: number[] = [], idx: number[] = [], grid = new Map<number, number[]>(), EPS = 1e-4
+  // Points confondus -> même numéro (cases de hachage, voisines comprises) : les tronçons d'un ruban se soudent.
+  const vid = (x: number, y: number, z: number): number => {
+    const Y = H - y, gx = Math.floor(x / EPS), gy = Math.floor(Y / EPS), gz = Math.floor(z / EPS)
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+      const l = grid.get(((gx + a) * 73856093) ^ ((gy + b) * 19349663) ^ ((gz + c) * 83492791))
+      if (l) for (const i of l) if (Math.abs(pos[i * 3] - x) <= EPS && Math.abs(pos[i * 3 + 1] - Y) <= EPS && Math.abs(pos[i * 3 + 2] - z) <= EPS) return i
+    }
+    const i = pos.length / 3, key = (gx * 73856093) ^ (gy * 19349663) ^ (gz * 83492791), l = grid.get(key)
+    pos.push(x, Y, z); if (l) l.push(i); else grid.set(key, [i])
+    return i
+  }
+  const tri = (a: number, b: number, c: number) => { if (a !== b && b !== c && a !== c) idx.push(a, b, c) }
+  /** Un prisme : le polygone (convexe) entre ses deux nappes, flancs fermés là où `wall` le demande. */
+  const prism = (p: V[]) => {
+    const n = p.length
+    if (n < 3) return
+    let area = 0
+    for (let i = 0; i < n; i++) { const a = p[i], b = p[(i + 1) % n]; area += a.x * b.y - b.x * a.y }
+    if (Math.abs(area) < 1e-9) return
+    // Sens direct dans le repère de sortie (y vers le haut), pour des faces tournées vers l'extérieur.
+    const q = area > 0 ? p.map((_, i) => ({ ...p[n - 1 - i], wall: p[(2 * n - 2 - i) % n].wall })) : p
+    const T = q.map((v) => vid(v.x, v.y, v.zt)), B = q.map((v) => vid(v.x, v.y, v.zb))
+    for (let i = 1; i + 1 < n; i++) { tri(T[0], T[i], T[i + 1]); tri(B[0], B[i + 1], B[i]) }
+    for (let i = 0; i < n; i++) if (q[i].wall) { const j = (i + 1) % n; tri(B[i], B[j], T[j]); tri(B[i], T[j], T[i]) }
+  }
+  const clip = (p: V[], side: (v: V) => number): V[] => {
+    const out: V[] = []
+    for (let i = 0; i < p.length; i++) {
+      const A = p[i], B = p[(i + 1) % p.length], da = side(A), db = side(B)
+      if (da >= 0) out.push(Math.abs(da) < 1e-9 && Math.abs(db) < 1e-9 ? { ...A, wall: true } : A)   // arête posée sur le bord du panneau : c'est un flanc
+      if ((da >= 0) !== (db >= 0)) { const f = da / (da - db); out.push({ x: A.x + (B.x - A.x) * f, y: A.y + (B.y - A.y) * f, zt: A.zt + (B.zt - A.zt) * f, zb: A.zb + (B.zb - A.zb) * f, wall: da >= 0 ? true : A.wall }) }
+    }
+    return out
+  }
+  const m = o.cadre > 0 ? o.cadre / 2 : 0, x0 = m, y0 = m, x1 = W - m, y1 = H - m      // les bouts des rubans entrent dans la bordure
+  const sides = [(v: V) => v.x - x0, (v: V) => x1 - v.x, (v: V) => v.y - y0, (v: V) => y1 - v.y]
+
+  const len = segs.map(lenOf), dir = segs.map((s, i) => [(s.b[0] - s.a[0]) / (len[i] || 1), (s.b[1] - s.a[1]) / (len[i] || 1)]), knots = knotLevels(k)
+  const lv = (i: number, s: number) => levelAt(knots[i], s, flat)
+  // Niveau aux deux bouts, pris une seule fois par raccord : les deux tronçons s'y rejoignent exactement.
+  const atEnd = segs.map((s, i) => { const j = Math.min(i, s.mate); return lv(j, len[j]) }), atStart = segs.map((_, i) => (cont[i] >= 0 && cont[i] < i ? lv(cont[i], 0) : lv(i, 0)))
+  const us = ACROSS[o.profil], J = us.length - 1, ds = Math.max(0.5, 0.2 * o.bande), far = 5 * o.bande
+  segs.forEach((s, i) => {
+    if (len[i] < 1e-9 || Math.max(s.a[0], s.b[0]) < x0 - far || Math.min(s.a[0], s.b[0]) > x1 + far || Math.max(s.a[1], s.b[1]) < y0 - far || Math.min(s.a[1], s.b[1]) > y1 + far) return
+    const d = dir[i], n = [-d[1], d[0]], dm = dir[s.mate], nm = [-dm[1], dm[0]]
+    // Coude en onglet : la coupe suit la bissectrice, la même vue des deux tronçons.
+    let M = [n[0] - nm[0], n[1] - nm[1]]
+    const ml = Math.hypot(M[0], M[1])
+    M = ml < 1e-9 ? n : [M[0] / ml, M[1] / ml]
+    let L = w2 / Math.max(1e-6, M[0] * n[0] + M[1] * n[1]), e = L * (M[0] * d[0] + M[1] * d[1])
+    const emax = Math.min(0.9 * len[i], 0.9 * len[s.mate], 4 * o.bande)
+    if (Math.abs(e) > emax) { L *= emax / Math.abs(e); e = Math.sign(e) * emax }
+    const sEnd = (len[i] - Math.abs(e)) * 0.98, K = Math.max(1, Math.ceil(sEnd / ds))
+    const station = (lx: number, ly: number, rx: number, ry: number, level: number): V[] => {
+      const zc = o.socle + o.epaisseur / 2 + (gap / 2) * level, zb = o.socle > 0 ? o.socle / 2 : zc - t / 2
+      return us.map((u) => { const f = (u + 1) / 2; return { x: lx + (rx - lx) * f, y: ly + (ry - ly) * f, zt: zc + (t / 2) * crown(o.profil, u), zb, wall: false } })
+    }
+    const st: V[][] = []
+    for (let q = 0; q <= K; q++) {
+      const sq = (sEnd * q) / K, px = s.a[0] + d[0] * sq, py = s.a[1] + d[1] * sq
+      st.push(station(px + n[0] * w2, py + n[1] * w2, px - n[0] * w2, py - n[1] * w2, q ? lv(i, sq) : atStart[i]))
+    }
+    st.push(station(s.b[0] + M[0] * L, s.b[1] + M[1] * L, s.b[0] - M[0] * L, s.b[1] - M[1] * L, atEnd[i]))
+    for (let q = 0; q + 1 < st.length; q++) for (let j = 0; j < J; j++) {
+      let p: V[] = [{ ...st[q][j], wall: q === 0 && cont[i] < 0 }, { ...st[q][j + 1], wall: j + 1 === J }, { ...st[q + 1][j + 1], wall: false }, { ...st[q + 1][j], wall: j === 0 }]
+      if (p.some((v) => v.x <= x0 || v.x >= x1 || v.y <= y0 || v.y >= y1)) for (const side of sides) { p = clip(p, side); if (p.length < 3) break }
+      prism(p)
+    }
+  })
+  const box = (pts: [number, number, boolean][], zb: number) => prism(pts.map(([x, y, wall]) => ({ x, y, zt: top, zb, wall })))
+  if (o.cadre > 0) {
+    // Bordure : quatre trapèzes qui se rejoignent en onglet, de toute la hauteur.
+    const c = Math.min(o.cadre, W / 2, H / 2), zb = o.socle > 0 ? o.socle / 2 : 0
+    box([[0, 0, true], [W, 0, false], [W - c, c, true], [c, c, false]], zb); box([[W, 0, true], [W, H, false], [W - c, H - c, true], [W - c, c, false]], zb)
+    box([[W, H, true], [0, H, false], [c, H - c, true], [W - c, H - c, false]], zb); box([[0, H, true], [0, 0, false], [c, c, true], [c, H - c, false]], zb)
+  }
+  if (o.socle > 0) prism([[0, 0], [W, 0], [W, H], [0, H]].map(([x, y]) => ({ x, y, zt: o.socle, zb: 0, wall: true })))
+  return { positions: Float32Array.from(pos), indices: Uint32Array.from(idx) }
+}

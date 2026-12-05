@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { traceMask, outlines, reliefSolid, piercedSolid, solidCheck, simplifyLoop, tesserae } from './trace'
+import { traceMask, outlines, reliefSolid, piercedSolid, crownMap, solidCheck, simplifyLoop, tesserae } from './trace'
 
 /** Image w × h : couverture adoucie d'une forme donnée par sa distance signée (négative dedans). */
 const raster = (w: number, h: number, sd: (x: number, y: number) => number) => Float32Array.from({ length: w * h }, (_, i) => Math.min(1, Math.max(0, 0.5 - sd(i % w, Math.floor(i / w)))))
@@ -85,5 +85,20 @@ describe('mosaïque', () => {
     const f = raster(40, 40, (x, y) => Math.max(Math.abs(x - 19.5) - 10, Math.abs(y - 19.5) - 10))
     const t = tesserae(f, 40, 40, 10)
     expect(t.cols).toBe(4); expect(t.rows).toBe(4); expect(t.count).toBe(4)
+  })
+})
+
+describe('dessus bombé', () => {
+  it("un disque : plein au centre, bas au bord, et qui ne redescend jamais en allant vers le centre", () => {
+    const n = 120, f = raster(n, n, (x, y) => Math.hypot(x - 60, y - 60) - 40), z = crownMap(f, n, n, 20, (u) => 0.4 + 0.6 * Math.sqrt(Math.max(0, 1 - u * u)))
+    expect(z[60 * n + 60]).toBeCloseTo(1, 5); expect(z[60 * n + 21]).toBeLessThan(0.6)
+    for (let x = 21; x < 60; x++) expect(z[60 * n + x + 1]).toBeGreaterThanOrEqual(z[60 * n + x] - 1e-6)
+    for (let i = 0; i < z.length; i++) { expect(z[i]).toBeGreaterThanOrEqual(0.4 - 1e-6); expect(z[i]).toBeLessThanOrEqual(1 + 1e-6) }
+  })
+  it("le bord de l'image compte comme un bord de la forme, et la plaque bombée reste fermée", () => {
+    const n = 40, f = new Float32Array(n * n).fill(1), z = crownMap(f, n, n, 8, (u) => 1 - 0.6 * u)
+    expect(z[20 * n]).toBeLessThan(0.5); expect(z[20 * n + 20]).toBe(1)
+    const c = solidCheck(piercedSolid(f, z, n, n, 390, 390, 10))
+    expect(c.closed).toBe(true); expect(c.volume).toBeLessThan(390 * 390 * 10); expect(c.volume).toBeGreaterThan(390 * 390 * 10 * 0.7)
   })
 })

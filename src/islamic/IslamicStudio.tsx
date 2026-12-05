@@ -9,15 +9,16 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { girih, TILINGS, classicAngle, type Girih } from './girih'
 import { arabesque, type Poly } from './arabesque'
 import { muqarnas, type MuqMesh } from './muqarnas'
-import { traceMask, outlines, reliefSolid, piercedSolid, type Outline, type Solid } from './trace'
+import { traceMask, outlines, reliefSolid, piercedSolid, crownMap, type Outline, type Solid } from './trace'
 import { PALETTES, drawGirih, maskGirih, frame, svgGirih, svgOutlines, svgLines, dxf } from './draw'
 import { FONTS, loadFont, importFont, calligraphy } from './script'
 import { STATE_DEFAULTS, MODES, sanitiseState, localAssist, askAssist, type IslamicState, type Mode, type Rendu, type Composition, type KuficParams } from './assist'
-import { compose, decode, encode, check, plot, between, shift, invert, resize, blank, readable, KUFIC_MAX, type Grid, type Sym, type Disposition } from './kufic'
-import { knotField } from './knot'
+import { compose, decode, encode, check, plot, between, straight, outline, flood, fromLuminance, shift, invert, resize, blank, readable, KUFIC_MAX, type Grid, type Sym, type Disposition } from './kufic'
+import { knotField, knotRibbons, crown, type Profil } from './knot'
 import { AtelierMenu } from '../ui/ateliers'
 
 const ACCENT = '#e0b34a', KEY = 'digiart:islamic'
@@ -63,7 +64,7 @@ const PRESETS: Record<Mode, [string, unknown][]> = {
     ['Douze branches tressées', { motif: { tiling: 'dodecagones', angle: 60, saut: 2, delta: 0, module: 48, bande: 6, style: 'entrelacs' }, panneau: { palette: 'nuit' } }],
     ['Zellige en couleurs', { motif: { tiling: 'octogones', angle: 60, saut: 2, delta: 0, module: 70, bande: 3, style: 'zellige' }, panneau: { palette: 'fes' } }],
     ['Claustra de bois', { motif: { tiling: 'hexagones', angle: 60, saut: 1, delta: 0, module: 55, bande: 10, style: 'lignes' }, panneau: { palette: 'bois', rendu: 'ajoure', epaisseur: 18 } }],
-    ['Entrelacs sculpté', { motif: { tiling: 'hex-tri', angle: 58.5, saut: 3, delta: 0.19, module: 122, bande: 15.5, rotation: 30, style: 'entrelacs' }, panneau: { palette: 'nuit', largeur: 900, hauteur: 300, rendu: 'relief', epaisseur: 10, adouci: 0.2, noeud: 0.6 } }],
+    ['Entrelacs sculpté', { motif: { tiling: 'hex-tri', angle: 58.5, saut: 3, delta: 0.19, module: 122, bande: 15.5, rotation: 30, style: 'entrelacs' }, panneau: { palette: 'nuit', largeur: 900, hauteur: 300, rendu: 'relief', profil: 'bombe', epaisseur: 10, adouci: 0.2, noeud: 0.6 } }],
     ['Bandes doublées', { motif: { tiling: 'dodec-hex-car', angle: 62, saut: 1, delta: 0.16, module: 44, bande: 4, style: 'entrelacs' }, panneau: { palette: 'alhambra' } }],
   ],
   arabesque: [
@@ -96,15 +97,29 @@ function trameBox(st: IslamicState, g: Grid) {
   return { cell, x: (pn.largeur - g.cols * cell) / 2, y: (pn.hauteur - g.rows * cell) / 2 }
 }
 
-/** Par-dessus l'aperçu : le quadrillage de la trame et, sur demande, les endroits qui enfreignent « plein = vide = une case ». */
-function trameOverlay(c: HTMLCanvasElement, st: IslamicState, gr: Grid, rule: boolean) {
-  const g = c.getContext('2d')!, s = c.width / st.panneau.largeur, b = trameBox(st, gr)
-  g.setTransform(s, 0, 0, s, 0, 0); g.lineWidth = 1 / s; g.strokeStyle = 'rgba(128,128,128,0.4)'
-  g.beginPath()
-  for (let i = 0; i <= gr.cols; i++) { g.moveTo(b.x + i * b.cell, b.y); g.lineTo(b.x + i * b.cell, b.y + gr.rows * b.cell) }
-  for (let j = 0; j <= gr.rows; j++) { g.moveTo(b.x, b.y + j * b.cell); g.lineTo(b.x + gr.cols * b.cell, b.y + j * b.cell) }
-  g.stroke()
-  if (!rule) return
+type Outil = 'crayon' | 'gomme' | 'ligne' | 'rect' | 'pot' | 'main'
+const OUTILS: [Outil, string, string, string][] = [
+  ['crayon', '✏️', 'Crayon', 'Remplit les cases (clic droit : les vide)'], ['gomme', '🧽', 'Gomme', 'Vide les cases'], ['ligne', '📏', 'Trait', 'Trait droit, horizontal ou vertical (clic droit : efface)'],
+  ['rect', '⬜', 'Cadre', "Contour d'un rectangle, d'une case d'épaisseur"], ['pot', '🪣', 'Pot', 'Remplit une zone fermée, ou efface le trait touché'], ['main', '✋', 'Déplacer', 'Fait glisser tout le dessin sur la trame'],
+]
+interface Calque { img: HTMLImageElement; alpha: number }
+/** Une image tenue tout entière dans un cadre w × h, centrée. */
+const contain = (img: HTMLImageElement, w: number, h: number) => { const k = Math.min(w / img.naturalWidth, h / img.naturalHeight); return { x: (w - img.naturalWidth * k) / 2, y: (h - img.naturalHeight * k) / 2, w: img.naturalWidth * k, h: img.naturalHeight * k } }
+
+/** Par-dessus l'aperçu : l'image de référence, le quadrillage (un trait fort toutes les cinq cases), la case visée et, sur demande, les endroits qui enfreignent « plein = vide = une case ». */
+function trameOverlay(c: HTMLCanvasElement, st: IslamicState, gr: Grid, o: { rule: boolean; grid: boolean; hover: [number, number] | null; ref: Calque | null }) {
+  const g = c.getContext('2d')!, s = c.width / st.panneau.largeur, b = trameBox(st, gr), W = gr.cols * b.cell, H = gr.rows * b.cell
+  const px = c.width / Math.max(1, c.clientWidth || c.width) / s                 // un pixel d'écran, en millimètres du panneau
+  g.setTransform(s, 0, 0, s, 0, 0)
+  if (o.ref) { const r = contain(o.ref.img, W, H); g.globalAlpha = o.ref.alpha; g.drawImage(o.ref.img, b.x + r.x, b.y + r.y, r.w, r.h); g.globalAlpha = 1 }
+  if (o.grid) for (const [step, width, col] of [[1, 1, 'rgba(125,125,125,0.55)'], [5, 1.8, 'rgba(125,125,125,0.95)']] as const) {
+    g.lineWidth = width * px; g.strokeStyle = col; g.beginPath()
+    for (let i = 0; i <= gr.cols; i++) if (i % step === 0 || i === gr.cols) { g.moveTo(b.x + i * b.cell, b.y); g.lineTo(b.x + i * b.cell, b.y + H) }
+    for (let j = 0; j <= gr.rows; j++) if (j % step === 0 || j === gr.rows) { g.moveTo(b.x, b.y + j * b.cell); g.lineTo(b.x + W, b.y + j * b.cell) }
+    g.stroke()
+  }
+  if (o.hover) { g.lineWidth = 2 * px; g.strokeStyle = ACCENT; g.strokeRect(b.x + o.hover[0] * b.cell, b.y + o.hover[1] * b.cell, b.cell, b.cell) }
+  if (!o.rule) return
   const k = check(gr), dot = (i: number, col: string) => { g.fillStyle = col; g.beginPath(); g.arc(b.x + ((i % gr.cols) + 1) * b.cell, b.y + (Math.floor(i / gr.cols) + 1) * b.cell, b.cell * 0.24, 0, 7); g.fill() }
   for (const i of k.vides) dot(i, 'rgba(90,170,255,0.7)')
   for (const i of k.pleins) dot(i, '#ff4d4d')
@@ -178,29 +193,38 @@ function soften(h: Float32Array, nx: number, ny: number, blur: number): Float32A
 
 function panelGeometry(st: IslamicState, m: MaskInfo, d: Design): THREE.BufferGeometry {
   const pn = st.panneau
-  // Entrelacs en volume : le motif géométrique connaît ses croisements, le brin du dessous y plonge (dans les trois rendus).
+  // Entrelacs en volume : le motif géométrique connaît ses croisements.
   const knot = st.mode === 'motif' && d.girih && pn.noeud > 0 && !pn.inverse ? d.girih : null
   const solid = (s: Solid) => { const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(s.positions, 3)); geo.setIndex(new THREE.BufferAttribute(s.indices, 1)); geo.computeVertexNormals(); return geo }
-  if (pn.rendu === 'ajoure' && !knot) {
+  const crisp = (s: Solid) => toCreasedNormals(solid(s), 0.7)                   // arêtes vives aux flancs, dessus bombé lisse
+  // Tressage réel : chaque brin est un ruban qui passe par-dessus ou par-dessous l'autre (plaque à jour, ou rubans posés sur une semelle).
+  if (knot && pn.rendu !== 'moule') return crisp(knotRibbons({ segs: knot.segs, passes: knot.weave.passes, cont: knot.weave.cont }, { W: pn.largeur, H: pn.hauteur, bande: st.motif.bande, epaisseur: pn.epaisseur, amp: pn.noeud, cadre: pn.cadre, profil: pn.profil, socle: pn.rendu === 'relief' ? Math.max(1, pn.semelle) : 0 }))
+  const shaped = !knot && pn.profil !== 'plat'                                 // dessus bombé ou biseauté d'une forme quelconque
+  if (pn.rendu === 'ajoure' && !shaped) {
     const shapes = m.out.map((o) => {
       const path = (p: number[]) => { const v: THREE.Vector2[] = []; for (let i = 0; i < p.length; i += 2) v.push(new THREE.Vector2(p[i] * m.k, pn.hauteur - p[i + 1] * m.k)); return v }
       const s = new THREE.Shape(path(o.outer)); s.holes = o.holes.map((h) => new THREE.Path(path(h))); return s
     })
     return new THREE.ExtrudeGeometry(shapes, { depth: pn.epaisseur, bevelEnabled: false, curveSegments: 1 })
   }
-  // Même nombre de points qu'un panneau carré de 420 de côté ; pour l'entrelacs, répartis selon la forme du panneau (plus fin sur une frise).
-  const nx = knot ? Math.max(8, Math.min(720, Math.round(Math.sqrt((200000 * pn.largeur) / pn.hauteur)))) : Math.min(420, m.w), ny = Math.max(2, Math.round((nx * m.h) / m.w))
+  // Même nombre de points qu'un panneau carré de 420 de côté ; pour un dessus sculpté, répartis selon la forme du panneau (plus fin sur une frise).
+  const nx = knot || shaped ? Math.max(8, Math.min(720, Math.round(Math.sqrt((200000 * pn.largeur) / pn.hauteur)))) : Math.min(420, m.w), ny = Math.max(2, Math.round((nx * m.h) / m.w))
   let h: Float32Array
   if (knot) {
-    const k = knotField({ segs: knot.segs, passes: knot.weave.passes, cont: knot.weave.cont }, { W: pn.largeur, H: pn.hauteur, nx, ny, bande: st.motif.bande, amp: pn.noeud, cadre: pn.cadre })
-    if (pn.rendu === 'ajoure') { const geo = solid(piercedSolid(k.f, k.z, nx, ny, pn.largeur, pn.hauteur, pn.epaisseur)).toNonIndexed(); geo.computeVertexNormals(); return geo }   // arêtes vives, comme une plaque découpée
-    h = soften(k.h, nx, ny, pn.adouci * 3.5)
+    // Le moule ne peut pas avoir de contre-dépouille : il se tire d'une carte de hauteurs, le brin du dessous y plonge.
+    h = soften(knotField({ segs: knot.segs, passes: knot.weave.passes, cont: knot.weave.cont }, { W: pn.largeur, H: pn.hauteur, nx, ny, bande: st.motif.bande, amp: pn.noeud, cadre: pn.cadre }).h, nx, ny, pn.adouci * 3.5)
   } else {
-    // Bas-relief : l'image réduite (et adoucie) donne les hauteurs.
+    // L'image réduite donne la matière ; adoucie, elle donne les hauteurs du bas-relief.
     const c = document.createElement('canvas'); c.width = nx; c.height = ny
-    const g = c.getContext('2d')!; g.filter = pn.adouci > 0.01 ? `blur(${(pn.adouci * 3.5).toFixed(2)}px)` : 'none'; g.drawImage(m.canvas, 0, 0, nx, ny)
+    const g = c.getContext('2d')!; g.filter = !shaped && pn.adouci > 0.01 ? `blur(${(pn.adouci * 3.5).toFixed(2)}px)` : 'none'; g.drawImage(m.canvas, 0, 0, nx, ny)
     const px = g.getImageData(0, 0, nx, ny).data
     h = Float32Array.from({ length: nx * ny }, (_, i) => px[i * 4] / 255)
+    if (shaped) {
+      // Le dessus suit la distance au bord, sur les trois quarts de l'épaisseur.
+      const z = crownMap(h, nx, ny, (0.75 * pn.epaisseur * (nx - 1)) / pn.largeur, (u) => crown(pn.profil, u))
+      if (pn.rendu === 'ajoure') return crisp(piercedSolid(h, z, nx, ny, pn.largeur, pn.hauteur, pn.epaisseur))
+      h = soften(h.map((v, i) => v * z[i]), nx, ny, pn.adouci * 2)
+    }
   }
   if (pn.rendu === 'moule') h = h.map((v) => 1 - v)                    // le moule est le négatif du relief
   return solid(reliefSolid(h, nx, ny, pn.largeur, pn.hauteur, pn.epaisseur, Math.max(1, pn.semelle)))
@@ -267,6 +291,10 @@ export function IslamicStudio() {
   const [mask, setMask] = useState<MaskInfo | null>(null)
   const [ai, setAi] = useState({ prompt: '', image: null as string | null, thumb: '', busy: false, msg: '', conseil: '' })
   const [regle, setRegle] = useState(false)
+  const [outil, setOutil] = useState<Outil>('crayon')
+  const [quadrillage, setQuadrillage] = useState(true)
+  const [survol, setSurvol] = useState<[number, number] | null>(null)
+  const [calque, setCalque] = useState<Calque | null>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null), mountRef = useRef<HTMLDivElement>(null), stageRef = useRef<HTMLDivElement>(null)
   const three = useRef<{ mesh: THREE.Mesh; fit: (vault?: Vault) => void; shot: () => string; plain: THREE.Material; tinted: THREE.Material; decor: THREE.Group; wallMat: THREE.Material } | null>(null)
   const fitKey = useRef('')
@@ -291,7 +319,8 @@ export function IslamicStudio() {
   const grille = useMemo(() => (kf.manuel ? decode(kf.cols, kf.rows, kf.cells) : null) ?? auto, [kf.manuel, kf.cols, kf.rows, kf.cells, auto])
   const controle = useMemo(() => (trame ? check(grille) : null), [trame, grille])
   const hist = useRef<{ past: Grid[]; future: Grid[] }>({ past: [], future: [] })
-  const pen = useRef<{ v: 0 | 1; c: number; r: number; g: Grid } | null>(null)
+  const pen = useRef<{ v: 0 | 1; c0: number; r0: number; c: number; r: number; base: Grid; g: Grid } | null>(null)
+  useEffect(() => { if (trame) setView('2d') }, [trame])   // la trame se dessine à plat
   const keep = () => { const h = hist.current; h.past.push(grille); if (h.past.length > 80) h.past.shift(); h.future = [] }
   const put = (g: Grid, patch: Partial<KuficParams> = {}) => set('kufic', { ...patch, manuel: true, cols: g.cols, rows: g.rows, cells: encode(g) })
   const commit = (g: Grid) => { keep(); put(g) }
@@ -304,23 +333,44 @@ export function IslamicStudio() {
     return [Math.floor(((e.clientX - r.left) * mm - b.x) / b.cell), Math.floor(((e.clientY - r.top) * mm - b.y) / b.cell)]
   }
   const penDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const [c, r] = cellAt(e)
-    if (e.button !== 0 || c < 0 || r < 0 || c >= grille.cols || r >= grille.rows) return
+    const [c, r] = cellAt(e), inside = c >= 0 && r >= 0 && c < grille.cols && r < grille.rows
+    if ((e.button !== 0 && e.button !== 2) || (!inside && outil !== 'main')) return
     try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* pointeur sans capture */ }
-    // La première case décide : pleine, le geste vide ; vide, il remplit.
-    const g: Grid = { cols: grille.cols, rows: grille.rows, on: grille.on.slice() }, v = g.on[r * g.cols + c] ? 0 : 1
-    keep(); pen.current = { v, c, r, g }
-    plot(g, [[c, r]], v, kf.sym); put(g)
+    keep()
+    if (outil === 'pot') { put(flood(grille, c, r)); return }
+    const base: Grid = { cols: grille.cols, rows: grille.rows, on: grille.on.slice() }, v = outil === 'gomme' || e.button === 2 ? 0 : 1
+    pen.current = { v, c0: c, r0: r, c, r, base, g: { cols: base.cols, rows: base.rows, on: base.on.slice() } }
+    if (outil !== 'main') { plot(pen.current.g, [[c, r]], v, kf.sym); put(pen.current.g) }
   }
   const penMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const p = pen.current
-    if (!p) return
-    const [c, r] = cellAt(e)
+    const [c, r] = cellAt(e), p = pen.current
+    if (!p) {
+      const inside = c >= 0 && r >= 0 && c < grille.cols && r < grille.rows
+      if (inside ? survol?.[0] !== c || survol?.[1] !== r : survol) setSurvol(inside ? [c, r] : null)
+      return
+    }
     if (c === p.c && r === p.r) return
-    plot(p.g, between(p.c, p.r, c, r), p.v, kf.sym); p.c = c; p.r = r
-    put({ cols: p.g.cols, rows: p.g.rows, on: p.g.on.slice() })
+    if (outil === 'main') { p.c = c; p.r = r; put(shift(p.base, c - p.c0, r - p.r0)); return }
+    // Trait et cadre repartent de la trame d'avant le geste : on voit la forme suivre le pointeur.
+    if (outil === 'ligne' || outil === 'rect') { p.g = { cols: p.base.cols, rows: p.base.rows, on: p.base.on.slice() }; plot(p.g, (outil === 'ligne' ? straight : outline)(p.c0, p.r0, c, r), p.v, kf.sym) }
+    else plot(p.g, between(p.c, p.r, c, r), p.v, kf.sym)
+    p.c = c; p.r = r; put(p.g)
   }
   const penUp = () => { pen.current = null }
+  // ---------- image de référence sous la trame ----------
+  const loadRef = (file: File) => { const img = new Image(); img.onload = () => setCalque({ img, alpha: 0.45 }); img.onerror = () => setNote('Image illisible.'); img.src = URL.createObjectURL(file) }
+  /** Relève l'image sur la trame : mêmes colonnes, rangées aux proportions de l'image, une case pleine là où l'encre domine. */
+  const traceRef = () => {
+    if (!calque) return
+    const k = 4, cols = grille.cols, rows = Math.max(4, Math.min(KUFIC_MAX, Math.round((cols * calque.img.naturalHeight) / calque.img.naturalWidth))), c = document.createElement('canvas')
+    c.width = cols * k; c.height = rows * k
+    const g = c.getContext('2d')!; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(calque.img, 0, 0, c.width, c.height)
+    const px = g.getImageData(0, 0, c.width, c.height).data, lum = new Float32Array(cols * rows)
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const i = (y * c.width + x) * 4; lum[Math.floor(y / k) * cols + Math.floor(x / k)] += (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) / (255 * k * k) }
+    const out = fromLuminance(lum, cols, rows), n = check(out).cases
+    if (!n) { setNote("Image trop unie : rien à relever."); return }
+    commit(out); setNote(`Image relevée sur ${cols} × ${rows} cases (${n} pleines). Régler « Colonnes » pour que les cases tombent sur celles du modèle, puis relever à nouveau.`)
+  }
   const fitPanel = () => {
     const t = st.calligraphie.taille, cell = Math.max(2, Math.round(Math.min((pn.largeur - 2 * pn.cadre) / grille.cols, (pn.hauteur - 2 * pn.cadre) / grille.rows) * t))
     set('panneau', { largeur: Math.round((grille.cols * cell) / t) + 2 * pn.cadre, hauteur: Math.round((grille.rows * cell) / t) + 2 * pn.cadre })
@@ -329,7 +379,8 @@ export function IslamicStudio() {
   useEffect(() => {
     if (!trame) return
     const key = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return
+      if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
+      if (!(e.ctrlKey || e.metaKey)) { const o = e.altKey ? undefined : OUTILS[Number(e.key) - 1]; if (o) setOutil(o[0]); return }
       const k = e.key.toLowerCase()
       if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoRef.current.undo() } else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); undoRef.current.redo() }
     }
@@ -350,7 +401,7 @@ export function IslamicStudio() {
     const c = canvasRef.current, stage = stageRef.current
     if (!c || !stage || is3d) return
     const draw = () => {
-      const dpr = Math.min(2, window.devicePixelRatio || 1), availW = stage.clientWidth - 48 - (panelOpen && window.innerWidth > 900 ? 320 : 0), availH = stage.clientHeight - 120
+      const dpr = Math.min(2, window.devicePixelRatio || 1), big = window.innerWidth > 900, availW = stage.clientWidth - 48 - (panelOpen && big ? 320 : 0) - (trame && big ? 300 : 0), availH = stage.clientHeight - 120 - (trame && !big ? 150 : 0)   // la palette de la trame : à droite sur grand écran, en haut sinon
       if (st.mode === 'muqarnas' && muq) {
         // Tracé en plan : les bords des rangs et les arêtes entre cellules, vus du dessous.
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
@@ -364,11 +415,11 @@ export function IslamicStudio() {
       const k = Math.min(availW / pn.largeur, availH / pn.hauteur), w = Math.max(40, pn.largeur * k), h = Math.max(40, pn.hauteur * k)
       c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); c.style.width = `${w}px`; c.style.height = `${h}px`
       paint(c, st, design, false)
-      if (trame && design.grille) trameOverlay(c, st, design.grille, regle)
+      if (trame && design.grille) trameOverlay(c, st, design.grille, { rule: regle, grid: quadrillage, hover: survol, ref: calque })
     }
     draw(); window.addEventListener('resize', draw)
     return () => window.removeEventListener('resize', draw)
-  }, [st, design, muq, is3d, fontTick, pn.largeur, pn.hauteur, panelOpen, trame, regle])
+  }, [st, design, muq, is3d, fontTick, pn.largeur, pn.hauteur, panelOpen, trame, regle, quadrillage, survol, calque])
 
   // ---------- masque « matière » : mesures de fabrication, contours, volume (calcul différé) ----------
   useEffect(() => {
@@ -432,7 +483,7 @@ export function IslamicStudio() {
     const vault = vaultOf(st)
     const key = `${st.mode}:${st.muqarnas.type}:${st.muqarnas.volume}:${pn.largeur}x${pn.hauteur}`
     if (fitKey.current !== key) { fitKey.current = key; t.fit(vault) }
-  }, [is3d, muq, mask, st.mode, st.muqarnas.type, pn.rendu, pn.epaisseur, pn.semelle, pn.adouci, pn.palette, pn.largeur, pn.hauteur, pn.noeud])   // le masque suit le dessin : pas besoin de `design` ici
+  }, [is3d, muq, mask, st.mode, st.muqarnas.type, pn.rendu, pn.epaisseur, pn.semelle, pn.adouci, pn.palette, pn.largeur, pn.hauteur, pn.noeud, pn.profil])   // le masque suit le dessin : pas besoin de `design` ici
 
   // ---------- assistant ----------
   const measures = () => st.mode === 'muqarnas' && muq
@@ -500,14 +551,39 @@ export function IslamicStudio() {
 
   const gw = design.girih?.weave
   const tab = (on: boolean): React.CSSProperties => ({ ...btn, width: 'auto', flex: 1, padding: '7px 4px', background: on ? ACCENT : btn.background, color: on ? '#000' : '#fff' })
+  const tool = (on: boolean): React.CSSProperties => ({ ...btn, width: 'auto', padding: '7px 9px', whiteSpace: 'nowrap', justifyContent: 'flex-start', gap: 6, background: on ? ACCENT : '#1b1c26', color: on ? '#000' : '#fff' })
+  const wide = window.innerWidth > 900
   const mq = st.muqarnas, round = mq.type !== 'corniche'
 
   return (
     <div ref={stageRef} style={{ position: 'fixed', inset: 0, background: '#0d0f16', overflow: 'hidden', fontFamily: 'system-ui, sans-serif' }}>
       <div ref={mountRef} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: panelOpen && window.innerWidth > 900 ? 332 : 0, visibility: is3d ? 'visible' : 'hidden' }} />
-      {!is3d && <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', paddingLeft: panelOpen && window.innerWidth > 900 ? 320 : 0 }}>
-        <canvas ref={canvasRef} aria-label={trame ? 'Trame du coufique : cliquer ou glisser pour remplir ou vider des cases' : 'Aperçu du dessin'} onPointerDown={trame ? penDown : undefined} onPointerMove={trame ? penMove : undefined} onPointerUp={penUp} onPointerCancel={penUp}
-          style={{ boxShadow: '0 12px 60px rgba(0,0,0,0.6)', borderRadius: 2, cursor: trame ? 'crosshair' : 'default', touchAction: trame ? 'none' : 'auto' }} />
+      {!is3d && <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', paddingLeft: panelOpen && wide ? 320 : 0, paddingTop: trame && !wide ? 150 : 0 }}>
+        <canvas ref={canvasRef} aria-label={trame ? 'Trame du coufique : dessiner avec l\'outil choisi dans la barre du haut' : 'Aperçu du dessin'} onPointerDown={trame ? penDown : undefined} onPointerMove={trame ? penMove : undefined} onPointerUp={penUp} onPointerCancel={penUp}
+          onPointerLeave={() => setSurvol(null)} onContextMenu={trame ? (e) => e.preventDefault() : undefined}
+          style={{ boxShadow: '0 12px 60px rgba(0,0,0,0.6)', borderRadius: 2, cursor: trame ? (outil === 'main' ? 'grab' : 'crosshair') : 'default', touchAction: trame ? 'none' : 'auto' }} />
+      </div>}
+
+      {trame && <div role="toolbar" aria-label="Outils de la trame du coufique" style={wide ? { ...bar, top: 84, right: 16, flexDirection: 'column', alignItems: 'stretch', width: is3d ? 'auto' : 132 } : { ...bar, top: 64, left: 8, right: 8, flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center' }}>
+        {is3d ? <button onClick={() => setView('2d')} style={tool(true)}>✏️ Dessiner sur la trame</button> : <>
+          {OUTILS.map(([id, ico, nom, aide], i) => <button key={id} onClick={() => setOutil(id)} aria-pressed={outil === id} title={`${aide} · touche ${i + 1}`} style={tool(outil === id)}>{ico} {nom}</button>)}
+          <select value={kf.sym} onChange={(e) => set('kufic', { sym: e.target.value as Sym })} aria-label="Symétrie du dessin" title="Symétrie : chaque geste est répété" style={{ ...tool(kf.sym !== 'aucune'), colorScheme: 'dark' }}>
+            {([['aucune', 'Sans symétrie'], ['h', 'Miroir ↔'], ['v', 'Miroir ↕'], ['hv', 'Quatre quarts'], ['demi', 'Demi-tour'], ['quart', 'Quart de tour']] as [Sym, string][]).map(([v, l]) => <option key={v} value={v} style={{ color: '#f2f2f5', background: '#16171f' }}>{l}</option>)}
+          </select>
+          <button onClick={undo} disabled={!hist.current.past.length} aria-label="Annuler" title="Annuler · Ctrl + Z" style={{ ...tool(false), opacity: hist.current.past.length ? 1 : 0.4 }}>↶ Annuler</button>
+          <button onClick={redo} disabled={!hist.current.future.length} aria-label="Rétablir" title="Rétablir · Ctrl + Y" style={{ ...tool(false), opacity: hist.current.future.length ? 1 : 0.4 }}>↷ Rétablir</button>
+          <button onClick={() => setQuadrillage((v) => !v)} aria-pressed={quadrillage} title="Montrer le quadrillage" style={tool(quadrillage)}>▦ Grille</button>
+          <button onClick={() => setRegle((v) => !v)} aria-pressed={regle} title="Règle « plein = vide = une case » : point rouge, trait trop épais ; point bleu, blanc trop large" style={tool(regle)}>Règle</button>
+          <label style={{ ...tool(!!calque), display: 'flex' }} title="Image de référence posée sur la trame (un modèle à relever)">🖼 Image
+            <input type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; if (f) loadRef(f); e.target.value = '' }} />
+          </label>
+          {calque && <>
+            <input type="range" min={0.1} max={0.9} step={0.05} value={calque.alpha} onChange={(e) => setCalque({ ...calque, alpha: Number(e.target.value) })} aria-label="Opacité de l'image de référence" title="Opacité de l'image" style={{ width: wide ? '100%' : 70, accentColor: ACCENT }} />
+            <button onClick={traceRef} title="Remplit les cases d'après l'image ; la trame prend ses proportions" style={tool(false)}>Relever</button>
+            <button onClick={() => setCalque(null)} aria-label="Retirer l'image de référence" title="Retirer l'image" style={tool(false)}>✕</button>
+          </>}
+          <span style={{ fontSize: 11, color: '#9a9aa5', minWidth: 78, textAlign: 'center' }}>{survol ? `col. ${survol[0] + 1} · rg ${survol[1] + 1}` : `${grille.cols} × ${grille.rows} cases`}</span>
+        </>}
       </div>}
 
       <div style={{ ...bar, top: 16, right: 16 }}>
@@ -608,13 +684,11 @@ export function IslamicStudio() {
               <Slider label="Hauteur des dents (plus haut : plus dense)" value={kf.dent} min={1} max={kf.hampe} onChange={(v) => recompose({ dent: v })} />
               <Slider label="Cases vides entre deux mots" value={kf.espace} min={1} max={4} onChange={(v) => recompose({ espace: v })} />
               <Check label="Filet d'une case autour" checked={kf.cadre} onChange={(v) => recompose({ cadre: v })} />
-              <div role="status" style={{ ...hint, color: kf.manuel ? '#ffe2a6' : '#9a9aa5' }}>{kf.manuel ? 'Trame reprise à la main : le texte ne la change plus. Un réglage ci-dessus la recompose (Annuler la rend).' : 'La trame suit le texte. Cliquer ou glisser sur le dessin remplit ou vide des cases.'}</div>
+              <div role="status" style={{ ...hint, color: kf.manuel ? '#ffe2a6' : '#9a9aa5' }}>{kf.manuel ? 'Trame reprise à la main : le texte ne la change plus. Un réglage ci-dessus la recompose (Annuler la rend).' : 'La trame suit le texte. Le premier coup de crayon la reprend à la main.'}</div>
               {kf.manuel && <button onClick={() => recompose({})} style={btn}>Recomposer depuis le texte</button>}
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#fff', marginTop: 10 }}>Dessin à la main</div>
-              <Pick<Sym> label="Symétrie" value={kf.sym} options={[['aucune', 'Aucune'], ['h', 'Miroir gauche-droite'], ['v', 'Miroir haut-bas'], ['hv', 'Quatre quarts en miroir'], ['demi', 'Demi-tour'], ['quart', 'Quart de tour (trame carrée)']]} onChange={(v) => set('kufic', { sym: v })} />
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#fff', marginTop: 10 }}>Trame</div>
+              <p style={hint}>Les outils de dessin (crayon, gomme, trait, cadre, pot, déplacer, symétrie, image de référence) sont dans la barre au-dessus de la trame, en vue « À plat ».</p>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 8 }}>
-                <button onClick={undo} disabled={!hist.current.past.length} title="Ctrl + Z" style={{ ...btn, opacity: hist.current.past.length ? 1 : 0.4 }}>↶ Annuler</button>
-                <button onClick={redo} disabled={!hist.current.future.length} title="Ctrl + Y" style={{ ...btn, opacity: hist.current.future.length ? 1 : 0.4 }}>↷ Rétablir</button>
                 <button onClick={() => commit(invert(grille))} style={btn}>Inverser</button>
                 <button onClick={() => commit(blank(grille.cols, grille.rows))} style={btn}>Trame vide</button>
               </div>
@@ -624,8 +698,6 @@ export function IslamicStudio() {
               </div>
               <Slider label="Colonnes" value={grille.cols} min={4} max={KUFIC_MAX} onChange={(v) => commit(resize(grille, v, grille.rows))} />
               <Slider label="Rangées" value={grille.rows} min={4} max={KUFIC_MAX} onChange={(v) => commit(resize(grille, grille.cols, v))} />
-              <Check label="Montrer la règle : plein = vide = une case" checked={regle} onChange={setRegle} />
-              {regle && <p style={hint}><span style={{ color: '#ff6b6b' }}>●</span> trait plus épais qu'une case · <span style={{ color: '#6ab0ff' }}>●</span> blanc plus large qu'une case.</p>}
               <button onClick={fitPanel} style={{ ...btn, marginTop: 6 }}>Ajuster le panneau à la trame</button>
               <p style={hint}>Alphabet de l'atelier : le squelette des lettres, sans points, comme le coufique ancien (ba, ta et noun y ont la même dent). La composition automatique donne un texte lisible à serrer ensuite à la main ; elle ne remplace pas le dessin d'un calligraphe.</p>
             </>}
@@ -658,8 +730,10 @@ export function IslamicStudio() {
             <Pick label="Palette" value={pn.palette} options={Object.entries(PALETTES).map(([k, p]) => [k, p.nom] as [string, string])} onChange={(v) => set('panneau', { palette: v })} />
             <Pick<Rendu> label="Volume 3D" value={pn.rendu} options={[['ajoure', 'Ajouré (claustra, découpe à jour)'], ['relief', 'Bas-relief (stuc, impression)'], ['moule', 'Moule (négatif du relief)']]} onChange={(v) => set('panneau', { rendu: v })} />
             <Slider label={pn.rendu === 'ajoure' ? 'Épaisseur de la plaque' : 'Hauteur du relief'} value={pn.epaisseur} min={1} max={80} step={0.5} unit=" mm" onChange={(v) => set('panneau', { epaisseur: v })} />
-            {st.mode === 'motif' && <Slider label="Entrelacs en volume : creux du brin du dessous (0 : bandes plates)" value={pn.noeud} min={0} max={0.8} step={0.05} onChange={(v) => set('panneau', { noeud: v })} />}
+            {st.mode === 'motif' && <Slider label="Tressage : écart entre le brin du dessus et celui du dessous (0 : bandes plates)" value={pn.noeud} min={0} max={0.8} step={0.05} onChange={(v) => set('panneau', { noeud: v })} />}
             {st.mode === 'motif' && pn.noeud > 0 && pn.inverse && <p style={hint}>Matière et vide inversés : il n'y a plus de brins, donc plus d'entrelacs en volume.</p>}
+            <Pick<Profil> label={st.mode === 'motif' ? 'Dessus des brins' : 'Dessus des formes'} value={pn.profil} options={[['plat', 'Plat, arêtes vives'], ['bombe', 'Bombé (en coussin)'], ['biseau', 'Biseauté']]} onChange={(v) => set('panneau', { profil: v })} />
+            {st.mode === 'motif' && pn.noeud > 0 && !pn.inverse && pn.rendu === 'moule' && <p style={hint}>Un moule ne peut pas avoir de contre-dépouille : le tressage y devient un relief où le brin du dessous plonge, sans passer sous l'autre.</p>}
             {pn.rendu !== 'ajoure' && <>
               <Slider label="Semelle" value={pn.semelle} min={1} max={60} step={0.5} unit=" mm" onChange={(v) => set('panneau', { semelle: v })} />
               <Slider label="Arêtes adoucies" value={pn.adouci} min={0} max={1} step={0.05} onChange={(v) => set('panneau', { adouci: v })} />
@@ -687,7 +761,7 @@ export function IslamicStudio() {
               </tbody></table>
               {gw.classes.length > 8 && <div>… et {gw.classes.length - 8} autres formes.</div>}
             </div>}
-            {st.mode === 'motif' && gw && pn.noeud > 0 && !pn.inverse && <div style={{ ...hint, color: '#d8d8e0' }}>Entrelacs en volume : à chaque croisement, le brin du dessous descend de {fmt(pn.epaisseur * pn.noeud)} mm ({pn.rendu === 'ajoure' ? `il lui reste ${fmt(pn.epaisseur * (1 - pn.noeud))} mm d'épaisseur` : `sur ${fmt(pn.epaisseur)} mm de relief`}).</div>}
+            {st.mode === 'motif' && gw && pn.noeud > 0 && !pn.inverse && pn.rendu !== 'moule' && <div style={{ ...hint, color: '#d8d8e0' }}>Tressage : des rubans de {fmt(pn.epaisseur / (1 + pn.noeud))} mm d'épaisseur ; celui du dessus passe {fmt(pn.epaisseur - pn.epaisseur / (1 + pn.noeud))} mm plus haut que l'autre et le recouvre de {fmt((pn.epaisseur * (1 - pn.noeud)) / (1 + pn.noeud))} mm au croisement (une seule pièce à l'impression). Chaque ruban est un volume fermé ; ils se pénètrent aux croisements, ce que les trancheurs réunissent.</div>}
             {trame && controle && <div style={{ ...hint, color: '#d8d8e0' }}>
               <div>Trame de {grille.cols} × {grille.rows} cases de {fmt(trameBox(st, grille).cell)} mm · {controle.cases.toLocaleString('fr-FR')} pleines ({fmt((100 * controle.cases) / (grille.cols * grille.rows), 0)} %) · {controle.morceaux} morceau{controle.morceaux > 1 ? 'x' : ''}</div>
               <div style={{ color: controle.pleins.length ? '#ffb86b' : '#7ddc9a' }}>{controle.pleins.length ? `${controle.pleins.length} endroit${controle.pleins.length > 1 ? 's' : ''} où le trait dépasse une case d'épaisseur.` : 'Aucun trait plus épais qu\'une case.'}</div>

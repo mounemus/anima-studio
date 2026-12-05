@@ -8,6 +8,7 @@ import { GIRIH_DEFAULTS, TILINGS, classicAngle, type GirihParams } from './girih
 import { ARABESQUE_DEFAULTS, sanitiseArabesque, type ArabesqueParams } from './arabesque'
 import { MUQ_DEFAULTS, type MuqParams } from './muqarnas'
 import { KUFIC_MAX, type Disposition, type Sym } from './kufic'
+import type { Profil } from './knot'
 
 export type Mode = 'motif' | 'arabesque' | 'calligraphie' | 'muqarnas'
 export const MODES: Mode[] = ['motif', 'arabesque', 'calligraphie', 'muqarnas']
@@ -46,16 +47,17 @@ export interface Panneau {
   semelle: number                    // mm sous le relief
   adouci: number                     // 0 à 1 : arêtes du relief arrondies (stuc) ou vives
   inverse: boolean                   // matière et vide échangés (lettres découpées dans la plaque, carreaux en saillie)
-  noeud: number                      // 0 à 0.8 : entrelacs en volume, part de hauteur que perd le brin qui passe dessous (0 : bandes plates)
+  noeud: number                      // 0 à 0.8 : entrelacs en volume, écart entre le brin du dessus et celui du dessous (0 : bandes plates)
+  profil: Profil                     // 3D : dessus des brins et des lettres plat, bombé ou biseauté
 }
-export const PANNEAU_DEFAULTS: Panneau = { largeur: 600, hauteur: 600, cadre: 18, palette: 'fes', rendu: 'ajoure', epaisseur: 12, semelle: 6, adouci: 0.3, inverse: false, noeud: 0.5 }
+export const PANNEAU_DEFAULTS: Panneau = { largeur: 600, hauteur: 600, cadre: 18, palette: 'fes', rendu: 'ajoure', epaisseur: 12, semelle: 6, adouci: 0.3, inverse: false, noeud: 0.5, profil: 'plat' }
 
 export interface IslamicState { mode: Mode; motif: GirihParams; arabesque: ArabesqueParams; calligraphie: CalliParams; kufic: KuficParams; muqarnas: MuqParams; panneau: Panneau }
 export const STATE_DEFAULTS: IslamicState = { mode: 'motif', motif: GIRIH_DEFAULTS, arabesque: { ...ARABESQUE_DEFAULTS, sym: 'rosace', n: 8 }, calligraphie: CALLI_DEFAULTS, kufic: KUFIC_DEFAULTS, muqarnas: MUQ_DEFAULTS, panneau: PANNEAU_DEFAULTS }
 
 export const PALETTE_IDS = ['fes', 'alhambra', 'ispahan', 'bois', 'platre', 'nuit'] as const
 const E = {
-  style: ['entrelacs', 'lignes', 'zellige'], composition: ['ligne', 'miroir', 'cercle', 'arc', 'rosace', 'trame'], rendu: ['ajoure', 'relief', 'moule'],
+  style: ['entrelacs', 'lignes', 'zellige'], composition: ['ligne', 'miroir', 'cercle', 'arc', 'rosace', 'trame'], rendu: ['ajoure', 'relief', 'moule'], dessus: ['plat', 'bombe', 'biseau'],
   type: ['dome', 'demi', 'trompe', 'corniche'], silhouette: ['sphere', 'ogive', 'cone', 'cloche'], onde: ['pointe', 'arc', 'lobe'],
   profil: ['quart', 'ogive', 'facette', 'gradin'], volume: ['coque', 'bloc', 'noyau'], sym: ['miroir', 'tapis', 'rosace', 'frise'],
   disposition: ['ligne', 'bloc', 'tournant'], symTrame: ['aucune', 'h', 'v', 'hv', 'demi', 'quart'],
@@ -110,7 +112,7 @@ export function sanitisePanneau(raw: unknown, d: Panneau = PANNEAU_DEFAULTS): Pa
   return {
     largeur: num(o, 'largeur', 50, 5000, d.largeur), hauteur: num(o, 'hauteur', 50, 5000, d.hauteur), cadre: num(o, 'cadre', 0, 200, d.cadre),
     palette: pick(o, 'palette', PALETTE_IDS, d.palette as (typeof PALETTE_IDS)[number]), rendu: pick(o, 'rendu', E.rendu, d.rendu),
-    epaisseur: num(o, 'epaisseur', 1, 200, d.epaisseur), semelle: num(o, 'semelle', 0, 100, d.semelle), adouci: num(o, 'adouci', 0, 1, d.adouci), inverse: bool(o, 'inverse', d.inverse), noeud: num(o, 'noeud', 0, 0.8, d.noeud),
+    epaisseur: num(o, 'epaisseur', 1, 200, d.epaisseur), semelle: num(o, 'semelle', 0, 100, d.semelle), adouci: num(o, 'adouci', 0, 1, d.adouci), inverse: bool(o, 'inverse', d.inverse), noeud: num(o, 'noeud', 0, 0.8, d.noeud), profil: pick(o, 'profil', E.dessus, d.profil),
   }
 }
 /** Tout l'état, borné. Ce qui manque dans `raw` garde la valeur de `prev` : sert au rechargement comme à la réponse du modèle. */
@@ -140,7 +142,7 @@ export const ASSIST_SCHEMA = {
     calligraphie: part({ texte: S, composition: en(E.composition), n: I, taille: N, graisse: N, mosaique: I }),
     kufic: part({ disposition: en(E.disposition), hampe: I, dent: I, espace: I, cadre: B }),
     muqarnas: part({ type: en(E.type), cells: I, tiers: I, rayon: N, hauteur: N, longueur: N, silhouette: en(E.silhouette), relief: N, onde: en(E.onde), profil: en(E.profil), facette: N, alterne: B, reduction: B, volume: en(E.volume), paroi: N }),
-    panneau: part({ largeur: N, hauteur: N, cadre: N, palette: en(PALETTE_IDS), rendu: en(E.rendu), epaisseur: N, semelle: N, adouci: N, inverse: B, noeud: N }),
+    panneau: part({ largeur: N, hauteur: N, cadre: N, palette: en(PALETTE_IDS), rendu: en(E.rendu), epaisseur: N, semelle: N, adouci: N, inverse: B, noeud: N, profil: en(E.dessus) }),
   },
 } as const
 
@@ -224,6 +226,7 @@ export function localAssist(text: string, prev: IslamicState): Assist {
     if (word(t, 'relief|sculpt[ée]|stuc|plâtre|gravé')) { s.panneau.rendu = 'relief'; hit('en relief') }
     if (word(t, 'n[oœ]uds?|nou[ée]e?s?|celtique|tress[ée]e?s?')) { s.panneau.noeud = 0.6; hit('entrelacs en volume') }
     if (word(t, 'bandes? plates?|à plat|sans n[oœ]ud')) { s.panneau.noeud = 0; hit('bandes plates') }
+    if (word(t, 'bomb[ée]e?s?|arrondie?s?|coussin')) { s.panneau.profil = 'bombe'; hit('dessus bombé') } else if (word(t, 'biseau(t[ée]e?s?)?|chanfrein(é|ée|és)?')) { s.panneau.profil = 'biseau'; hit('dessus biseauté') }
     if (word(t, 'moule|négatif')) { s.panneau.rendu = 'moule'; hit('moule') }
     for (const [k, re] of [['bois', 'bois|cèdre|noyer'], ['platre', 'plâtre|stuc|blanc'], ['nuit', 'or|doré|nuit'], ['ispahan', 'turquoise|ispahan|perse|persan'], ['alhambra', 'alhambra|grenade|andalou'], ['fes', 'fès|fez|maroc|marocain']] as const) if (word(t, re)) { s.panneau.palette = k; hit(`palette ${k}`); break }
   }
