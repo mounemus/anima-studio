@@ -3,7 +3,7 @@ import { decryptString, encryptString, hint } from './crypto'
 
 export const KNOWN_KEYS = [
   { key: 'ANTHROPIC_API_KEY', label: 'Anthropic (Claude)', placeholder: 'sk-ant-...', help: 'Compagnon IA — modifie tes scènes par prompt.' },
-  { key: 'FAL_KEY', label: 'fal.ai (SDXL Turbo, Flux)', placeholder: 'fal-...', help: 'Génération d\'images / textures live (~1s).' },
+  { key: 'FAL_KEY', label: 'fal.ai (SDXL Turbo, Flux)', placeholder: 'fal-...', help: 'Génération d\'images / textures live (~1s). Sert aussi à la reconstruction 3D par IA de l\'atelier Acquisition 3D (payante à chaque essai).' },
   { key: 'OPENAI_API_KEY', label: 'OpenAI', placeholder: 'sk-proj-...', help: 'Alternative IA / TTS / Whisper.' },
   { key: 'ELEVENLABS_API_KEY', label: 'ElevenLabs', placeholder: 'sk_...', help: 'Voix de synthèse pour installations parlantes.' },
   { key: 'REPLICATE_API_TOKEN', label: 'Replicate', placeholder: 'r8_...', help: 'Modèles open-source (vidéo, 3D, audio).' },

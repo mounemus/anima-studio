@@ -139,7 +139,9 @@ export type Pose = 'gyroscope' | 'gyroscope, sens inversé' | 'tour régulier' |
  *  vient l'orientation retenue ; `views` : photos réellement utilisées ; `dropped` : écartées pour désaccord. */
 export interface ScanResult extends HullResult { flags: CutFlag[]; previews: string[]; pose: Pose; posed: boolean; dropped: number
   /** Relief par IA : photos dont la profondeur a servi, part du volume retirée, moteur ; `null` s'il n'a pas été fait (`reliefNote` dit pourquoi). */
-  relief: { views: number; carved: number; engine: DepthEngine } | null; reliefNote: string }
+  relief: { views: number; carved: number; engine: DepthEngine } | null; reliefNote: string
+  /** Les vues retenues, recalées, et la photo de chacune : ce qu'il faut pour confronter un autre objet aux mêmes silhouettes (`gen.ts`). */
+  cams: View[]; owner: number[] }
 
 /**
  * Photos → objet 3D, sur l'appareil. `bases[i]` : l'orientation de l'appareil à la photo i (`cameraBasis`), ou `null`.
@@ -223,6 +225,6 @@ export async function silhouetteScan(photos: Blob[], bases: (number[] | null)[],
     ids = ids.filter((i) => !bad.has(i)); dropped += bad.size
     b = build(ids, hyp); r = await reconstruct(b.views, opts)
   }
-  return { ...r, views: ids.length, flags, previews: all.map((c) => (c ? cutPreview(c) : '')), pose: hyp.pose, posed: hyp.pose !== 'tour régulier', dropped, relief, reliefNote }
+  return { ...r, views: ids.length, flags, previews: all.map((c) => (c ? cutPreview(c) : '')), pose: hyp.pose, posed: hyp.pose !== 'tour régulier', dropped, relief, reliefNote, cams: b.views, owner: b.owner }
 }
 export { cameraBasis }

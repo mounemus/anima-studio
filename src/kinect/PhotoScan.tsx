@@ -14,6 +14,8 @@ import { takePhotos } from './handoff'
 import { CAPTURES, RELIEFS, SHAPES, SUBJECTS, captureOf, shapeOf, subjectOf, type Capture, type Relief, type Shape, type Subject } from './hull'
 import { PHOTO_BRIDGE, PLACEMENT, frameFromPoses, parseBridge, photoInbox, placeScan, plyToMesh, type BridgeState, type Frame, type Placement } from './photo'
 import type { ScanResult } from './segment'
+import { GEN_MODELS, genModelOf, type GenModel } from './gen'
+import type { GenResult } from './genscan'
 
 type SliderProps = { label: string; value: number; min: number; max: number; step?: number; unit?: string; onChange: (v: number) => void; onCommit?: () => void }
 /** `phone` : affichage téléphone (le sujet d'abord, un seul geste : scanner ; ni liaison ni pont de PC).
@@ -50,6 +52,9 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
   const now = useRef({ subject, shape, skip, table: prise === 'table', relief }); now.current = { subject, shape, skip, table: prise === 'table', relief }
   const [prog, setProg] = useState<{ label: string; t: number } | null>(null)
   const [report, setReport] = useState<ScanResult | null>(null)
+  // IA générative : un modèle refait l'objet d'après quelques photos, l'atelier le recale et le note sur les silhouettes
+  const [gen, setGen] = useState<GenModel>(() => genModelOf(localStorage.getItem('digiart:scan:ia')).id), [ai, setAi] = useState<GenResult | null>(null)
+  const hullMesh = useRef<Mesh | null>(null)
   const [place, setPlace] = useState<Placement>(PLACEMENT)
   const [placed, setPlaced] = useState(false)
   const placeNow = useRef(place); placeNow.current = place
@@ -88,9 +93,19 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
     try {
       const { silhouetteScan } = await import('./segment')   // MediaPipe n'est chargé que si l'on s'en sert
       const r = await silhouetteScan(photos.current, bases.current, { res: Number(res), elev, cut: trim, ...now.current, turns: turns.current?.length === photos.current.length ? turns.current : undefined, onStep: (label, t) => setProg({ label, t }) })
-      raw.current = { mesh: r.mesh, frame: null, hull: true }; setReport(r); apply(placeNow.current)
+      raw.current = { mesh: r.mesh, frame: null, hull: true }; hullMesh.current = r.mesh; setAi(null); setReport(r); apply(placeNow.current)
     } catch (e: any) { setNote(`Reconstruction impossible : ${e?.message ?? e}`) } finally { setProg(null) }
   }
+  const scanAi = async () => {
+    if (!report || !hullMesh.current) return
+    setNote(''); setProg({ label: 'IA générative', t: 0 })
+    try {
+      const { aiScan } = await import('./genscan')
+      const r = await aiScan(photos.current, report.cams, report.owner, hullMesh.current, gen, (label, t) => setProg({ label, t }))
+      raw.current = { mesh: r.mesh, frame: null, hull: true }; setAi(r); apply(placeNow.current)
+    } catch (e: any) { setNote(`IA générative : ${e?.message ?? e}`) } finally { setProg(null) }
+  }
+  const backToHull = () => { if (hullMesh.current) { raw.current = { mesh: hullMesh.current, frame: null, hull: true }; setAi(null); apply(placeNow.current) } }
   // arrivé de la page de prise de vue sur ce même appareil : les photos sont là, on reconstruit tout de suite
   useEffect(() => {
     const p = takePhotos()
@@ -260,13 +275,25 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
           {skip.size > 0 && <div style={{ color: '#ffd200', marginTop: 4 }}>{skip.size} écartée{skip.size > 1 ? 's' : ''} à la main : relancer « Reconstruire ».</div>}
         </div>
       )}
+      {here && report && level !== 'échec' && !prog && (
+        <div style={{ fontSize: 11, lineHeight: 1.5, border: '1px solid rgba(255,210,0,0.35)', borderRadius: 8, padding: 8, margin: '6px 0' }}>
+          <div style={{ color: '#ffd200', fontWeight: 600, fontSize: 12 }}>IA générative (fal.ai)</div>
+          {ai && <div role="status" style={{ color: ai.score >= 0.8 ? '#7ddc9a' : ai.score >= 0.65 ? '#ffd200' : '#ff6b6b' }}>{genModelOf(ai.model).label} : accord avec les {report.cams.length} silhouettes {Math.round(ai.score * 100)} % (enveloppe : {Math.round(report.coherence * 100)} %), {ai.sent} photos envoyées, {ai.seconds} s.{ai.score < 0.65 ? ' Le modèle s’écarte des photos : essayer l’autre modèle, ou revenir à l’enveloppe.' : ''}</div>}
+          <label style={{ color: '#aaa', display: 'block', marginTop: 4 }}>Modèle
+            <select value={gen} onChange={(e) => { const v = e.target.value as GenModel; setGen(v); localStorage.setItem('digiart:scan:ia', v) }} disabled={working} style={sel}>{GEN_MODELS.map((x) => <option key={x.id} value={x.id} style={opt}>{x.label} · {x.prix} l'essai</option>)}</select>
+          </label>
+          <button onClick={() => void scanAi()} disabled={working} style={{ ...btn, background: '#ffd200', color: '#000', marginTop: 6 }}>✨ {ai ? 'Refaire' : 'Reconstruire'} par IA ({genModelOf(gen).prix})</button>
+          {ai && <button onClick={backToHull} disabled={working} style={{ ...btn, marginTop: 6 }}>Revenir à l'enveloppe</button>}
+          <p style={{ ...hint, marginBottom: 0 }}>Un modèle génératif refait la forme et la texture d'après {genModelOf(gen).views} photos du tour, détourées ; l'atelier pose ensuite son objet sur toutes vos silhouettes et note l'accord. Payant à chaque essai (clé fal.ai de l'administration) ; ces photos quittent l'appareil. Ce que les photos ne montrent pas est inventé : plausible, pas une mesure.</p>
+        </div>
+      )}
       {!here && st?.phase === 'erreur' && <div role="status" style={{ ...hint, color: '#ff6b6b' }}>{st.note}</div>}
       {!here && st?.phase === 'fini' && <div style={{ ...hint, color: '#7ddc9a' }}>{st.moteur} : {st.note}, en {mmss(st.secondes)}.{tris ? ` Maillage brut : ${tris.toLocaleString('fr')} triangles.` : ''}</div>}
       {!here && (st ? st.sim && <div style={{ ...hint, color: '#ffd200' }}>Moteur simulé : le résultat est un objet d'essai, pas celui des photos.</div>
         : <p style={hint}>Le calcul se fait sur un PC, par le pont : double-clic sur <code>bridge\photo\lancer.cmd</code> dans le dossier de DigiArt. Il lui faut COLMAP (libre) ; sa fenêtre dit où le poser. Chrome demandera l'accès au réseau local, comme pour le Kinect.</p>)}
       {placed && <>
         <div style={{ fontSize: 11, color: '#aaa', marginTop: 10 }}>Mise en place de l'objet</div>
-        {raw.current?.hull ? (report && !report.table && <Slider label="Couper le dessous" value={Math.round(cut * 100)} min={0} max={40} step={2} unit=" % de la hauteur" onChange={(v) => setCut(v / 100)} onCommit={() => void scanHere(cut)} />)
+        {raw.current?.hull ? (report && !report.table && !ai && <Slider label="Couper le dessous" value={Math.round(cut * 100)} min={0} max={40} step={2} unit=" % de la hauteur" onChange={(v) => setCut(v / 100)} onCommit={() => void scanHere(cut)} />)
           : <Slider label="Garder autour du point visé" value={place.rayon} min={0.15} max={1.5} step={0.05} unit=" × la distance" onChange={(v) => setPlace({ ...place, rayon: v })} onCommit={() => apply(place)} />}
         <Slider label="Plus grande dimension réelle" value={place.taille} min={10} max={2000} step={5} unit=" mm" onChange={(v) => setPlace({ ...place, taille: v })} onCommit={() => apply(place)} />
         {!raw.current?.hull && <Check label="Retirer la table sous l'objet" checked={place.support} onChange={(v) => { const p = { ...place, support: v }; setPlace(p); apply(p) }} />}
