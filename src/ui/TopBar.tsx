@@ -76,19 +76,21 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
 
   const openDisplayMenu = async () => {
     if (showDisplayMenu) { setShowDisplayMenu(false); return }
-    try {
-      const d = await listDisplays()
-      setDisplays(d)
-      setShowDisplayMenu(true)
-    } catch (e: any) {
-      showToast('Impossible de lister les écrans: ' + (e?.message ?? e), true)
-    }
+    setShowDisplayMenu(true)
+    try { setDisplays(await listDisplays()) } catch (e: any) { showToast('Impossible de lister les écrans : ' + (e?.message ?? e), true) }
   }
+
+  useEffect(() => {
+    if (!showDisplayMenu) return
+    const close = (e: PointerEvent) => { if (!(e.target as HTMLElement).closest?.('[aria-label="Sortie"]')) setShowDisplayMenu(false) }
+    document.addEventListener('pointerdown', close)
+    return () => document.removeEventListener('pointerdown', close)
+  }, [showDisplayMenu])
 
   const sendOutputTo = (d: DisplayInfo) => {
     setShowDisplayMenu(false)
     const w = openOutputWindow(d)
-    if (w) showToast(`Sortie ouverte sur ${d.label}`)
+    if (w) showToast(`Sortie ouverte sur ${d.label} : clique dedans une fois pour le plein écran`)
     else showToast('Popup bloquée — autorise les fenêtres pour ce site.', true)
   }
 
@@ -345,28 +347,34 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
         </div>
         <div className="topbar-sep" />
         {/* Ce qui sort : projecteur, sortie propre, plein écran */}
-        <div className="topbar-tools" role="group" aria-label="Sortie">
-          <div style={{ position: 'relative' }}>
-            <button onClick={openDisplayMenu} className="ghost icon" title="Envoyer la sortie sur un écran ou un projecteur"><MonitorPlay size={16} /></button>
-            {showDisplayMenu && displays && (
-              <div className="display-menu">
-                <div className="display-menu-title">Écrans détectés</div>
-                {displays.map((d) => (
-                  <button key={d.id} onClick={() => sendOutputTo(d)} className="display-item">
-                    <span style={{ fontWeight: 500 }}>{d.label}</span>
-                    <span style={{ fontSize: 10, color: 'var(--text-mute)' }}>
-                      {d.width}×{d.height} {d.isPrimary ? '· principal' : ''} {d.isInternal ? '' : '· externe'}
-                    </span>
-                  </button>
-                ))}
-                <div className="display-menu-hint">
-                  Note : Chrome demande la permission « Gestion des fenêtres » pour détecter les écrans externes.
-                </div>
+        <div className="topbar-tools" role="group" aria-label="Sortie" style={{ position: 'relative' }}>
+          <button onClick={openDisplayMenu} className={outputMode || showDisplayMenu ? 'primary' : ''} aria-haspopup="menu" aria-expanded={showDisplayMenu} title="Sortie : image propre, plein écran, projecteur">
+            <MonitorPlay size={15} /> <span className="lbl">Sortie</span>
+          </button>
+          {showDisplayMenu && (
+            <div className="display-menu" role="menu">
+              <button role="menuitem" className="display-item" onClick={() => { setShowDisplayMenu(false); onToggleOutput() }}>
+                <span style={{ fontWeight: 500 }}><Monitor size={13} /> Image seule, ici <kbd>F</kbd></span>
+                <span style={{ fontSize: 10, color: 'var(--text-mute)' }}>Cache toute l'interface et passe en plein écran</span>
+              </button>
+              <button role="menuitem" className="display-item" onClick={() => { setShowDisplayMenu(false); toggleFs() }}>
+                <span style={{ fontWeight: 500 }}><Maximize2 size={13} /> Plein écran avec les poignées</span>
+                <span style={{ fontSize: 10, color: 'var(--text-mute)' }}>Pour caler les zones directement sur le mur</span>
+              </button>
+              <div className="display-menu-title">Sur un autre écran ou un projecteur</div>
+              {(displays ?? []).map((d) => (
+                <button key={d.id} role="menuitem" onClick={() => sendOutputTo(d)} className="display-item">
+                  <span style={{ fontWeight: 500 }}>{d.label}</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-mute)' }}>
+                    {d.width}×{d.height} {d.isPrimary ? '· principal' : ''} {d.isInternal ? '' : '· externe'}
+                  </span>
+                </button>
+              ))}
+              <div className="display-menu-hint">
+                La fenêtre ouverte suit cette fenêtre en direct (scène choisie et réglages). Chrome demande la permission « Gestion des fenêtres » pour voir les écrans externes.
               </div>
-            )}
-          </div>
-          <button onClick={onToggleOutput} className={`ghost icon ${outputMode ? 'active' : ''}`} title="Mode sortie (F) : cache l'interface"><Monitor size={16} /></button>
-          <button onClick={toggleFs} className="ghost icon" title="Plein écran"><Maximize2 size={16} /></button>
+            </div>
+          )}
         </div>
       </div>
       {toast && <div className={`toast ${toast.err ? 'error' : ''}`}>{toast.msg}</div>}

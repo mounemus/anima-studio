@@ -45,6 +45,25 @@ export function App() {
   const [selectedObstacle, setSelectedObstacle] = useState<string | null>(null)
   const [pickingForObstacle, setPickingForObstacle] = useState<string | null>(null)
   const [pickFlash, setPickFlash] = useState<{ x: number; y: number; color: string } | null>(null)
+  // Ce que le moteur signale : image en échec, scène relancée, carte graphique revenue.
+  const [renderNote, setRenderNote] = useState<{ message: string; ok: boolean } | null>(null)
+  useEffect(() => {
+    let timer = 0
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ message: string; ok: boolean }>).detail
+      clearTimeout(timer)
+      setRenderNote(d)
+      if (d.ok) timer = window.setTimeout(() => setRenderNote(null), 5000)
+    }
+    window.addEventListener('anima:render-state', on)
+    return () => { window.removeEventListener('anima:render-state', on); clearTimeout(timer) }
+  }, [])
+  const [fullscreen, setFullscreen] = useState(!!document.fullscreenElement)
+  useEffect(() => {
+    const on = () => setFullscreen(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', on)
+    return () => document.removeEventListener('fullscreenchange', on)
+  }, [])
   const addObstacle = useSceneStore((s) => s.addObstacle)
   const updateObstacle = useSceneStore((s) => s.updateObstacle)
   const updateMappingShape = useSceneStore((s) => s.updateMappingShape)
@@ -84,6 +103,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA') return
+      if (isOutput) return   // la fenêtre du projecteur ne quitte jamais le mode sortie par une touche égarée
       if (e.key === 'f' || e.key === 'F') {
         e.preventDefault()
         setOutputMode((x) => !x)
@@ -97,7 +117,17 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [outputMode, pickingForObstacle])
+  }, [outputMode, pickingForObstacle, isOutput])
+
+  // En sortie, l'écran ne doit ni s'éteindre ni se mettre en veille au milieu d'une projection.
+  useEffect(() => {
+    if (!outputMode || !('wakeLock' in navigator)) return
+    let lock: WakeLockSentinel | null = null
+    const take = () => { if (document.visibilityState === 'visible') navigator.wakeLock.request('screen').then((l) => { lock = l }).catch(() => { /* refusé (batterie faible) : la projection continue */ }) }
+    take()
+    document.addEventListener('visibilitychange', take)   // le verrou tombe quand la fenêtre est masquée : on le reprend
+    return () => { document.removeEventListener('visibilitychange', take); void lock?.release() }
+  }, [outputMode])
 
   // Enter/exit fullscreen alongside output mode (best-effort, may be blocked by browser)
   useEffect(() => {
@@ -237,9 +267,14 @@ export function App() {
                 }}
               />
             )}
-            {outputMode && (
+            {outputMode && !isOutput && (
               <div className="output-hint" onClick={() => setOutputMode(false)}>
-                <Eye size={14} /> Mode SORTIE — pressez <kbd>F</kbd> ou <kbd>Esc</kbd> pour revenir
+                <Eye size={14} /> Mode sortie : <kbd>F</kbd> ou <kbd>Échap</kbd> pour revenir
+              </div>
+            )}
+            {isOutput && !fullscreen && (
+              <div className="output-hint output-hint--stay" onClick={() => enterFullscreen(stageRef.current)}>
+                <Eye size={14} /> Clique ici pour passer en plein écran
               </div>
             )}
           </>
@@ -272,11 +307,17 @@ export function App() {
         playsInline
         muted
       />
-      {dbStatus === 'fallback' && (
+      {renderNote && !outputMode && (
+        <div className="db-warning" role="status" style={{ bottom: 64, ...(renderNote.ok ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'rgba(0,255,163,0.1)' } : {}) }}>
+          <AlertTriangle size={14} />
+          <div style={{ flex: 1, minWidth: 0 }}>{renderNote.message}</div>
+        </div>
+      )}
+      {(dbStatus === 'fallback' || dbError) && !outputMode && (
         <div className="db-warning">
           <AlertTriangle size={14} />
           <div style={{ flex: 1, minWidth: 0 }}>
-            <strong>Stockage indisponible</strong> — tes modifications ne seront pas sauvegardées.
+            <strong>{dbStatus === 'fallback' ? 'Stockage indisponible' : 'Enregistrement en échec'}</strong> : tes dernières modifications ne sont pas gardées.
             <div style={{ fontSize: 11, color: 'var(--text-mute)', marginTop: 2 }}>
               {dbError ?? 'localStorage indisponible (mode privé ?)'}
             </div>

@@ -24,19 +24,19 @@ export function SenseMonitor() {
         <div className="bar"><div className="bar-fill" style={{ width: `${h.pinch * 100}%` }} /></div>
       </div>
       <div className="sense-row">
-        <span>Bass</span>
+        <span>Grave</span>
         <div className="bar"><div className="bar-fill" style={{ width: `${a.bass * 100}%` }} /></div>
       </div>
       <div className="sense-row">
-        <span>Mid</span>
+        <span>Médium</span>
         <div className="bar"><div className="bar-fill" style={{ width: `${a.mid * 100}%` }} /></div>
       </div>
       <div className="sense-row">
-        <span>High</span>
+        <span>Aigu</span>
         <div className="bar"><div className="bar-fill" style={{ width: `${a.high * 100}%` }} /></div>
       </div>
       <div className="sense-row">
-        <span>Light</span>
+        <span>Lumière</span>
         <div className="bar"><div className="bar-fill" style={{ width: `${l.brightness * 100}%` }} /></div>
       </div>
       <div className="sense-row">

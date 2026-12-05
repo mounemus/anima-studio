@@ -202,7 +202,8 @@ input[type="range"]::-webkit-slider-thumb {
   white-space: nowrap;
   min-width: 0;
 }
-.scene-item .kind {
+.scene-item .kind { display: none; }   /* l'espèce se lit dans l'onglet Vie : ici, le nom de la scène en entier */
+.scene-item .kind-unused {
   font-size: 9px; padding: 2px 6px; border-radius: 3px;
   background: var(--bg); color: var(--text-mute);
   text-transform: uppercase; letter-spacing: 0.5px;
@@ -212,6 +213,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 .right-panel {
   grid-area: right;
+  overflow-x: hidden;
   border-left: 1px solid var(--line);
   background: var(--bg-elev);
   overflow-y: auto;
@@ -232,23 +234,19 @@ input[type="range"]::-webkit-slider-thumb {
 .field .val { font-family: var(--mono); font-size: 11px; color: var(--text); text-align: right; }
 .field input[type="range"] { grid-column: 1 / -1; }
 
-.tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid var(--line); }
+.tabs { display: flex; gap: 0; padding: 6px 4px 0; border-bottom: 1px solid var(--line); }
 .tab {
-  background: transparent; border: none; padding: 6px 8px; font-size: 12px;
+  background: transparent; border: none; padding: 6px 1px; font-size: 10px;
   color: var(--text-mute); cursor: pointer;
   border-bottom: 2px solid transparent;
-  display: inline-flex; align-items: center; gap: 5px;
+  display: inline-flex; flex-direction: column; align-items: center; gap: 3px;
   border-radius: 5px 5px 0 0;
   transition: color 0.12s, background 0.12s;
-  flex: 1; justify-content: center;
+  flex: 1 1 0; min-width: 0; justify-content: center;
 }
 .tab:hover { color: var(--text); background: rgba(255,255,255,0.03); }
 .tab.active { color: var(--accent); border-bottom-color: var(--accent); background: var(--bg-elev-2); }
-.tab-label { font-weight: 500; }
-@media (max-width: 1500px) {
-  .tab-label { display: none; }   /* on smaller width, icons only */
-  .tab { padding: 8px 6px; }
-}
+.tab-label { font-weight: 500; white-space: nowrap; }   /* six onglets, chacun avec son nom, à toutes les largeurs */
 
 .stage {
   grid-area: stage;
@@ -650,7 +648,11 @@ input[type="range"]::-webkit-slider-thumb {
   transition: opacity 0.3s;
   z-index: 100;
 }
-.output-hint:hover { opacity: 1; }
+.output-hint:hover { opacity: 1; animation: none; }
+/* Rien ne doit rester sur l'image projetée : l'aide s'efface seule, et revient au survol. */
+.output-hint:not(.output-hint--stay) { animation: hintOut 0.8s 4s forwards; }
+.output-hint--stay { opacity: 0.85; }
+@keyframes hintOut { to { opacity: 0; } }
 .output-hint kbd {
   font-family: var(--mono); font-size: 10px;
   padding: 1px 5px; background: var(--bg);
@@ -1015,7 +1017,6 @@ button.atelier-menu-btn {
   .app.app--ai { grid-template-columns: 200px 1fr 290px 300px; }
   .topbar .lbl { display: none; }
   .topbar .stats { display: none; }
-  .scene-item .kind { display: none; }   /* le nom de la scène d'abord */
 }
 
 /* Morphogenèse sur téléphone : la vue 3D en haut, qui reste en place, les deux panneaux à la suite en dessous. */
@@ -1076,8 +1077,7 @@ button.atelier-menu-btn {
   }
   .app--sheet-left .left-panel, .app--sheet-right .right-panel { display: flex; }
   .app--ai .ai-chat--dock { display: flex; animation: none; }
-  .tab-label { display: inline; font-size: 11px; }
-  .tab { flex-direction: column; gap: 2px; }
+  .tab-label { font-size: 11px; }
   .timeline-panel { bottom: calc(55px + env(safe-area-inset-bottom)); }
   .sense-monitor { top: 6px; right: 6px; padding: 6px; min-width: 120px; font-size: 10px; opacity: 0.85; }
   .display-menu, .master-sound-pop { position: fixed; top: 96px; left: 8px; right: 8px; width: auto; }

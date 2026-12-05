@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { isOutputWindow } from '../lib/multiDisplay'
 import type { Scene, OrganismParams, VisualParams, MappingConfig, AITexture, Evolution, MappingShape, TestPattern, Obstacle, ObstacleKind, FlowField, TimelineConfig, SenseBinding, Melody } from '../types/scene'
 import { defaultScenes } from '../lib/defaultScenes'
 import { defaultShape, defaultObstacle, defaultFlow } from '../types/scene'
@@ -51,6 +52,8 @@ interface SceneStoreState {
   persistCurrent: () => Promise<void>
 }
 
+/** Dans la fenêtre de sortie : demande sa scène à la fenêtre de travail (posé plus bas, sans effet ailleurs). */
+let askLive = () => {}
 let persistTimer = 0
 let pendingPersist: (() => void) | null = null
 const debouncePersist = (fn: () => void) => {
@@ -116,6 +119,7 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
       existing = [...defaultScenes]
     }
     set({ scenes: existing, currentId: existing[0]?.id ?? null, dbStatus: 'ok', dbError: null })
+    askLive()
   },
 
   // Flush any pending debounced save for the OUTGOING scene before switching,
@@ -480,6 +484,32 @@ if (typeof window !== 'undefined') {
     const detail = (e as CustomEvent).detail ?? {}
     useSceneStore.setState({ dbError: detail.message ?? 'Échec de sauvegarde' })
   })
+}
+
+// Un réglage fait dans les 300 dernières millisecondes avant de fermer ou de recharger est écrit quand même.
+if (typeof window !== 'undefined') window.addEventListener('pagehide', flushPersist)
+
+// Fenêtre de sortie (projecteur) : elle suit la fenêtre de travail en direct, scène choisie comprise.
+// L'enregistrement dans localStorage n'arrive qu'après une pause de 300 ms et ne dit pas quelle scène est affichée ;
+// ici la scène en cours est envoyée telle qu'elle est en mémoire (donc avec ses vidéos locales), 20 fois par seconde au plus.
+if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
+  const live = new BroadcastChannel('digiart-mapping')
+  const say = () => { const st = useSceneStore.getState(); live.postMessage({ currentId: st.currentId, scene: st.scenes.find((x) => x.id === st.currentId) ?? null }) }
+  if (isOutputWindow()) {
+    live.onmessage = (e) => {
+      const { currentId, scene } = (e.data ?? {}) as { currentId?: string | null; scene?: Scene | null }
+      if (!scene?.id || scene.id !== currentId) return
+      useSceneStore.setState((st) => ({ currentId, scenes: st.scenes.some((x) => x.id === scene.id) ? st.scenes.map((x) => (x.id === scene.id ? scene : x)) : [...st.scenes, scene] }))
+    }
+    askLive = () => live.postMessage({ hello: true })   // « où en es-tu ? » : la fenêtre de travail répond par sa scène
+  } else {
+    let timer = 0
+    useSceneStore.subscribe((st, prev) => {
+      if ((st.scenes === prev.scenes && st.currentId === prev.currentId) || timer) return
+      timer = window.setTimeout(() => { timer = 0; say() }, 50)
+    })
+    live.onmessage = (e) => { if (e.data?.hello) say() }
+  }
 }
 
 // Multi-tab synchronization: when another tab writes a scene to localStorage,

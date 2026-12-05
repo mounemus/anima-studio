@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Sparkles, X, Loader, Plus, Trash2, Eye, EyeOff, ChevronUp, ChevronDown, Video, VideoOff, Crop, Save, Download, FolderOpen, Hand, User, Circle, Pentagon, Shapes, Music2, Volume2, VolumeX, Wand2, Bone, Pipette, Wind, Navigation, Bug, Palette, Activity, Map as MapIcon, StickyNote, Film, Image as ImageIcon, Camera as CameraIcon } from 'lucide-react'
+import { Sparkles, X, Loader, Plus, Trash2, Eye, EyeOff, ChevronUp, ChevronDown, Video, VideoOff, Crop, Save, Download, FolderOpen, Hand, User, Circle, Pentagon, Shapes, Music2, Wand2, Bone, Pipette, Wind, Navigation, Bug, Palette, Activity, Map as MapIcon, StickyNote, Film, Image as ImageIcon, Camera as CameraIcon } from 'lucide-react'
 import { useSceneStore } from '../store/sceneStore'
 import { ORGANISM_DEFAULTS } from '../engine/OrganismFactory'
 import type { OrganismKind, TestPattern, ObstacleInteraction, Waveform, SoundConfig } from '../types/scene'
@@ -107,20 +107,20 @@ export function ParamPanel() {
       </div>
 
       <div className="tabs">
-        <button className={`tab ${tab === 'organism' ? 'active' : ''}`} onClick={() => setTab('organism')} title="Organisme">
+        <button className={`tab ${tab === 'organism' ? 'active' : ''}`} onClick={() => setTab('organism')} title="L'espèce, ses réglages et son comportement">
           <Bug size={13} /> <span className="tab-label">Vie</span>
         </button>
-        <button className={`tab ${tab === 'visual' ? 'active' : ''}`} onClick={() => setTab('visual')} title="Visuel">
-          <Palette size={13} /> <span className="tab-label">Visuel</span>
+        <button className={`tab ${tab === 'visual' ? 'active' : ''}`} onClick={() => setTab('visual')} title="Couleurs, rendu, texture, filtre de la caméra">
+          <Palette size={13} /> <span className="tab-label">Image</span>
         </button>
-        <button className={`tab ${tab === 'senses' ? 'active' : ''}`} onClick={() => setTab('senses')} title="Sens & Flux">
-          <Activity size={13} /> <span className="tab-label">Sens</span>
+        <button className={`tab ${tab === 'senses' ? 'active' : ''}`} onClick={() => setTab('senses')} title="Ce que la scène écoute : caméra, micro, MIDI, OSC, et ce que chaque capteur pilote">
+          <Activity size={13} /> <span className="tab-label">Capteurs</span>
         </button>
-        <button className={`tab ${tab === 'obstacles' ? 'active' : ''}`} onClick={() => setTab('obstacles')} title="Obstacles physiques">
-          <Shapes size={13} /> <span className="tab-label">Obs.</span>
+        <button className={`tab ${tab === 'obstacles' ? 'active' : ''}`} onClick={() => setTab('obstacles')} title="Formes et corps avec lesquels les organismes interagissent">
+          <Shapes size={13} /> <span className="tab-label">Obstacles</span>
         </button>
-        <button className={`tab ${tab === 'mapping' ? 'active' : ''}`} onClick={() => setTab('mapping')} title="Projection mapping">
-          <MapIcon size={13} /> <span className="tab-label">Map</span>
+        <button className={`tab ${tab === 'mapping' ? 'active' : ''}`} onClick={() => setTab('mapping')} title="Zones de projection, mire, fondu des bords, profils de salle">
+          <MapIcon size={13} /> <span className="tab-label">Projection</span>
         </button>
         <button className={`tab ${tab === 'notes' ? 'active' : ''}`} onClick={() => setTab('notes')} title="Notes">
           <StickyNote size={13} /> <span className="tab-label">Notes</span>
@@ -159,6 +159,9 @@ export function ParamPanel() {
 
             <h3>Paramètres</h3>
             <OrganismValues kind={current.organism.kind} v={v} patchValues={patchValues} />
+            <BehaviorModifiers />
+            <FlowControl />
+            <EvolutionPanel />
           </div>
         )}
 
@@ -178,7 +181,7 @@ export function ParamPanel() {
               <input type="color" value={current.visual.palette.secondary} onChange={(e) => updatePalette({ secondary: e.target.value })} />
             </div>
             <div className="palette-row">
-              <label>Glow</label>
+              <label>Halo</label>
               <input type="color" value={current.visual.palette.glow} onChange={(e) => updatePalette({ glow: e.target.value })} />
             </div>
 
@@ -227,7 +230,6 @@ export function ParamPanel() {
 function SensesTab() {
   const current = useSceneStore((s) => s.scenes.find((x) => x.id === s.currentId))!
   const setScenes = useSceneStore((s) => s.persistCurrent)
-  const updateEvolution = useSceneStore((s) => s.updateEvolution)
 
   // IMMUTABLE senses update — the old code mutated current.senses in place then
   // faked an array copy, so the scene OBJECT reference never changed → Zustand
@@ -251,11 +253,10 @@ function SensesTab() {
 
   return (
     <div className="section">
-      <h3>Capteurs actifs <span style={{ fontSize: 10, color: 'var(--text-mute)', fontWeight: 400 }}>· filtres de cette scène</span></h3>
+      <h3>Ce que cette scène écoute</h3>
       <p style={{ fontSize: 11, color: 'var(--text-mute)', marginBottom: 8, lineHeight: 1.5 }}>
-        Décide ce que cette scène écoute. Décocher un capteur n'éteint pas le périphérique
-        (la <strong>Caméra</strong>/<strong>Micro</strong> en haut restent dispos pour AR ou d'autres scènes) — seule
-        la scène courante ignore les valeurs entrantes.
+        Les capteurs s'allument dans la barre du haut, pour toutes les scènes. Ici, tu choisis
+        ceux que cette scène suit ; un capteur décoché reste allumé pour les autres.
       </p>
       <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
         <button
@@ -277,11 +278,11 @@ function SensesTab() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <label style={{ display: 'flex', gap: 8, cursor: 'pointer', userSelect: 'none' }}>
           <input type="checkbox" checked={current.senses.hands} onChange={() => toggle('hands')} />
-          <span>🖐️ Tracking main + corps (MediaPipe)</span>
+          <span>🖐️ Mains et corps (caméra, Leap, Kinect)</span>
         </label>
         <label style={{ display: 'flex', gap: 8, cursor: 'pointer', userSelect: 'none' }}>
           <input type="checkbox" checked={current.senses.audio} onChange={() => toggle('audio')} />
-          <span>🎵 Microphone (FFT)</span>
+          <span>🎵 Microphone</span>
         </label>
         <label style={{ display: 'flex', gap: 8, cursor: 'pointer', userSelect: 'none' }}>
           <input type="checkbox" checked={current.senses.light} onChange={() => toggle('light')} />
@@ -304,8 +305,16 @@ function SensesTab() {
       <OscPanel />
       <BindingsManager />
 
-      <FlowControl />
+    </div>
+  )
+}
 
+/** La dérive lente des réglages : ce qui fait respirer l'organisme sans qu'on y touche. */
+function EvolutionPanel() {
+  const current = useSceneStore((s) => s.scenes.find((x) => x.id === s.currentId))!
+  const updateEvolution = useSceneStore((s) => s.updateEvolution)
+  return (
+    <>
       <h3 style={{ marginTop: 18 }}>🧬 Évolution générative</h3>
       <label style={{ display: 'flex', gap: 8, cursor: 'pointer', userSelect: 'none', marginBottom: 10 }}>
         <input
@@ -333,23 +342,20 @@ function SensesTab() {
         Les paramètres dérivent en continu par bruit Perlin. L'organisme paraît vivant et respire de lui-même.
       </p>
 
-      <BehaviorModifiers />
-    </div>
+    </>
   )
 }
 
 function InstrumentMixer() {
   const [, rr] = useState(0)
   const s = soundEngine.midiSynth
-  const [master, setMaster] = useState(0.6)
   const patch = (p: Partial<typeof s>) => { soundEngine.setMidiSynth(p); rr((x) => x + 1) }
   return (
     <div style={{ marginTop: 14, padding: 10, background: 'var(--bg-elev-2)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--line)' }}>
       <h3 style={{ margin: '0 0 4px' }}>🎛️ Console de mixage</h3>
       <p style={{ fontSize: 11, color: 'var(--text-mute)', marginBottom: 8, lineHeight: 1.4 }}>
-        Sculpte le son de l'instrument. Pour un vrai mixeur multipiste, active OSC (ci-dessus) et route vers Ableton.
+Sculpte le son de l'instrument. Le volume général est dans la barre du haut (haut-parleur). Pour un vrai mixeur multipiste, active OSC (onglet Capteurs) et route vers Ableton.
       </p>
-      <Slider label="Volume général" value={master} min={0} max={1} step={0.01} onChange={(x) => { setMaster(x); soundEngine.setMasterVolume(x) }} format={(x) => `${Math.round(x * 100)}%`} />
       <Slider label="Volume instrument" value={s.volume} min={0} max={1} step={0.01} onChange={(x) => patch({ volume: x })} format={(x) => `${Math.round(x * 100)}%`} />
       <div style={{ marginTop: 6 }}>
         <label style={{ fontSize: 11, color: 'var(--text-dim)' }}>Timbre (waveform)</label>
@@ -493,7 +499,7 @@ function BindingsManager() {
   return (
     <div style={{ marginTop: 18 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <h3 style={{ margin: 0 }}>🔗 Bindings (capteur → paramètre)</h3>
+        <h3 style={{ margin: 0 }}>🔗 Liaisons (capteur → réglage)</h3>
         <button onClick={add} style={{ fontSize: 11, padding: '3px 8px' }} title="Ajouter un binding">+</button>
       </div>
       <p style={{ fontSize: 11, color: 'var(--text-mute)', margin: '4px 0 8px', lineHeight: 1.4 }}>
@@ -1471,7 +1477,6 @@ function ObstaclesTab() {
         </div>
       )}
 
-      <MasterSoundControl />
     </div>
   )
 }
@@ -1565,45 +1570,14 @@ function SoundSection({ obstacleId, sound, onChange }: {
   )
 }
 
-function MasterSoundControl() {
-  const [muted, setMuted] = useState(soundEngine.isMuted())
-  const [vol, setVol] = useState(0.6)
-  const ready = soundEngine.isReady()
-
-  if (!ready) return null
-
-  const toggleMute = () => {
-    const m = !muted
-    soundEngine.setMuted(m)
-    setMuted(m)
-  }
-  const onVol = (v: number) => {
-    setVol(v)
-    soundEngine.setMasterVolume(v)
-  }
-
-  return (
-    <div style={{ marginTop: 16, padding: 10, background: 'var(--bg)', borderRadius: 'var(--radius-sm)', border: '1px dashed var(--line)' }}>
-      <h3 style={{ marginTop: 0 }}>🎚️ Mixer global</h3>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-        <button onClick={toggleMute} className={muted ? 'danger' : 'primary'} style={{ flexShrink: 0 }}>
-          {muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
-          {muted ? 'Muet' : 'Audio ON'}
-        </button>
-      </div>
-      <Slider label="Volume master" value={vol} min={0} max={1} step={0.01} onChange={onVol} format={(v) => `${Math.round(v * 100)}%`} />
-    </div>
-  )
-}
-
 const PATTERNS: { value: TestPattern; label: string }[] = [
   { value: 'none', label: 'Aucun' },
   { value: 'grid', label: 'Grille' },
   { value: 'white', label: 'Blanc' },
   { value: 'black', label: 'Noir' },
-  { value: 'colorbars', label: 'Color bars' },
+  { value: 'colorbars', label: 'Barres' },
   { value: 'crosshair', label: 'Mire' },
-  { value: 'gradient', label: 'Gradient' },
+  { value: 'gradient', label: 'Dégradé' },
 ]
 
 function MappingTab() {
@@ -1642,14 +1616,14 @@ function MappingTab() {
 
   return (
     <div className="section">
-      <h3>Projection mapping</h3>
+      <h3>Projection</h3>
       <label style={{ display: 'flex', gap: 8, cursor: 'pointer', userSelect: 'none', marginBottom: 8 }}>
         <input
           type="checkbox"
           checked={m.enabled}
           onChange={(e) => update({ enabled: e.target.checked })}
         />
-        <span>Activer le mapping</span>
+        <span>Projeter dans des zones</span>
       </label>
       {m.enabled && (
         <div style={{ background: 'var(--bg)', padding: 8, borderRadius: 'var(--radius-sm)', border: '1px solid var(--line)', marginBottom: 12 }}>
@@ -1693,7 +1667,7 @@ function MappingTab() {
         </div>
       )}
 
-      <h3 style={{ marginTop: 10 }}>Zones (Kantan-style)</h3>
+      <h3 style={{ marginTop: 10 }}>Zones</h3>
       <p style={{ fontSize: 11, color: 'var(--text-mute)', marginBottom: 8 }}>
         Chaque zone projette une portion du rendu sur un quadrilatère de la sortie.
         {shapes.length > 1 && <> Réordonne comme des calques avec <ChevronUp size={10} style={{ verticalAlign: 'middle' }} />/<ChevronDown size={10} style={{ verticalAlign: 'middle' }} /> — <b>le bas de la liste passe au-dessus</b>.</>}
@@ -1920,7 +1894,7 @@ function MappingTab() {
       </button>
       <input ref={svgInputRef} type="file" accept=".svg,image/svg+xml" style={{ display: 'none' }} onChange={onImportSVG} />
       <details style={{ marginTop: 6, fontSize: 12 }}>
-        <summary style={{ cursor: 'pointer', padding: '4px 0', color: 'var(--text-dim)' }}>📐 Templates de forme</summary>
+        <summary style={{ cursor: 'pointer', padding: '4px 0', color: 'var(--text-dim)' }}>📐 Modèles de forme</summary>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3, marginTop: 4 }}>
           {SHAPE_TEMPLATES.map((t) => (
             <button
@@ -1977,7 +1951,7 @@ function MappingTab() {
         </div>
       )}
 
-      <h3 style={{ marginTop: 14 }}>🎯 Test pattern (calibration)</h3>
+      <h3 style={{ marginTop: 14 }}>🎯 Mire de calibration</h3>
       <p style={{ fontSize: 11, color: 'var(--text-mute)', marginBottom: 8 }}>
         Affiche une mire à la place du rendu — aligne ton projecteur sur la surface.
       </p>
@@ -1994,7 +1968,7 @@ function MappingTab() {
         ))}
       </div>
 
-      <h3 style={{ marginTop: 14 }}>Edge blend (multi-projecteurs)</h3>
+      <h3 style={{ marginTop: 14 }}>Fondu des bords (plusieurs projecteurs)</h3>
       <Slider label="Gauche" value={m.edgeBlend.left} min={0} max={0.4} step={0.01} onChange={(x) => update({ edgeBlend: { ...m.edgeBlend, left: x } })} />
       <Slider label="Droite" value={m.edgeBlend.right} min={0} max={0.4} step={0.01} onChange={(x) => update({ edgeBlend: { ...m.edgeBlend, right: x } })} />
       <Slider label="Haut" value={m.edgeBlend.top} min={0} max={0.4} step={0.01} onChange={(x) => update({ edgeBlend: { ...m.edgeBlend, top: x } })} />

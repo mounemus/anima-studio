@@ -15,6 +15,9 @@ import { setTrackers, stopColorTracking } from './ColorTracker'
 import { resolveShapeTexture, pruneShapeTextures, setUseMaskedBody, disposeAllContentSources, getWebcamTexture } from './ContentSources'
 import { startMaskedWebcam, stopMaskedWebcam } from './MaskedWebcam'
 import { createOrganism, ORGANISM_DEFAULTS } from './OrganismFactory'
+
+const MAX_PIXELS = 3840 * 2160
+const RELOAD_AFTER = 30   // images ratées d'affilée (une demi-seconde) avant de relancer la scène
 import { tick as timelineTick, loadTimeline } from './Timeline'
 import { tick as melodyTick, loadMelody } from './MelodyEngine'
 import { applyModifiers, getColorCycleShift, rotateHueHex, setZonePolygons, type Modifier } from './Modifiers'
@@ -67,7 +70,6 @@ export class Engine {
       powerPreference: 'high-performance',
       preserveDrawingBuffer: true,  // for screenshot
     })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     this.renderer.setClearColor(this.bg, 1)
     container.appendChild(this.renderer.domElement)
     const canvas = this.renderer.domElement
@@ -148,8 +150,35 @@ export class Engine {
     // any later container-only resize (panel toggles, splitter drags).
     this.resizeObserver = new ResizeObserver(this.resize)
     this.resizeObserver.observe(container)
+    this.watchDensity()
+    // three remet lui-même son état après une perte du contexte graphique (veille, pilote relancé),
+    // mais pas le contenu des simulations : on relance la scène.
+    canvas.addEventListener('webglcontextrestored', this.onContextRestored)
     this.attachMouseControls(canvas)
     this.loop()
+  }
+
+  private onContextRestored = () => {
+    for (const e of this.zoneOrganisms.values()) { e.organism.dispose(); e.rt.dispose() }
+    this.zoneOrganisms.clear()
+    const s = this.currentScene
+    if (s) { this.loadScene(s); this.updateMapping(s.mapping) }
+    this.tell('Carte graphique relancée : la scène a redémarré.', true)
+  }
+
+  /** Message pour l'opérateur (bandeau dans l'atelier) ; `ok` = l'incident est passé. */
+  private tell(message: string, ok = false) {
+    window.dispatchEvent(new CustomEvent('anima:render-state', { detail: { message, ok } }))
+  }
+
+  // La fenêtre change d'écran (portable → projecteur) sans changer de taille : aucun « resize » ne le dit.
+  private densityQuery: MediaQueryList | null = null
+  private watchDensity = () => {
+    this.densityQuery?.removeEventListener('change', this.watchDensity)
+    this.densityQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+    this.densityQuery.addEventListener('change', this.watchDensity)
+    this.width = 0   // force resize() à tout recalculer
+    this.resize()
   }
 
   /** Pointer + wheel listeners on the canvas — forwarded to the current organism
@@ -211,6 +240,9 @@ export class Engine {
     const h = Math.max(2, Math.floor(r.height))
     if (w === this.width && h === this.height) return
     this.width = w; this.height = h
+    // Densité de l'écran, plafonnée à 2 et à l'équivalent d'une image 4K : au-delà, les trois tampons
+    // en demi-flottants coûtent plus que l'œil n'y gagne sur un mur.
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(MAX_PIXELS / (w * h))))
     this.renderer.setSize(w, h, false)
     const dpr = this.renderer.getPixelRatio()
     const rtW = Math.floor(w * dpr)
@@ -232,7 +264,14 @@ export class Engine {
       this.organism = null
     }
     const aspect = this.width / this.height
-    this.organism = createOrganism(s.organism.kind, s.organism.values, s.visual)
+    try {
+      this.organism = createOrganism(s.organism.kind, s.organism.values, s.visual)
+    } catch (e) {
+      // Une espèce qui ne démarre pas (réglage hors bornes, shader refusé) ne doit pas faire tomber l'atelier.
+      console.error('[Engine] organisme impossible à créer', s.organism.kind, e)
+      this.tell(`L'espèce « ${s.organism.kind} » n'a pas pu démarrer : remplacée par des boids.`)
+      this.organism = createOrganism('boids', ORGANISM_DEFAULTS.boids, s.visual)
+    }
     if (this.organism) {
       this.organism.setAspect(aspect)
       ;(this.organism as any).obstacles = s.obstacles ?? []
@@ -411,8 +450,27 @@ export class Engine {
     void aspect
   }
 
+  private failures = 0
   loop = () => {
     this.rafId = requestAnimationFrame(this.loop)
+    try {
+      this.frame()
+      if (this.failures >= RELOAD_AFTER) this.tell('Le rendu a repris.', true)
+      this.failures = 0
+    } catch (e) {
+      // Sans cela, une seule erreur dans une image laisse le rendu branché sur un tampon interne :
+      // le public voit la dernière image figée et rien ne le signale.
+      this.renderer.setRenderTarget(null)
+      if (this.failures === 0) console.error('[Engine] image en échec', e)
+      this.failures++
+      if (this.failures % (RELOAD_AFTER * 4) === RELOAD_AFTER && this.currentScene) {
+        this.tell(`Rendu interrompu (${(e as Error)?.message ?? e}) : la scène est relancée.`)
+        try { this.loadScene(this.currentScene) } catch (again) { console.error('[Engine] relance impossible', again) }
+      }
+    }
+  }
+
+  private frame() {
     const now = performance.now()
     const dt = Math.min(0.05, (now - this.lastT) / 1000)
     this.lastT = now
@@ -820,6 +878,8 @@ export class Engine {
 
   destroy() {
     cancelAnimationFrame(this.rafId)
+    this.densityQuery?.removeEventListener('change', this.watchDensity)
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored)
     window.removeEventListener('resize', this.resize)
     this.resizeObserver?.disconnect()
     this.resizeObserver = null
