@@ -127,6 +127,51 @@ export function reliefSolid(hgt: ArrayLike<number>, nx: number, ny: number, sx: 
   return { positions: pos, indices: new Uint32Array(idx) }
 }
 
+/**
+ * Plaque ajourée à dessus sculpté : la matière est là où l'image `f` atteint `iso` (bords au sous-pixel, par carrés
+ * baladeurs comme `traceMask`), son dessus monte à `depth · z` et son dessous est plat. Sert à l'entrelacs en volume :
+ * le brin qui passe dessous y est plus mince que celui qui passe dessus. Mêmes repères que `reliefSolid`. Maillage fermé.
+ */
+export function piercedSolid(f: ArrayLike<number>, z: ArrayLike<number>, nx: number, ny: number, sx: number, sy: number, depth: number, iso = 0.5): Solid {
+  const pos: number[] = [], idx: number[] = []
+  const inImg = (x: number, y: number) => x >= 0 && y >= 0 && x < nx && y < ny
+  const val = (x: number, y: number) => (inImg(x, y) ? f[y * nx + x] : 0)
+  const node = new Int32Array(nx * ny).fill(-1), cutH = new Int32Array(nx * ny).fill(-1), cutV = new Int32Array(nx * ny).fill(-1)
+  // Chaque point existe deux fois : dessus (numéro 2·i) et dessous (2·i + 1).
+  const put = (x: number, y: number, zz: number) => { const i = pos.length / 6, X = (x / (nx - 1)) * sx, Y = (1 - y / (ny - 1)) * sy; pos.push(X, Y, depth * Math.min(1, Math.max(0, zz)), X, Y, 0); return i }
+  const nodeAt = (x: number, y: number) => { const k = y * nx + x; if (node[k] < 0) node[k] = put(x, y, z[k]); return node[k] }
+  // Point de coupe sur l'arête qui part de (x, y) vers la droite (vert = 0) ou vers le bas (vert = 1).
+  const cut = (x: number, y: number, vert: 0 | 1) => {
+    const x2 = x + 1 - vert, y2 = y + vert
+    if (!inImg(x, y) || !inImg(x2, y2)) return inImg(x, y) ? nodeAt(x, y) : nodeAt(x2, y2)   // bord du panneau : la paroi tombe à l'aplomb du dernier point
+    const store = vert ? cutV : cutH, k = y * nx + x
+    if (store[k] < 0) { const a = val(x, y), b = val(x2, y2), t = Math.min(1, Math.max(0, (iso - a) / (b - a || 1e-12))); store[k] = put(vert ? x : x + t, vert ? y + t : y, a >= iso ? z[k] : z[y2 * nx + x2]) }
+    return store[k]
+  }
+  for (let y = -1; y < ny; y++) for (let x = -1; x < nx; x++) {
+    const a = val(x, y) >= iso, b = val(x + 1, y) >= iso, c = val(x + 1, y + 1) >= iso, d = val(x, y + 1) >= iso
+    if (!a && !b && !c && !d) continue
+    // Tour de la case : coin, coupe, coin, coupe… Un coin y figure s'il est dans la matière, une coupe si ses deux coins diffèrent.
+    const ring: number[] = [], isCut: boolean[] = []
+    const corner = (on: boolean, cx: number, cy: number) => { if (on) { ring.push(nodeAt(cx, cy)); isCut.push(false) } }
+    const edge = (p: boolean, q: boolean, ex: number, ey: number, vert: 0 | 1) => { if (p !== q) { ring.push(cut(ex, ey, vert)); isCut.push(true) } }
+    corner(a, x, y); edge(a, b, x, y, 0); corner(b, x + 1, y); edge(b, c, x + 1, y, 1); corner(c, x + 1, y + 1); edge(d, c, x, y + 1, 0); corner(d, x, y + 1); edge(a, d, x, y, 1)
+    let polys = [ring.map((_, i) => i)]
+    // Deux coins opposés seuls : reliés par le centre de la case, ou séparés (même règle que `traceMask`).
+    if (a === c && b === d && a !== b && (val(x, y) + val(x + 1, y) + val(x + 1, y + 1) + val(x, y + 1)) / 4 < iso) polys = a ? [[0, 1, 5], [2, 3, 4]] : [[0, 1, 2], [3, 4, 5]]
+    for (const pl of polys) {
+      const n = pl.length
+      for (let i = 0; i < n; i++) {
+        const u = pl[i], v = pl[(i + 1) % n]
+        if (isCut[u] && isCut[v] && ring[u] !== ring[v]) { const U = ring[u] * 2, V = ring[v] * 2; idx.push(U, V, V + 1, U, V + 1, U + 1) }   // paroi
+      }
+      const vs = pl.map((i) => ring[i]).filter((v, i, l) => v !== l[(i + n - 1) % n])   // points confondus au bord du panneau
+      for (let i = 1; i + 1 < vs.length; i++) idx.push(vs[0] * 2, vs[i + 1] * 2, vs[i] * 2, vs[0] * 2 + 1, vs[i] * 2 + 1, vs[i + 1] * 2 + 1)
+    }
+  }
+  return { positions: new Float32Array(pos), indices: new Uint32Array(idx) }
+}
+
 /** Volume signé d'un maillage (positif si les faces regardent dehors) et test « chaque arête deux fois, en sens opposés ». */
 export function solidCheck(s: Solid): { volume: number; closed: boolean } {
   const p = s.positions, ix = s.indices, dir = new Map<number, number>(), nv = p.length / 3

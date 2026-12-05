@@ -7,10 +7,11 @@
 import { GIRIH_DEFAULTS, TILINGS, classicAngle, type GirihParams } from './girih'
 import { ARABESQUE_DEFAULTS, sanitiseArabesque, type ArabesqueParams } from './arabesque'
 import { MUQ_DEFAULTS, type MuqParams } from './muqarnas'
+import { KUFIC_MAX, type Disposition, type Sym } from './kufic'
 
 export type Mode = 'motif' | 'arabesque' | 'calligraphie' | 'muqarnas'
 export const MODES: Mode[] = ['motif', 'arabesque', 'calligraphie', 'muqarnas']
-export type Composition = 'ligne' | 'miroir' | 'cercle' | 'arc' | 'rosace'
+export type Composition = 'ligne' | 'miroir' | 'cercle' | 'arc' | 'rosace' | 'trame'   // trame : coufique carré, dessiné case par case
 export interface CalliParams {
   texte: string
   police: string
@@ -22,6 +23,19 @@ export interface CalliParams {
 }
 export const CALLI_DEFAULTS: CalliParams = { texte: 'السلام', police: 'Amiri', composition: 'cercle', n: 4, taille: 0.86, graisse: 0, mosaique: 0 }
 
+/** Coufique carré : réglages de la composition automatique, puis la trame elle-même une fois reprise à la main. */
+export interface KuficParams {
+  disposition: Disposition           // en ligne, en bloc justifié, ou tournant sur les quatre côtés
+  hampe: number                      // cases au-dessus de la ligne d'écriture (4 à 14)
+  dent: number                       // hauteur des dents (ba, noun, sin…), de 1 à la hampe
+  espace: number                     // cases vides entre deux mots (1 à 4)
+  cadre: boolean                     // filet d'une case autour, à une case du texte
+  sym: Sym                           // symétrie du dessin à la main
+  manuel: boolean                    // vrai : la trame ci-dessous fait foi, le texte ne la change plus
+  cols: number; rows: number; cells: string   // « 0 » et « 1 », rangée par rangée
+}
+export const KUFIC_DEFAULTS: KuficParams = { disposition: 'bloc', hampe: 6, dent: 2, espace: 1, cadre: true, sym: 'aucune', manuel: false, cols: 0, rows: 0, cells: '' }
+
 export type Rendu = 'ajoure' | 'relief' | 'moule'
 export interface Panneau {
   largeur: number; hauteur: number   // mm
@@ -32,17 +46,19 @@ export interface Panneau {
   semelle: number                    // mm sous le relief
   adouci: number                     // 0 à 1 : arêtes du relief arrondies (stuc) ou vives
   inverse: boolean                   // matière et vide échangés (lettres découpées dans la plaque, carreaux en saillie)
+  noeud: number                      // 0 à 0.8 : entrelacs en volume, part de hauteur que perd le brin qui passe dessous (0 : bandes plates)
 }
-export const PANNEAU_DEFAULTS: Panneau = { largeur: 600, hauteur: 600, cadre: 18, palette: 'fes', rendu: 'ajoure', epaisseur: 12, semelle: 6, adouci: 0.3, inverse: false }
+export const PANNEAU_DEFAULTS: Panneau = { largeur: 600, hauteur: 600, cadre: 18, palette: 'fes', rendu: 'ajoure', epaisseur: 12, semelle: 6, adouci: 0.3, inverse: false, noeud: 0.5 }
 
-export interface IslamicState { mode: Mode; motif: GirihParams; arabesque: ArabesqueParams; calligraphie: CalliParams; muqarnas: MuqParams; panneau: Panneau }
-export const STATE_DEFAULTS: IslamicState = { mode: 'motif', motif: GIRIH_DEFAULTS, arabesque: { ...ARABESQUE_DEFAULTS, sym: 'rosace', n: 8 }, calligraphie: CALLI_DEFAULTS, muqarnas: MUQ_DEFAULTS, panneau: PANNEAU_DEFAULTS }
+export interface IslamicState { mode: Mode; motif: GirihParams; arabesque: ArabesqueParams; calligraphie: CalliParams; kufic: KuficParams; muqarnas: MuqParams; panneau: Panneau }
+export const STATE_DEFAULTS: IslamicState = { mode: 'motif', motif: GIRIH_DEFAULTS, arabesque: { ...ARABESQUE_DEFAULTS, sym: 'rosace', n: 8 }, calligraphie: CALLI_DEFAULTS, kufic: KUFIC_DEFAULTS, muqarnas: MUQ_DEFAULTS, panneau: PANNEAU_DEFAULTS }
 
 export const PALETTE_IDS = ['fes', 'alhambra', 'ispahan', 'bois', 'platre', 'nuit'] as const
 const E = {
-  style: ['entrelacs', 'lignes', 'zellige'], composition: ['ligne', 'miroir', 'cercle', 'arc', 'rosace'], rendu: ['ajoure', 'relief', 'moule'],
+  style: ['entrelacs', 'lignes', 'zellige'], composition: ['ligne', 'miroir', 'cercle', 'arc', 'rosace', 'trame'], rendu: ['ajoure', 'relief', 'moule'],
   type: ['dome', 'demi', 'trompe', 'corniche'], silhouette: ['sphere', 'ogive', 'cone', 'cloche'], onde: ['pointe', 'arc', 'lobe'],
   profil: ['quart', 'ogive', 'facette', 'gradin'], volume: ['coque', 'bloc', 'noyau'], sym: ['miroir', 'tapis', 'rosace', 'frise'],
+  disposition: ['ligne', 'bloc', 'tournant'], symTrame: ['aucune', 'h', 'v', 'hv', 'demi', 'quart'],
 } as const
 
 type Rec = Record<string, unknown>
@@ -69,6 +85,16 @@ export function sanitiseCalli(raw: unknown, d: CalliParams = CALLI_DEFAULTS): Ca
     taille: num(o, 'taille', 0.3, 1, d.taille), graisse: num(o, 'graisse', 0, 0.06, d.graisse), mosaique: (() => { const m = num(o, 'mosaique', 0, 96, d.mosaique, true); return m > 0 && m < 16 ? 16 : m })(),
   }
 }
+export function sanitiseKufic(raw: unknown, d: KuficParams = KUFIC_DEFAULTS): KuficParams {
+  const o = obj(raw), hampe = num(o, 'hampe', 4, 14, d.hampe, true), c = own(o, 'cells')
+  const cols = num(o, 'cols', 0, KUFIC_MAX, d.cols, true), rows = num(o, 'rows', 0, KUFIC_MAX, d.rows, true)
+  const ok = cols > 0 && rows > 0 && typeof c === 'string' && c.length === cols * rows && /^[01]+$/.test(c)   // une trame incohérente est oubliée
+  return {
+    disposition: pick(o, 'disposition', E.disposition, d.disposition), hampe, dent: num(o, 'dent', 1, hampe, Math.min(d.dent, hampe), true),
+    espace: num(o, 'espace', 1, 4, d.espace, true), cadre: bool(o, 'cadre', d.cadre), sym: pick(o, 'sym', E.symTrame, d.sym),
+    manuel: ok && bool(o, 'manuel', d.manuel), cols: ok ? cols : 0, rows: ok ? rows : 0, cells: ok ? (c as string) : '',
+  }
+}
 export function sanitiseMuq(raw: unknown, d: MuqParams = MUQ_DEFAULTS): MuqParams {
   const o = obj(raw)
   return {
@@ -84,7 +110,7 @@ export function sanitisePanneau(raw: unknown, d: Panneau = PANNEAU_DEFAULTS): Pa
   return {
     largeur: num(o, 'largeur', 50, 5000, d.largeur), hauteur: num(o, 'hauteur', 50, 5000, d.hauteur), cadre: num(o, 'cadre', 0, 200, d.cadre),
     palette: pick(o, 'palette', PALETTE_IDS, d.palette as (typeof PALETTE_IDS)[number]), rendu: pick(o, 'rendu', E.rendu, d.rendu),
-    epaisseur: num(o, 'epaisseur', 1, 200, d.epaisseur), semelle: num(o, 'semelle', 0, 100, d.semelle), adouci: num(o, 'adouci', 0, 1, d.adouci), inverse: bool(o, 'inverse', d.inverse),
+    epaisseur: num(o, 'epaisseur', 1, 200, d.epaisseur), semelle: num(o, 'semelle', 0, 100, d.semelle), adouci: num(o, 'adouci', 0, 1, d.adouci), inverse: bool(o, 'inverse', d.inverse), noeud: num(o, 'noeud', 0, 0.8, d.noeud),
   }
 }
 /** Tout l'état, borné. Ce qui manque dans `raw` garde la valeur de `prev` : sert au rechargement comme à la réponse du modèle. */
@@ -95,6 +121,7 @@ export function sanitiseState(raw: unknown, prev: IslamicState = STATE_DEFAULTS)
     motif: has('motif') ? sanitiseMotif({ ...prev.motif, ...obj(o.motif) }) : prev.motif,
     arabesque: has('arabesque') ? sanitiseArabesque({ ...prev.arabesque, ...obj(o.arabesque) }) : prev.arabesque,
     calligraphie: has('calligraphie') ? sanitiseCalli({ ...prev.calligraphie, ...obj(o.calligraphie) }, prev.calligraphie) : prev.calligraphie,
+    kufic: has('kufic') ? sanitiseKufic({ ...prev.kufic, ...obj(o.kufic) }, prev.kufic) : prev.kufic,
     muqarnas: has('muqarnas') ? sanitiseMuq({ ...prev.muqarnas, ...obj(o.muqarnas) }) : prev.muqarnas,
     panneau: has('panneau') ? sanitisePanneau({ ...prev.panneau, ...obj(o.panneau) }) : prev.panneau,
   }
@@ -111,8 +138,9 @@ export const ASSIST_SCHEMA = {
     motif: part({ tiling: en(TILINGS.map((t) => t.id)), angle: N, saut: I, delta: N, module: N, rotation: N, bande: N, style: en(E.style) }),
     arabesque: part({ sym: en(E.sym), n: I, tours: N, depth: I, branches: I, leaves: I, leafSize: N, stem: N, flower: I, seed: I }),
     calligraphie: part({ texte: S, composition: en(E.composition), n: I, taille: N, graisse: N, mosaique: I }),
+    kufic: part({ disposition: en(E.disposition), hampe: I, dent: I, espace: I, cadre: B }),
     muqarnas: part({ type: en(E.type), cells: I, tiers: I, rayon: N, hauteur: N, longueur: N, silhouette: en(E.silhouette), relief: N, onde: en(E.onde), profil: en(E.profil), facette: N, alterne: B, reduction: B, volume: en(E.volume), paroi: N }),
-    panneau: part({ largeur: N, hauteur: N, cadre: N, palette: en(PALETTE_IDS), rendu: en(E.rendu), epaisseur: N, semelle: N, adouci: N, inverse: B }),
+    panneau: part({ largeur: N, hauteur: N, cadre: N, palette: en(PALETTE_IDS), rendu: en(E.rendu), epaisseur: N, semelle: N, adouci: N, inverse: B, noeud: N }),
   },
 } as const
 
@@ -123,7 +151,10 @@ const line = (v: unknown, max = 500) => (typeof v === 'string' ? v.replace(/\s+/
 export function applyAssist(raw: unknown, prev: IslamicState): Assist | null {
   const o = obj(raw)
   if (!MODES.includes(own(o, 'mode') as Mode)) return null
-  return { state: sanitiseState(o, prev), explication: line(o.explication), conseil: line(o.conseil), source: 'modele' }
+  const state = sanitiseState(o, prev)
+  // Un nouveau texte ou de nouveaux réglages de coufique : la trame est recomposée, celle dessinée à la main ne fait plus foi.
+  if (own(o, 'kufic') !== undefined || own(obj(o.calligraphie), 'texte') !== undefined) state.kufic = { ...state.kufic, manuel: false }
+  return { state, explication: line(o.explication), conseil: line(o.conseil), source: 'modele' }
 }
 
 const word = (t: string, re: string) => new RegExp(`(^|[^\\p{L}])(${re})(?![\\p{L}])`, 'iu').test(t)
@@ -149,12 +180,19 @@ export function localAssist(text: string, prev: IslamicState): Assist {
   } else if (word(t, 'calligraphie|calligramme|coufique|kufi|thuluth|texte|mot|écrire|lettres?') || /[؀-ۿ]/.test(text)) {
     s.mode = 'calligraphie'
     const ar = /[؀-ۿ][؀-ۿ\sً-ْ]*/.exec(text); if (ar) { s.calligraphie.texte = ar[0].trim(); hit('le texte arabe') }
-    if (word(t, 'cercle|rond|circulaire|médaillon|anneau')) { s.calligraphie.composition = 'cercle'; hit('en cercle') }
+    const carre = word(t, '(coufique|kufi|koufique|kufique) carr[ée]|trame|grille|murabba\'?')
+    if (carre) {
+      s.calligraphie.composition = 'trame'; s.kufic.manuel = false; hit('coufique carré sur trame')
+      if (word(t, 'tournant|quatre côtés|4 côtés|pivotant|rotation')) { s.kufic.disposition = 'tournant'; hit('tournant sur les quatre côtés') }
+      else if (word(t, 'ligne|bandeau|frise')) { s.kufic.disposition = 'ligne'; hit('en ligne') }
+      else if (word(t, 'bloc|carré plein|pavé')) { s.kufic.disposition = 'bloc'; hit('en bloc') }
+    }
+    else if (word(t, 'cercle|rond|circulaire|médaillon|anneau')) { s.calligraphie.composition = 'cercle'; hit('en cercle') }
     else if (word(t, 'miroir|muthanna|symétrique')) { s.calligraphie.composition = 'miroir'; hit('en miroir') }
     else if (word(t, 'rosace|étoile|tournant')) { s.calligraphie.composition = 'rosace'; hit('en rosace') }
     else if (word(t, 'arc|arche|voûte')) { s.calligraphie.composition = 'arc'; hit('en arc') }
     else if (word(t, 'ligne|bandeau')) { s.calligraphie.composition = 'ligne'; hit('en ligne') }
-    if (word(t, 'mosa[ïi]que|briques?|tesselles|banna\'?i|pixels?|carr[ée]')) { s.calligraphie.mosaique = 40; hit('en mosaïque') }
+    if (!carre && word(t, 'mosa[ïi]que|briques?|tesselles|banna\'?i|pixels?|carr[ée]')) { s.calligraphie.mosaique = 40; hit('en mosaïque') }
     if (word(t, 'gras|épais')) { s.calligraphie.graisse = 0.04; hit('trait épaissi') }
   } else if (word(t, 'arabesques?|rinceaux?|rinceau|islimi|volutes?|feuilles?|floral|végétal|fleurs?|palmettes?')) {
     s.mode = 'arabesque'
@@ -184,6 +222,8 @@ export function localAssist(text: string, prev: IslamicState): Assist {
   if (s.mode !== 'muqarnas') {
     if (word(t, 'ajour[ée]e?s?|moucharabieh|claustra|jali|découp[ée]e?s?|laser|pochoir')) { s.panneau.rendu = 'ajoure'; hit('ajouré') }
     if (word(t, 'relief|sculpt[ée]|stuc|plâtre|gravé')) { s.panneau.rendu = 'relief'; hit('en relief') }
+    if (word(t, 'n[oœ]uds?|nou[ée]e?s?|celtique|tress[ée]e?s?')) { s.panneau.noeud = 0.6; hit('entrelacs en volume') }
+    if (word(t, 'bandes? plates?|à plat|sans n[oœ]ud')) { s.panneau.noeud = 0; hit('bandes plates') }
     if (word(t, 'moule|négatif')) { s.panneau.rendu = 'moule'; hit('moule') }
     for (const [k, re] of [['bois', 'bois|cèdre|noyer'], ['platre', 'plâtre|stuc|blanc'], ['nuit', 'or|doré|nuit'], ['ispahan', 'turquoise|ispahan|perse|persan'], ['alhambra', 'alhambra|grenade|andalou'], ['fes', 'fès|fez|maroc|marocain']] as const) if (word(t, re)) { s.panneau.palette = k; hit(`palette ${k}`); break }
   }

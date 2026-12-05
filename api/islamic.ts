@@ -35,7 +35,8 @@ Quatre modes.
 
 3. "calligraphie" : un texte arabe composé avec une police, puis vectorisé.
 - texte : en arabe, lettres arabes réelles ; n'invente pas une traduction dont tu n'es pas sûr, et garde le texte actuel si on ne t'en demande pas d'autre.
-- composition : "ligne", "miroir" (le texte et son reflet, muthanna), "cercle" (répété n fois autour d'un cercle), "arc" (courbé en arche), "rosace" (n copies autour du centre).
+- composition : "ligne", "miroir" (le texte et son reflet, muthanna), "cercle" (répété n fois autour d'un cercle), "arc" (courbé en arche), "rosace" (n copies autour du centre), "trame" (coufique carré : le texte est posé sur une trame de cases par l'alphabet de l'atelier, sans points diacritiques, puis retouché à la main).
+- "kufic" (seulement avec la composition "trame") : disposition ("ligne" = un bandeau, "bloc" = lignes justifiées qui approchent le carré, "tournant" = le texte répété sur les quatre côtés d'un carré, tourné d'un quart de tour à chaque fois), hampe (4 à 14 cases au-dessus de la ligne d'écriture), dent (hauteur des dents, 1 à la hampe : plus haut = plus dense, moins lisible), espace (1 à 4 cases entre les mots), cadre (filet d'une case autour). Un panneau carré convient au bloc et au tournant.
 - taille (0.3 à 1), graisse (0 à 0.06), mosaique (0 = lettres pleines ; 16 à 96 = pixellisé en tesselles carrées, effet brique « banna'i » ; ce n'est pas un vrai coufique carré).
 
 4. "muqarnas" : voûte à stalactites en rangs de cellules en encorbellement.
@@ -47,7 +48,7 @@ Quatre modes.
 - alterne (rangs décalés d'une demi-cellule), reduction (moins de cellules vers le sommet), volume : "coque" (surface seule), "bloc" (matière pleine, à imprimer ou tailler), "noyau" (le vide, pour un contre-moule). paroi (mm).
 - Repère traditionnel (al-Kashi) : la hauteur d'un rang vaut à peu près la largeur d'une cellule (le module). Vise ce rapport quand rien d'autre n'est demandé.
 
-"panneau" (modes 1 à 3) : largeur et hauteur (mm), cadre (bordure pleine, mm), palette ("fes" bleu-vert-miel, "alhambra" rouge-bleu-or, "ispahan" turquoise-lapis, "bois", "platre", "nuit" or sur bleu nuit), rendu ("ajoure" = découpé à jour, claustra, pochoir ; "relief" = bas-relief ; "moule" = négatif du relief), epaisseur (mm), semelle (mm), adouci (0 à 1), inverse (matière et vide échangés).
+"panneau" (modes 1 à 3) : largeur et hauteur (mm), cadre (bordure pleine, mm), palette ("fes" bleu-vert-miel, "alhambra" rouge-bleu-or, "ispahan" turquoise-lapis, "bois", "platre", "nuit" or sur bleu nuit), rendu ("ajoure" = découpé à jour, claustra, pochoir ; "relief" = bas-relief ; "moule" = négatif du relief), epaisseur (mm), semelle (mm), adouci (0 à 1), inverse (matière et vide échangés), noeud (0 à 0.8, mode "motif" seulement : entrelacs en volume, le brin qui passe dessous perd cette part de la hauteur à chaque croisement, dans les trois rendus ; 0 = bandes plates).
 
 Si une image est jointe : dis en une phrase ce que tu y vois (type de décor, symétrie, nombre de branches des étoiles, région probable), puis choisis le mode et les réglages qui s'en approchent le plus. Compte les branches des étoiles avant de choisir le pavage. Si l'image montre quelque chose que l'atelier ne sait pas faire, dis-le dans "explication" et propose le plus proche.
 

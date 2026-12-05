@@ -148,7 +148,10 @@ class Snap {
 export interface Cross { x: number; y: number; ox: number; oy: number }   // croisement, et direction unitaire du brin qui passe dessus
 export interface Face { pts: Pt[]; area: number; cls: number }
 export interface PieceClass { nom: string; cotes: number; aire: number; count: number }
-export interface Weave { crosses: Cross[]; conflicts: number; strands: number; faces: Face[]; classes: PieceClass[] }
+/** Passage d'un brin élémentaire par un croisement : `t` de 0 (contact) à 1 (coude), dessus ou dessous. */
+export interface Pass { t: number; over: boolean }
+/** `passes[i]` : croisements du brin i, dans l'ordre ; `cont[i]` : le brin qui prolonge i au-delà de son point de contact (−1 : aucun). */
+export interface Weave { crosses: Cross[]; conflicts: number; strands: number; faces: Face[]; classes: PieceClass[]; passes: Pass[][]; cont: number[] }
 
 /** Entrelacs et pièces d'un ensemble de brins. `keep` : ne garder que les pièces dont le centre y répond. */
 export function weave(segs: Seg[], keep: (x: number, y: number) => boolean = () => true): Weave {
@@ -188,13 +191,15 @@ export function weave(segs: Seg[], keep: (x: number, y: number) => boolean = () 
     let cur = s0, guard = 0
     while (cont[cur] >= 0 && guard++ < ns) { const prev = segs[cont[cur]].mate; if (prev === s0) break; cur = prev }
     // Descendre : `cur` de a vers b, puis son jumeau de b vers a, puis la suite au-delà du contact.
-    let k = 0, last = -1
+    let k = 0, last = -1, first = -1
     const pass = (i: number, fwd: boolean) => {
       seen[i] = 1
       const l = stops[i]
-      for (let x = 0; x < l.length; x++) { const st = l[fwd ? x : l.length - 1 - x]; if (st.v === last) continue; last = st.v; visits[st.v].push({ strand: strands, k: k++, dx: dir[i][0], dy: dir[i][1] }) }
+      for (let x = 0; x < l.length; x++) { const st = l[fwd ? x : l.length - 1 - x]; if (st.v === last) continue; last = st.v; if (first < 0) first = st.v; visits[st.v].push({ strand: strands, k: k++, dx: dir[i][0], dy: dir[i][1] }) }
     }
     for (let i = cur; i >= 0 && !seen[i]; i = cont[segs[i].mate]) { pass(i, true); pass(segs[i].mate, false) }
+    // Brin fermé : il revient à son premier croisement, qui ne compte qu'une fois (sinon ce croisement-là n'était plus tressé).
+    if (k > 1 && last === first) visits[first].pop()
     strands++
   }
   // Contrainte en chaque croisement simple : un seul des deux passages est dessus. Phase de chaque brin par parcours.
@@ -213,12 +218,14 @@ export function weave(segs: Seg[], keep: (x: number, y: number) => boolean = () 
     phase[s] = 0
     for (const q = [s]; q.length;) { const a = q.pop()!; for (const { to, par } of adj[a]) { if (phase[to] < 0) { phase[to] = phase[a] ^ par; q.push(to) } else if ((phase[to] ^ phase[a]) !== par) conflicts++ } }
   }
-  const crosses: Cross[] = []
+  const crosses: Cross[] = [], overAt = new Map<number, { dx: number; dy: number }>()
   visits.forEach((l, v) => {
     if (!simple[v]) return
     const o = ((l[0].k + phase[l[0].strand]) & 1) === 0 ? l[0] : l[1]
-    crosses.push({ x: snap.pts[v][0], y: snap.pts[v][1], ox: o.dx, oy: o.dy })
+    crosses.push({ x: snap.pts[v][0], y: snap.pts[v][1], ox: o.dx, oy: o.dy }); overAt.set(v, o)
   })
+  // Le même entrelacs lu brin par brin (pour le sculpter en volume) : un brin est dessus s'il a la direction du passage du dessus.
+  const passes: Pass[][] = stops.map((l, i) => l.flatMap((st) => { const o = overAt.get(st.v); return o ? [{ t: st.t, over: Math.abs(dir[i][0] * o.dy - dir[i][1] * o.dx) < 1e-6 }] : [] }))
 
   // ---------- pièces : faces du graphe plan formé par les brins ----------
   const out: number[][] = snap.pts.map(() => []), heTo: number[] = [], heFrom: number[] = []
@@ -261,7 +268,7 @@ export function weave(segs: Seg[], keep: (x: number, y: number) => boolean = () 
   // Classes rangées de la plus grande pièce à la plus petite (c'est l'ordre des couleurs).
   const order = classes.map((_, i) => i).sort((x, y) => classes[y].aire - classes[x].aire), remap = new Map(order.map((o, i) => [o, i]))
   for (const f of faces) f.cls = remap.get(f.cls)!
-  return { crosses, conflicts, strands, faces, classes: order.map((o) => classes[o]) }
+  return { crosses, conflicts, strands, faces, classes: order.map((o) => classes[o]), passes, cont: Array.from(cont) }
 }
 
 const POLY = ['', '', '', 'Triangle', 'Quadrilatère', 'Pentagone', 'Hexagone', 'Heptagone', 'Octogone', 'Ennéagone', 'Décagone', 'Hendécagone', 'Dodécagone']

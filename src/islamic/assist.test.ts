@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { STATE_DEFAULTS, sanitiseState, sanitiseMuq, sanitiseCalli, sanitiseMotif, applyAssist, localAssist, ASSIST_SCHEMA } from './assist'
+import { STATE_DEFAULTS, sanitiseState, sanitiseMuq, sanitiseCalli, sanitiseMotif, sanitiseKufic, sanitisePanneau, applyAssist, localAssist, ASSIST_SCHEMA } from './assist'
 import { TILINGS } from './girih'
 import { muqarnas } from './muqarnas'
 
@@ -27,6 +27,12 @@ describe('bornage', () => {
     expect(c.police).toBe('Amiri'); expect(c.mosaique).toBe(16)
     expect(sanitiseCalli({ texte: '   ' }).texte).toBe('السلام')
   })
+  it('coufique : dents bornées par la hampe ; une trame incohérente ou piégée est oubliée', () => {
+    expect(sanitiseKufic({ hampe: 5, dent: 12, espace: 9, disposition: 'spirale', sym: '__proto__' })).toMatchObject({ hampe: 5, dent: 5, espace: 4, disposition: 'bloc', sym: 'aucune' })
+    expect(sanitiseKufic({ manuel: true, cols: 2, rows: 2, cells: '0110' })).toMatchObject({ manuel: true, cols: 2, rows: 2, cells: '0110' })
+    for (const bad of [{ manuel: true, cols: 2, rows: 2, cells: '011' }, { manuel: true, cols: 2, rows: 2, cells: '01x0' }, { manuel: true, cols: 1e9, rows: 1e9, cells: '1' }, { manuel: true, cols: 2, rows: 2, cells: 7 }]) expect(sanitiseKufic(bad)).toMatchObject({ manuel: false, cols: 0, rows: 0, cells: '' })
+    expect(sanitisePanneau({ noeud: 5 }).noeud).toBe(0.8); expect(sanitisePanneau({ noeud: -1 }).noeud).toBe(0); expect(sanitisePanneau({}).noeud).toBe(0.5)
+  })
   it('tout réglage borné donne une voûte fermée', () => {
     for (const raw of [{ cells: 0, tiers: 0, rayon: 0, hauteur: 0, paroi: 0 }, { cells: 1e9, tiers: 1e9, rayon: 1e9, hauteur: 1e9, longueur: 1e9, relief: 9, facette: 9 }]) for (const type of ['dome', 'demi', 'trompe', 'corniche']) {
       const m = muqarnas(sanitiseMuq({ ...raw, type, volume: 'bloc' }))
@@ -44,6 +50,13 @@ describe('réponse du modèle', () => {
     const a = applyAssist({ mode: 'motif', explication: '  Étoiles à dix.  ', conseil: 'Bande de 8 mm au moins.', motif: { tiling: 'decagones', angle: 54, bande: 500 }, panneau: { rendu: 'ajoure' }, intrus: 1 }, STATE_DEFAULTS)!
     expect(a.state.motif.tiling).toBe('decagones'); expect(a.state.motif.bande).toBe(60); expect(a.state.motif.module).toBe(STATE_DEFAULTS.motif.module)
     expect(a.explication).toBe('Étoiles à dix.'); expect(a.source).toBe('modele')
+  })
+  it('un nouveau texte ou des réglages de coufique recomposent la trame dessinée à la main', () => {
+    const prev = sanitiseState({ mode: 'calligraphie', calligraphie: { composition: 'trame' }, kufic: { manuel: true, cols: 2, rows: 2, cells: '0110' } })
+    expect(prev.kufic.manuel).toBe(true)
+    expect(applyAssist({ mode: 'calligraphie', explication: '', conseil: '', panneau: { palette: 'nuit' } }, prev)!.state.kufic.manuel).toBe(true)
+    expect(applyAssist({ mode: 'calligraphie', explication: '', conseil: '', calligraphie: { texte: 'نور' } }, prev)!.state.kufic.manuel).toBe(false)
+    expect(applyAssist({ mode: 'calligraphie', explication: '', conseil: '', kufic: { disposition: 'tournant', cells: '1111', manuel: true } }, prev)!.state.kufic).toMatchObject({ manuel: false, disposition: 'tournant' })
   })
   it('sans mode valable : refusée', () => {
     expect(applyAssist({ explication: 'x' }, STATE_DEFAULTS)).toBeNull(); expect(applyAssist('bonjour', STATE_DEFAULTS)).toBeNull()
@@ -65,6 +78,15 @@ describe('interprète local', () => {
   it('calligraphie : reprend le texte arabe et la composition', () => {
     const a = ask('écris « نور على نور » en cercle').state
     expect(a.mode).toBe('calligraphie'); expect(a.calligraphie.texte).toBe('نور على نور'); expect(a.calligraphie.composition).toBe('cercle')
+  })
+  it('coufique carré : la trame, sa disposition, et pas la mosaïque', () => {
+    const a = ask('« نور » en coufique carré tournant').state
+    expect(a.calligraphie.composition).toBe('trame'); expect(a.kufic.disposition).toBe('tournant'); expect(a.calligraphie.mosaique).toBe(0); expect(a.calligraphie.texte).toBe('نور')
+    expect(ask('un texte en mosaïque de briques').state.calligraphie.mosaique).toBe(40)
+  })
+  it('entrelacs en volume demandé ou refusé', () => {
+    expect(ask('des étoiles à 8 branches en nœud celtique, en relief').state.panneau).toMatchObject({ noeud: 0.6, rendu: 'relief' })
+    expect(ask('étoiles à 8 branches, bandes plates').state.panneau.noeud).toBe(0)
   })
   it('arabesque', () => {
     expect(ask('une frise de rinceaux dense').state).toMatchObject({ mode: 'arabesque', arabesque: { sym: 'frise', depth: 3 } })
