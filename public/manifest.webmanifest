@@ -1,7 +1,7 @@
 {
   "name": "DigiArt",
   "short_name": "DigiArt",
-  "description": "Ateliers d'art interactif en réalité augmentée : dessin, sculpture, poterie et musique, à la main, à la caméra ou au Leap Motion.",
+  "description": "Ateliers d'art interactif : projection et mapping, dessin dans l'espace, sculpture, poterie et musique, à la main, à la caméra ou au capteur.",
   "lang": "fr",
   "id": "/",
   "start_url": "/",
@@ -15,6 +15,7 @@
     { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
+    { "name": "Mapping", "description": "Organismes vivants et projection", "url": "/mapping" },
     { "name": "Lutherie d'air", "description": "Composer en dessinant ses instruments", "url": "/music" },
     { "name": "Esquisse spatiale", "description": "Dessin et modelage 3D en réalité augmentée", "url": "/spatial" },
     { "name": "Sketch AR 3D", "url": "/sketch" },

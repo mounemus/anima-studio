@@ -5,7 +5,6 @@
  * L'assistant propose des réglages d'après une description ou une image ; toute la géométrie est calculée ici.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
@@ -17,6 +16,7 @@ import { traceMask, outlines, reliefSolid, type Outline } from './trace'
 import { PALETTES, drawGirih, maskGirih, frame, svgGirih, svgOutlines, svgLines, dxf } from './draw'
 import { FONTS, loadFont, importFont, calligraphy } from './script'
 import { STATE_DEFAULTS, MODES, sanitiseState, localAssist, askAssist, type IslamicState, type Mode, type Rendu, type Composition } from './assist'
+import { AtelierMenu } from '../ui/ateliers'
 
 const ACCENT = '#e0b34a', KEY = 'digiart:islamic'
 const MODE_LABEL: Record<Mode, string> = { motif: 'Géométrie', arabesque: 'Arabesque', calligraphie: 'Calligraphie', muqarnas: 'Muqarnas' }
@@ -197,7 +197,7 @@ const load = (): IslamicState => { try { return sanitiseState(JSON.parse(localSt
 export function IslamicStudio() {
   const [st, setSt] = useState<IslamicState>(load)
   const [view, setView] = useState<'2d' | '3d'>('2d')
-  const [panelOpen, setPanelOpen] = useState(true)
+  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 700)   // sur téléphone, le panneau couvrirait la scène
   const [fontTick, setFontTick] = useState(0)
   const [fontNote, setFontNote] = useState('')
   const [extraFonts, setExtraFonts] = useState<string[]>([])
@@ -412,7 +412,7 @@ export function IslamicStudio() {
         <div style={{ position: 'absolute', top: 16, left: 16, width: 300, maxWidth: 'calc(100vw - 32px)', boxSizing: 'border-box', background: 'rgba(10,10,15,0.9)', padding: 16, borderRadius: 16, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.15)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', color: '#ccc' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <strong style={{ color: '#fff', fontSize: 15 }}>Art islamique</strong>
-            <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Link to="/" style={{ color: '#aaa', fontSize: 12, textDecoration: 'none' }}>← Studio</Link><button onClick={() => setPanelOpen(false)} aria-label="Replier le panneau" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></span>
+            <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><AtelierMenu /><button onClick={() => setPanelOpen(false)} aria-label="Replier le panneau" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></span>
           </div>
           <div role="tablist" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginBottom: 10 }}>
             {MODES.map((m) => <button key={m} role="tab" aria-selected={st.mode === m} onClick={() => setSt((s) => ({ ...s, mode: m }))} style={tab(st.mode === m)}>{MODE_LABEL[m]}</button>)}

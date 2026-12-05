@@ -15,7 +15,6 @@
  * Studio autonome. Route /sketch, protégée par FrontGate.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import * as THREE from 'three'
 import { pollHands, handClock, autoConnectLeap, isPinching } from '../senses/Leap'
 import { LeapToggle } from '../ui/LeapToggle'
@@ -25,6 +24,7 @@ import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import { ArcballControls } from 'three/examples/jsm/controls/ArcballControls.js'
+import { AtelierMenu } from '../ui/ateliers'
 
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm'
 // Gesture Recognizer = MediaPipe's on-device ML model that classifies hand gestures
@@ -335,7 +335,7 @@ export function SketchStudio() {
   const [layers, setLayers] = useState<{ id: string; name: string; visible: boolean }[]>([{ id: 'L1', name: 'Calque 1', visible: true }])
   const [activeLayer, setActiveLayer] = useState('L1')
   const [xform, setXform] = useState<null | 'translate' | 'rotate' | 'scale'>(null)
-  const [panelOpen, setPanelOpen] = useState(true)
+  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 700)   // sur téléphone, le panneau couvrirait la scène
   const [count, setCount] = useState(0)
   const [recording, setRecording] = useState(false)
   const recCtl = useRef<{ start: () => void; stop: () => void } | null>(null)
@@ -1044,7 +1044,7 @@ export function SketchStudio() {
         <div style={{ position: 'absolute', top: 16, left: 16, zIndex: 10, width: 300, background: 'rgba(10,10,15,0.86)', padding: 18, borderRadius: 16, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.15)', boxShadow: '0 10px 30px rgba(0,0,0,0.5)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', color: '#ccc' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
             <strong style={{ color: '#00f0ff', textTransform: 'uppercase', letterSpacing: 1, fontSize: 14 }}>Sketch AR 3D · Pro</strong>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Link to="/" style={{ color: '#aaa', fontSize: 12, textDecoration: 'none' }}>← Studio</Link><button onClick={() => setPanelOpen(false)} style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><AtelierMenu /><button onClick={() => setPanelOpen(false)} style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></div>
           </div>
           <div style={{ color: error ? '#ff6b6b' : '#7a7a85', fontSize: 11, marginBottom: 10, lineHeight: 1.3 }}>{error ?? status}</div>
           <div style={{ fontSize: 10, color: '#ffc800', marginBottom: 12, lineHeight: 1.35, background: 'rgba(255,200,0,0.08)', padding: 7, borderRadius: 6 }}>✊ <b>Poing</b> = orbite (bouge/zoom). 🖐 <b>Paume ouverte</b> (2ᵉ main) = menu radial : pousse la paume vers un secteur (couleur / pinceau / gomme) et maintiens.<br />🖱️/👆 <b>Sans caméra</b> : 1 doigt / clic gauche = <b>tracer</b> (ou gommer) · clic droit ou 2 doigts = <b>tourner + zoom</b>.</div>

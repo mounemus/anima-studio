@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Camera, Mic, Sun, Maximize2, MessageCircle, Video, ImageDown, Settings, Monitor, MonitorPlay, Music, ScanFace, Glasses, Clock, Sparkles, Aperture, PenTool, Disc3, Atom, Workflow, Shapes, Guitar, MonitorDown, Flower2, Radar, Hexagon } from 'lucide-react'
-import { useInstall } from './install'
+import { Camera, Mic, Sun, Maximize2, MessageCircle, Video, ImageDown, Monitor, MonitorPlay, Music, ScanFace, Glasses, Clock, Sparkles } from 'lucide-react'
+import { AtelierMenu } from './ateliers'
 import { startMood, stopMood, isMoodActive, triggerMoodReflect } from '../engine/MoodEngine'
-import { Link } from 'react-router-dom'
 import { listDisplays, openOutputWindow, type DisplayInfo } from '../lib/multiDisplay'
 import { startMIDI, stopMIDI } from '../senses/MIDI'
 import { useSceneStore } from '../store/sceneStore'
@@ -221,7 +220,6 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
     showToast(r.inputs.length > 0 ? `MIDI : ${r.inputs.join(', ')}` : 'MIDI prêt (aucun appareil connecté)')
   }
 
-  const install = useInstall()
   const toggleFs = () => {
     if (stageRef.current) enterFullscreen(stageRef.current)
   }
@@ -264,6 +262,7 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
   return (
     <>
       <div className="topbar">
+        <AtelierMenu />
         <div className="brand">
           <svg className="brand-icon" viewBox="0 0 64 64">
             <defs>
@@ -278,32 +277,32 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
             <circle cx="42" cy="34" r="6" fill="#fff" opacity=".6" />
             <circle cx="32" cy="44" r="3" fill="#fff" opacity=".8" />
           </svg>
-          DIGIART
+          <span className="lbl">MAPPING</span>
         </div>
 
-        <div className="topbar-group">
-          <button onClick={toggleHands} className={handsOn ? 'primary' : ''} title="Webcam + tracking main + corps">
-            <Camera size={14} /> Caméra
+        {/* Ce qui entre : les capteurs */}
+        <div className="topbar-group" role="group" aria-label="Capteurs">
+          <button onClick={toggleHands} className={handsOn ? 'primary' : ''} title="Caméra : image, suivi des mains et du corps" aria-pressed={handsOn}>
+            <Camera size={14} /> <span className="lbl">Caméra</span>
           </button>
           <LeapToggle compact />
           <KinectToggle />
-          <button onClick={toggleAudio} className={audioOn ? 'primary' : ''} title="Microphone (FFT)">
-            <Mic size={14} /> Micro
+          <button onClick={toggleAudio} className={audioOn ? 'primary' : ''} title="Microphone : le son fait réagir la scène" aria-pressed={audioOn}>
+            <Mic size={14} /> <span className="lbl">Micro</span>
           </button>
-          <button onClick={toggleLight} className={lightOn ? 'primary' : ''} title="Lumière ambiante (nécessite caméra)">
-            <Sun size={14} /> Lumière
+          <button onClick={toggleLight} className={lightOn ? 'primary' : ''} title="Lumière ambiante (demande la caméra)" aria-pressed={lightOn}>
+            <Sun size={14} /> <span className="lbl">Lumière</span>
           </button>
-          <button onClick={toggleMIDI} className={midiOn ? 'primary' : ''} title="Contrôleur MIDI (WebMIDI)">
-            <Music size={14} /> MIDI
+          <button onClick={toggleMIDI} className={midiOn ? 'primary' : ''} title="Contrôleur MIDI" aria-pressed={midiOn}>
+            <Music size={14} /> <span className="lbl">MIDI</span>
           </button>
         </div>
-        <div className="topbar-sep" />
-        <div className="topbar-group">
-          <button onClick={toggleAR} className={mirrorMode ? 'primary' : ''} title="Mode Miroir AR — webcam en fond, organismes par-dessus">
+        <div className="topbar-group" role="group" aria-label="Réalité augmentée">
+          <button onClick={toggleAR} className={mirrorMode ? 'primary' : ''} title="Miroir AR : la caméra en fond, les organismes par-dessus" aria-pressed={mirrorMode}>
             <ScanFace size={14} /> AR
           </button>
           {xrSupported && (
-            <button onClick={toggleXR} className={xrOn ? 'primary' : ''} title="WebXR — vraie réalité augmentée (mobile compatible)">
+            <button onClick={toggleXR} className={xrOn ? 'primary' : ''} title="WebXR : réalité augmentée sur téléphone ou casque" aria-pressed={xrOn}>
               <Glasses size={14} /> XR
             </button>
           )}
@@ -315,84 +314,60 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
           <span className={fpsClass}>{fps} fps</span>
           {' · '}
           {current?.organism.kind ?? '—'}
-          {' · '}
-          {current?.organism.values && 'count' in current.organism.values ? `${(current.organism.values as any).count} agents` : ''}
+          {current?.organism.values && 'count' in current.organism.values ? ` · ${(current.organism.values as any).count} agents` : ''}
         </span>
 
-        <MasterSound />
-        <button
-          onClick={toggleMood}
-          onDoubleClick={() => triggerMoodReflect()}
-          className={`ghost icon ${moodOn ? 'active' : ''}`}
-          title="Mood Engine — l'IA fait évoluer la scène en live (double-clic : réfléchir maintenant)"
-        ><Sparkles size={16} /></button>
-        <button onClick={onToggleTimeline} className={`ghost icon ${timelineOpen ? 'active' : ''}`} title="Timeline / Keyframes"><Clock size={16} /></button>
-        <button onClick={shot} className="ghost icon" title="Capture PNG"><ImageDown size={16} /></button>
-        <button onClick={toggleRec} className={`ghost icon ${recOn ? 'rec active' : 'rec'}`} title={recOn ? 'Arrêter l\'enregistrement' : 'Enregistrer vidéo (WebM + audio)'}>
-          <Video size={16} />
-        </button>
-        {recOn && (
-          <span style={{ fontSize: 11, fontFamily: 'var(--mono)', color: '#ff5a7a', display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Durée d'enregistrement">
-            <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#ff5a7a', display: 'inline-block', animation: 'pulse 1s infinite' }} />
-            {String(Math.floor(recSecs / 60)).padStart(2, '0')}:{String(recSecs % 60).padStart(2, '0')}
-          </span>
-        )}
-        <div style={{ position: 'relative' }}>
-          <button onClick={openDisplayMenu} className="ghost icon" title="Ouvrir la sortie sur un écran"><MonitorPlay size={16} /></button>
-          {showDisplayMenu && displays && (
-            <div className="display-menu">
-              <div className="display-menu-title">Écrans détectés</div>
-              {displays.map((d) => (
-                <button key={d.id} onClick={() => sendOutputTo(d)} className="display-item">
-                  <span style={{ fontWeight: 500 }}>{d.label}</span>
-                  <span style={{ fontSize: 10, color: 'var(--text-mute)' }}>
-                    {d.width}×{d.height} {d.isPrimary ? '· principal' : ''} {d.isInternal ? '' : '· externe'}
-                  </span>
-                </button>
-              ))}
-              <div className="display-menu-hint">
-                Note : Chrome demande la permission "Gestion des fenêtres" pour détecter les écrans externes.
-              </div>
-            </div>
+        {/* Ce qui accompagne la scène : son, IA, animation */}
+        <div className="topbar-tools" role="group" aria-label="Scène">
+          <MasterSound />
+          <button
+            onClick={toggleMood}
+            onDoubleClick={() => triggerMoodReflect()}
+            className={`ghost icon ${moodOn ? 'active' : ''}`}
+            title="Humeur : l'IA fait évoluer la scène en direct (double-clic : réfléchir maintenant)"
+          ><Sparkles size={16} /></button>
+          <button onClick={onToggleAI} className="ghost icon hide-phone" title="Compagnon IA"><MessageCircle size={16} /></button>
+          <button onClick={onToggleTimeline} className={`ghost icon ${timelineOpen ? 'active' : ''}`} title="Ligne de temps et images clés"><Clock size={16} /></button>
+        </div>
+        <div className="topbar-sep" />
+        {/* Ce qu'on garde : image et vidéo */}
+        <div className="topbar-tools" role="group" aria-label="Capture">
+          <button onClick={shot} className="ghost icon" title="Capture PNG"><ImageDown size={16} /></button>
+          <button onClick={toggleRec} className={`ghost icon ${recOn ? 'rec active' : 'rec'}`} title={recOn ? 'Arrêter l\'enregistrement' : 'Enregistrer une vidéo (WebM, avec le son)'}>
+            <Video size={16} />
+          </button>
+          {recOn && (
+            <span style={{ fontSize: 11, fontFamily: 'var(--mono)', color: '#ff5a7a', display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Durée d'enregistrement">
+              <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#ff5a7a', display: 'inline-block', animation: 'pulse 1s infinite' }} />
+              {String(Math.floor(recSecs / 60)).padStart(2, '0')}:{String(recSecs % 60).padStart(2, '0')}
+            </span>
           )}
         </div>
-        <button onClick={onToggleOutput} className={`ghost icon ${outputMode ? 'active' : ''}`} title="Mode SORTIE (F) — cache l'UI"><Monitor size={16} /></button>
-        <button onClick={toggleFs} className="ghost icon" title="Plein écran"><Maximize2 size={16} /></button>
-        {install && <button onClick={install} className="ghost icon" title="Installer DigiArt sur cet ordinateur (fenêtre à part, icône dans le menu Démarrer)"><MonitorDown size={16} /></button>}
-        <button onClick={onToggleAI} className="ghost icon" title="Compagnon IA"><MessageCircle size={16} /></button>
-        <Link to="/mandala" title="Mandala Studio AR — dessin kaléidoscopique par les mains" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><Aperture size={16} /></button>
-        </Link>
-        <Link to="/sketch" title="Sketch AR 3D — dessin 3D dans l'espace aux doigts (Gravity Sketch / Sketchar)" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><PenTool size={16} /></button>
-        </Link>
-        <Link to="/spatial" title="Esquisse spatiale — dessin et modelage 3D en réalité augmentée, au Leap Motion ou à la caméra" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><Shapes size={16} /></button>
-        </Link>
-        <Link to="/music" title="Lutherie d'air — composer en dessinant cordes, tambours et clochettes dans l'image de la caméra" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><Guitar size={16} /></button>
-        </Link>
-        <Link to="/pottery" title="Poterie — tour de potier, argile tournée aux deux mains" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><Disc3 size={16} /></button>
-        </Link>
-        <Link to="/sculpt" title="Sculpture générative — métamorphoses itérées façon XenoDream, pilotées aux mains" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><Atom size={16} /></button>
-        </Link>
-        <Link to="/morpho" title="Morphogenesis Studio — atelier 3D génératif nodal (SDF, TPMS, Voronoï, marching cubes)" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><Workflow size={16} /></button>
-        </Link>
-        <Link to="/kinetic" title="Sculptures cinétiques — fleurs et vagues mécaniques à imprimer : mécanisme, simulation, dossier de fabrication" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><Flower2 size={16} /></button>
-        </Link>
-        <Link to="/kinect" title="Atelier Kinect — nuage de points 3D, squelettes, masque de présence pour le mapping, scan 3D" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><Radar size={16} /></button>
-        </Link>
-        <Link to="/islamic" title="Art islamique — motifs géométriques, arabesques, calligraphie et muqarnas, à plat et en volume, avec mesures et fichiers de fabrication" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><Hexagon size={16} /></button>
-        </Link>
-        <Link to="/admin" title="Administration" style={{ display: 'inline-flex' }}>
-          <button className="ghost icon"><Settings size={16} /></button>
-        </Link>
+        <div className="topbar-sep" />
+        {/* Ce qui sort : projecteur, sortie propre, plein écran */}
+        <div className="topbar-tools" role="group" aria-label="Sortie">
+          <div style={{ position: 'relative' }}>
+            <button onClick={openDisplayMenu} className="ghost icon" title="Envoyer la sortie sur un écran ou un projecteur"><MonitorPlay size={16} /></button>
+            {showDisplayMenu && displays && (
+              <div className="display-menu">
+                <div className="display-menu-title">Écrans détectés</div>
+                {displays.map((d) => (
+                  <button key={d.id} onClick={() => sendOutputTo(d)} className="display-item">
+                    <span style={{ fontWeight: 500 }}>{d.label}</span>
+                    <span style={{ fontSize: 10, color: 'var(--text-mute)' }}>
+                      {d.width}×{d.height} {d.isPrimary ? '· principal' : ''} {d.isInternal ? '' : '· externe'}
+                    </span>
+                  </button>
+                ))}
+                <div className="display-menu-hint">
+                  Note : Chrome demande la permission « Gestion des fenêtres » pour détecter les écrans externes.
+                </div>
+              </div>
+            )}
+          </div>
+          <button onClick={onToggleOutput} className={`ghost icon ${outputMode ? 'active' : ''}`} title="Mode sortie (F) : cache l'interface"><Monitor size={16} /></button>
+          <button onClick={toggleFs} className="ghost icon" title="Plein écran"><Maximize2 size={16} /></button>
+        </div>
       </div>
       {toast && <div className={`toast ${toast.err ? 'error' : ''}`}>{toast.msg}</div>}
     </>

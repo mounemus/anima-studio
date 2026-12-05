@@ -2,7 +2,7 @@
  * Window Management API — opens a dedicated output window on a chosen display.
  * Falls back to a new window on the primary display when the API is unavailable.
  *
- * The output window navigates to `/?output=1` which the app interprets as
+ * The output window navigates to `/mapping?output=1` which the app interprets as
  * "render only, no UI" (re-uses existing output mode).
  */
 
@@ -78,7 +78,7 @@ export function openOutputWindow(display: DisplayInfo): Window | null {
     'status=no',
     'location=no',
   ].join(',')
-  outputWin = window.open(`/?output=1&display=${display.id}`, 'anima-output', features)
+  outputWin = window.open(`/mapping?output=1&display=${display.id}`, 'anima-output', features)
   // try to enter fullscreen on the new window once it loads
   if (outputWin) {
     setTimeout(() => {

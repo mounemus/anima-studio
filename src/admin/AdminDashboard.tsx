@@ -52,7 +52,7 @@ export function AdminDashboard({ email, onLogout }: { email: string; onLogout: (
   return (
     <div className="admin-shell" style={{ alignItems: 'flex-start', paddingTop: 40 }}>
       <div style={{ position: 'absolute', top: 16, left: 16, display: 'flex', gap: 8 }}>
-        <button className="ghost" onClick={() => nav('/')}><ArrowLeft size={14} /> Studio</button>
+        <button className="ghost" onClick={() => nav('/')}><ArrowLeft size={14} /> Accueil</button>
       </div>
       <div style={{ position: 'absolute', top: 16, right: 16, display: 'flex', gap: 8, alignItems: 'center' }}>
         <span style={{ fontSize: 12, color: 'var(--text-dim)' }}>connecté : <strong style={{ color: 'var(--text)' }}>{email}</strong></span>

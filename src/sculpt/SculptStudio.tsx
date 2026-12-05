@@ -31,6 +31,7 @@ import { importFile, geomToData, dataToGeom, IMPORT_ACCEPT, type MeshData } from
 import { takeScan } from '../kinect/handoff'
 import { type FinishStats } from './finish'
 import { makeProject, saveProject, loadProject, listProjects, deleteProject, projectToBlob, projectFromFile, type SculptProject, type ProjectMeta } from './project'
+import { AtelierMenu } from '../ui/ateliers'
 
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm'
 const GESTURE_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task'
@@ -347,7 +348,7 @@ export function SculptStudio() {
   const [material, setMaterial] = useState<MatKind>(FIRST.look.material as MatKind)
   const [showSkeleton, setShowSkeleton] = useState(true)
   const [bgMode, setBgMode] = useState<'webcam' | 'black' | 'studio'>('studio')
-  const [panelOpen, setPanelOpen] = useState(true)
+  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 700)   // sur téléphone, le panneau couvrirait la scène
   const [tab, setTab] = useState<OrgTab>('idee')                 // onglet du mode Générative
   const [pop, setPop] = useState<null | 'proj' | 'leap'>(null)   // fenêtre volante ouverte
   const [vw, setVw] = useState(() => window.innerWidth)
@@ -1024,7 +1025,7 @@ export function SculptStudio() {
           <div style={{ padding: '14px 16px 0' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
               <strong style={{ color: '#ff8c3c', textTransform: 'uppercase', letterSpacing: 1, fontSize: 14 }}>🗿 Sculpture</strong>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Link to="/" style={{ color: '#aaa', fontSize: 12, textDecoration: 'none' }}>← Studio</Link><button onClick={() => setPanelOpen(false)} title="Replier les réglages" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><AtelierMenu /><button onClick={() => setPanelOpen(false)} title="Replier les réglages" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></div>
             </div>
             <div role="status" style={{ color: error ? '#ff6b6b' : '#9a8a78', fontSize: 11, marginBottom: 6, lineHeight: 1.3 }}>{error ?? status}</div>
             {mode === 'organic' && <>

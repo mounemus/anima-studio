@@ -9,7 +9,6 @@
  * Route /morpho, protégée par FrontGate.
  */
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
-import { Link } from 'react-router-dom'
 import * as THREE from 'three'
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js'
@@ -21,6 +20,7 @@ import { analyze, repair, type MeshStats } from './mesh'
 import { PRESETS } from './presets'
 import { textToGraph, llmToGraph, applyCommand, QUICK_COMMANDS, EXAMPLE_PROMPTS, type Built } from './assistant'
 import { importFile, IMPORT_ACCEPT } from './imports'
+import { AtelierMenu } from '../ui/ateliers'
 
 const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
 type MatKind = 'clay' | 'matte' | 'chrome' | 'gloss' | 'translucent'
@@ -248,7 +248,8 @@ export function MorphogenesisStudio() {
   return (
     <div style={{ position: 'fixed', inset: 0, background: '#0c0e12', color: '#dfe3ea', fontFamily: 'system-ui', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Top bar */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 14px', borderBottom: '1px solid #20252f', background: '#0f1218' }}>
+      <div className="morpho-bar" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '8px 14px', borderBottom: '1px solid #20252f', background: '#0f1218' }}>
+        <AtelierMenu />
         <strong style={{ color: '#9fb4d6', letterSpacing: 1 }}>◇ MORPHOGENESIS</strong>
         <span style={{ fontSize: 11, color: '#6b7385' }}>Studio génératif</span>
         <div style={{ display: 'flex', gap: 4, marginLeft: 8 }}>
@@ -267,12 +268,11 @@ export function MorphogenesisStudio() {
         <button onClick={() => { exportRef.current = 'stl'; setGraph((g) => ({ ...g })) }} style={btn}>STL</button>
         <button onClick={() => { exportRef.current = 'glb'; setGraph((g) => ({ ...g })) }} style={btn}>GLB</button>
         <button onClick={() => { exportRef.current = 'obj'; setGraph((g) => ({ ...g })) }} style={btn}>OBJ</button>
-        <Link to="/" style={{ color: '#7a8296', fontSize: 12, textDecoration: 'none', marginLeft: 4 }}>← Studio</Link>
       </div>
 
-      <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+      <div className="morpho-body" style={{ flex: 1, display: 'flex', minHeight: 0 }}>
         {/* Left panel */}
-        <div style={{ width: 262, borderRight: '1px solid #20252f', padding: 12, overflowY: 'auto', background: '#0f1218' }}>
+        <div className="morpho-side" style={{ width: 262, borderRight: '1px solid #20252f', padding: 12, overflowY: 'auto', background: '#0f1218' }}>
           {/* Assistant IA texte → graphe */}
           <div style={{ background: 'linear-gradient(180deg,#171b26,#12151c)', border: '1px solid #2a2f52', borderRadius: 10, padding: 10, marginBottom: 14 }}>
             <div style={{ ...hdr, marginBottom: 6, color: '#a99cff' }}>✦ Assistant IA</div>
@@ -316,9 +316,9 @@ export function MorphogenesisStudio() {
         </div>
 
         {/* Center : viewport + node editor */}
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+        <div className="morpho-center" style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
           <div ref={mountRef} style={{ flex: mode === 'expert' ? '1 1 55%' : 1, minHeight: 0, position: 'relative' }}>
-            <div style={{ position: 'absolute', left: 10, bottom: 8, display: 'flex', gap: 6, zIndex: 2 }}>
+            <div style={{ position: 'absolute', left: 10, right: 10, bottom: 8, display: 'flex', flexWrap: 'wrap', gap: 6, zIndex: 2 }}>
               {MATERIALS.map((m) => <button key={m.kind} onClick={() => setMaterial(m.kind)} style={{ ...pill, ...(material === m.kind ? pillOn : {}) }}>{m.label}</button>)}
               <button onClick={() => setWireframe((v) => !v)} style={{ ...pill, ...(wireframe ? pillOn : {}) }}>▦ Fil</button>
             </div>
@@ -327,7 +327,7 @@ export function MorphogenesisStudio() {
         </div>
 
         {/* Right panel */}
-        <div style={{ width: 250, borderLeft: '1px solid #20252f', padding: 12, overflowY: 'auto', background: '#0f1218' }}>
+        <div className="morpho-side" style={{ width: 250, borderLeft: '1px solid #20252f', padding: 12, overflowY: 'auto', background: '#0f1218' }}>
           {selNode ? <>
             <div style={hdr}>{NODE_DEFS[selNode.type].title}</div>
             {NODE_DEFS[selNode.type].params.map((pr) => <ParamCtl key={pr.key} node={selNode} pr={pr} onChange={(v) => setNodeParam(selNode.id, pr.key, v)} />)}

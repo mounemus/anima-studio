@@ -15,12 +15,12 @@
  *    app-themed control panel, graceful camera-permission failure.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision'
 import { pollHands, handClock, autoConnectLeap } from '../senses/Leap'
 import { LeapToggle } from '../ui/LeapToggle'
 import { senseBus } from '../senses/SenseBus'
 import { startAudio } from '../senses/Audio'
+import { AtelierMenu } from '../ui/ateliers'
 
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm'
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'
@@ -67,7 +67,7 @@ export function MandalaStudio() {
   const [permanent, setPermanent] = useState(false)             // tracé non-éphémère (pour export propre)
   const [bgMode, setBgMode] = useState<'webcam' | 'black' | 'color'>('webcam')
   const [bgColor, setBgColor] = useState('#05060f')
-  const [panelOpen, setPanelOpen] = useState(true)
+  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 700)   // sur téléphone, le panneau couvrirait la scène
   const [status, setStatus] = useState('Initialisation de la caméra et du modèle…')
   const [error, setError] = useState<string | null>(null)
 
@@ -544,7 +544,7 @@ export function MandalaStudio() {
       {/* Collapsed: a single re-open button */}
       {!panelOpen && (
         <button onClick={() => setPanelOpen(true)} title="Ouvrir le panneau"
-          style={{ position: 'absolute', top: 16, left: 16, zIndex: 11, width: 'auto', padding: '8px 12px', ...selStyle, fontSize: 16 }}>☰</button>
+          style={{ position: 'absolute', top: 16, left: 16, zIndex: 11, ...selStyle, width: 'auto', padding: '8px 12px', fontSize: 16 }}>☰</button>
       )}
 
       {/* Control panel */}
@@ -558,7 +558,7 @@ export function MandalaStudio() {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
           <strong style={{ color: '#00f0ff', textTransform: 'uppercase', letterSpacing: 1, fontSize: 14 }}>Mandala Studio</strong>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <Link to="/" style={{ color: '#aaa', fontSize: 12, textDecoration: 'none' }}>← Studio</Link>
+            <AtelierMenu />
             <button onClick={() => setPanelOpen(false)} title="Réduire le panneau"
               style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16, padding: 0, lineHeight: 1 }}>«</button>
           </div>

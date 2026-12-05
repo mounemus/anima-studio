@@ -5,7 +5,7 @@
  * Les données viennent du pont local (`bridge/kinect/lancer.cmd`) par `link.ts`.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { giveScan } from './handoff'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
@@ -17,6 +17,7 @@ import { senseBus } from '../senses/SenseBus'
 import { BONES, SCAN_DEFAULTS, pointAt, present, meshFromDepth, depthStats, type DepthFrame, type ScanOpts, type MaskMode, type Mesh } from './core'
 import { refine, meshStats, RECIPE_DEFAULTS, type Recipe, type Holes } from './refine'
 import { askAdvice, localAdvice, type Advice } from './advice'
+import { AtelierMenu } from '../ui/ateliers'
 
 const ACCENT = '#35e0c8'
 const LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
@@ -71,7 +72,7 @@ export function KinectStudio() {
   const k = useKinect(), navigate = useNavigate()
   const { settings } = k, m = settings.mask
   const mountRef = useRef<HTMLDivElement>(null), insetRef = useRef<HTMLCanvasElement>(null), fusionRef = useRef<HTMLCanvasElement>(null)
-  const [panelOpen, setPanelOpen] = useState(true)
+  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 700)   // sur téléphone, le panneau couvrirait la scène
   const [mirror, setMirror] = useState(true)
   const [ptSize, setPtSize] = useState(2)
   const [tiltWant, setTiltWant] = useState<number | null>(null)
@@ -340,7 +341,7 @@ export function KinectStudio() {
         <div style={{ position: 'absolute', top: 16, left: 16, width: 300, maxWidth: 'calc(100vw - 32px)', boxSizing: 'border-box', background: 'rgba(10,10,15,0.88)', padding: 16, borderRadius: 16, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.15)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', color: '#ccc' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <strong style={{ color: '#fff', fontSize: 15 }}>Atelier Kinect</strong>
-            <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Link to="/" style={{ color: '#aaa', fontSize: 12, textDecoration: 'none' }}>← Studio</Link><button onClick={() => setPanelOpen(false)} aria-label="Replier le panneau" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></span>
+            <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><AtelierMenu /><button onClick={() => setPanelOpen(false)} aria-label="Replier le panneau" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></span>
           </div>
           <button onClick={() => (on || k.status === 'connecting' ? turnKinectOff() : connectKinect())} aria-pressed={on} style={{ ...btn, background: on ? ACCENT : btn.background, color: on ? '#000' : '#fff' }}>
             Kinect {on ? '— relié (couper)' : k.status === 'connecting' ? '— recherche… (annuler)' : '— relier'}

@@ -24,7 +24,7 @@ import { HandsOverlay } from './ui/HandsOverlay'
 import { SilhouetteOverlay } from './ui/SilhouetteOverlay'
 import { useSceneStore } from './store/sceneStore'
 import type { Engine } from './engine/Engine'
-import { Eye, AlertTriangle, Pipette } from 'lucide-react'
+import { Eye, AlertTriangle, Pipette, Layers, SlidersHorizontal, MessageCircle } from 'lucide-react'
 import { enterFullscreen } from './lib/recorder'
 import { isOutputWindow } from './lib/multiDisplay'
 import { pickColorAt, resetTracker, trackerStates } from './engine/ColorTracker'
@@ -36,6 +36,9 @@ export function App() {
   const dbError = useSceneStore((s) => s.dbError)
   const [aiOpen, setAiOpen] = useState(false)
   const [timelineOpen, setTimelineOpen] = useState(false)
+  // Sur téléphone, les scènes et les réglages sont des tiroirs ouverts depuis la barre du bas (sans effet sur grand écran).
+  const [sheet, setSheet] = useState<'left' | 'right' | null>(null)
+  const openSheet = (which: 'left' | 'right') => { setAiOpen(false); setSheet((x) => (x === which ? null : which)) }
   const isOutput = useMemo(() => isOutputWindow(), [])
   const [outputMode, setOutputMode] = useState(isOutput)
   const [mirrorMode, setMirrorMode] = useState(false)
@@ -180,11 +183,11 @@ export function App() {
   }
 
   return (
-    <div className={`app ${outputMode ? 'app--output' : ''} ${aiOpen && !outputMode ? 'app--ai' : ''}`}>
+    <div className={`app ${outputMode ? 'app--output' : ''} ${aiOpen && !outputMode ? 'app--ai' : ''} ${sheet ? `app--sheet-${sheet}` : ''}`}>
       <TopBar
         videoRef={videoRef}
         fpsRef={fpsRef}
-        onToggleAI={() => setAiOpen((x) => !x)}
+        onToggleAI={() => { setSheet(null); setAiOpen((x) => !x) }}
         onToggleOutput={() => setOutputMode((x) => !x)}
         outputMode={outputMode}
         onToggleMirror={() => setMirrorMode((x) => !x)}
@@ -250,6 +253,13 @@ export function App() {
       <ParamPanel />
       {!outputMode && aiOpen && <AIChat open={aiOpen} />}
       {!outputMode && <TimelinePanel open={timelineOpen} onClose={() => setTimelineOpen(false)} />}
+      {!outputMode && (
+        <nav className="mobile-dock" aria-label="Panneaux">
+          <button className={sheet === 'left' ? 'active' : ''} onClick={() => openSheet('left')} aria-pressed={sheet === 'left'}><Layers size={16} /> Scènes</button>
+          <button className={sheet === 'right' ? 'active' : ''} onClick={() => openSheet('right')} aria-pressed={sheet === 'right'}><SlidersHorizontal size={16} /> Réglages</button>
+          <button className={aiOpen ? 'active' : ''} onClick={() => { setSheet(null); setAiOpen((x) => !x) }} aria-pressed={aiOpen}><MessageCircle size={16} /> IA</button>
+        </nav>
+      )}
       {/*
         Tracking video : kept "displayed" (1×1 px off-screen, opacity 0) instead of display:none.
         Some browsers stall the MediaStream pipeline on display:none, which prevents the visible

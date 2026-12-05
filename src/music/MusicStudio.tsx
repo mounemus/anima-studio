@@ -13,12 +13,12 @@
  * Mains par la caméra ou par le Leap Motion ; la souris fait un doigt. Route /music.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { FilesetResolver, GestureRecognizer } from '@mediapipe/tasks-vision'
 import { pollHands, handClock, autoConnectLeap, isPinching, type HandFrame } from '../senses/Leap'
 import { LeapToggle } from '../ui/LeapToggle'
 import { Synth, TIMBRES, type Timbre } from './synth'
 import { SCALES, NOTE_NAMES, stringMidi, frets, frettedMidi, cross, nearest, sweep, sweepPoint, drumVoice, bellMidi, lengthFor, stepNote, midiToHz, noteName, type P2, type Fret } from './theory'
+import { AtelierMenu } from '../ui/ateliers'
 
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm'
 const GESTURE_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task'
@@ -547,7 +547,7 @@ export function MusicStudio() {
         <div style={{ position: 'absolute', top: 16, left: 16, zIndex: 10, width: 300, maxWidth: 'calc(100vw - 32px)', boxSizing: 'border-box', background: 'rgba(10,10,15,0.86)', padding: 16, borderRadius: 16, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.15)', boxShadow: '0 10px 30px rgba(0,0,0,0.5)', maxHeight: 'calc(100vh - 110px)', overflowY: 'auto', color: '#ccc' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
             <strong style={{ color: '#ffd200', textTransform: 'uppercase', letterSpacing: 1, fontSize: 14 }}>Lutherie d'air</strong>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Link to="/" style={{ color: '#aaa', fontSize: 12, textDecoration: 'none' }}>← Studio</Link><button onClick={() => setPanelOpen(false)} aria-label="Replier le panneau" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><AtelierMenu /><button onClick={() => setPanelOpen(false)} aria-label="Replier le panneau" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></div>
           </div>
           <div role="status" style={{ color: '#8d8d99', fontSize: 11, marginBottom: 8, lineHeight: 1.35 }}>{status}</div>
           {error && <div role="alert" style={{ color: '#ff6b6b', fontSize: 11, marginBottom: 8, lineHeight: 1.35 }}>{error}</div>}

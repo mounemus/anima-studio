@@ -4,11 +4,11 @@
  * La liaison est directe entre les deux appareils, après un code à six chiffres affiché sur le PC.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { joinLink, resumeLink, type Link as Wire, type LinkState } from './link'
 import { parseHello, parseView, padRect, padToView, moveCursor, MAX_VIEWS, type Hello, type Msg } from './protocol'
 import { devicePose, twoFinger, steerDelta, penRubber } from '../spatial/tablet'
 import { codeFromSearch } from './Qr'
+import { AtelierMenu } from '../ui/ateliers'
 
 type Mode = 'tablet' | 'mouse' | 'pad'
 type Hold = '' | 'draw' | 'orbit'
@@ -338,7 +338,7 @@ export function RemotePage() {
           {state === 'waiting' ? 'Liaison en cours…' : 'Relier au PC'}
         </button>
         <div role="status" style={{ minHeight: 20, fontSize: 13, color: '#ff8a8a', lineHeight: 1.4 }}>{note}</div>
-        <Link to="/" style={{ color: '#aaa', fontSize: 13, textDecoration: 'none' }}>← Studio</Link>
+        <AtelierMenu />
       </form>
     </div>
   )
