@@ -13,7 +13,7 @@ export const FAMILIES: { title: string; items: Atelier[] }[] = [
   { title: 'Scène et projection', items: [
     { path: '/mapping', name: 'Mapping', icon: Projector, color: '#00ffa3', desc: 'Organismes vivants, zones de projection, capteurs et sortie vers le projecteur' },
     { path: '/mandala', name: 'Mandala', icon: Aperture, color: '#ff7ad9', desc: 'Dessin kaléidoscopique tracé par les mains' },
-    { path: '/kinect', name: 'Kinect', icon: Radar, color: '#7ddc9a', desc: 'Nuage de points, squelettes, masque de présence et scan 3D' },
+    { path: '/kinect', name: 'Acquisition 3D', icon: Radar, color: '#7ddc9a', desc: 'Kinect et téléphone : nuage de points, squelettes, masque de présence, scan 3D et photogrammétrie' },
   ] },
   { title: 'Dessin dans l’espace', items: [
     { path: '/spatial', name: 'Esquisse spatiale', icon: Shapes, color: '#00d4ff', desc: 'Dessin et modelage 3D aux mains, au stylet ou à la télécommande' },

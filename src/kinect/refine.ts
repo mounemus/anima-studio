@@ -22,7 +22,7 @@ const KEY = 67108864   // 2^26 : assez pour tout maillage reçu, et une arête t
 const tris = (m: Mesh) => m.indices.length / 3
 
 /** Garde les triangles marqués et les seuls sommets qu'ils utilisent. */
-function compact(m: Mesh, keep: Uint8Array): Mesh {
+export function compact(m: Mesh, keep: Uint8Array): Mesh {
   const remap = new Int32Array(m.positions.length / 3).fill(-1)
   const pos: number[] = [], col: number[] = [], idx: number[] = []
   for (let t = 0; t < keep.length; t++) {
@@ -200,11 +200,13 @@ export function decimate(m: Mesh, target: number): Mesh {
 /**
  * Retire le support : cherche le plan qui porte le plus de sommets (table, sol, mur), puis enlève ce plan
  * et tout ce qui est de l'autre côté que l'objet. Sans plan net (moins de 12 % des sommets), ne touche à rien.
+ * `tolerance` : épaisseur prise pour le plan, dans l'unité du maillage ; par défaut celle d'un scan au Kinect
+ * (4 mm, ou 0,8 % de la diagonale), trop large pour une photogrammétrie, bien plus fine.
  */
-export function removeSupport(m: Mesh, seed = 1): Mesh {
+export function removeSupport(m: Mesh, seed = 1, tolerance?: number): Mesh {
   const p = m.positions, nv = p.length / 3
   if (nv < 50) return m
-  const { lo, hi } = bounds(m), tol = Math.max(0.004, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.008)
+  const { lo, hi } = bounds(m), tol = tolerance ?? Math.max(0.004, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.008)
   let s = seed >>> 0
   const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296 }
   const stride = Math.max(1, Math.floor(nv / 8000))

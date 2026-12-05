@@ -1,6 +1,6 @@
 /**
  * Kinect — passage d'un scan à un autre atelier sans passer par un fichier sur le disque.
- * L'atelier Kinect dépose le scan ici puis ouvre l'autre atelier, qui le prend à son ouverture.
+ * L'atelier Acquisition 3D dépose le scan ici puis ouvre l'autre atelier, qui le prend à son ouverture.
  * La navigation se fait dans la même page (pas de rechargement), donc une simple variable suffit.
  */
 let waiting: File | null = null

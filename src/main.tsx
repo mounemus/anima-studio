@@ -28,6 +28,7 @@ const Remote = page(() => import('./remote/RemotePage').then((m) => m.RemotePage
 const Morpho = page(() => import('./morpho/MorphogenesisStudio').then((m) => m.MorphogenesisStudio))
 const Kinetic = page(() => import('./kinetic/KineticStudio').then((m) => m.KineticStudio))
 const Kinect = page(() => import('./kinect/KinectStudio').then((m) => m.KinectStudio))
+const Capture = page(() => import('./kinect/CapturePage').then((m) => m.CapturePage))
 const Islamic = page(() => import('./islamic/IslamicStudio').then((m) => m.IslamicStudio))
 const Admin = page(() => import('./admin/AdminPage').then((m) => m.AdminPage))
 
@@ -53,6 +54,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/morpho" element={gated(Morpho)} />
             <Route path="/kinetic" element={gated(Kinetic)} />
             <Route path="/kinect" element={gated(Kinect)} />
+            <Route path="/capture" element={gated(Capture)} />
             <Route path="/islamic" element={gated(Islamic)} />
             <Route path="/admin" element={<Admin />} />
             <Route path="*" element={<Navigate to="/" replace />} />

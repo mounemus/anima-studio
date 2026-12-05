@@ -1,8 +1,9 @@
 /**
- * Atelier Kinect (`/kinect`) — le Kinect de Xbox 360 comme capteur de DigiArt :
- * nuage de points 3D en direct, squelettes, masque de présence pour le mapping (réglé ici,
- * utilisé par le studio principal), scan 3D d'une vue (relief) exporté en PLY, STL ou GLB.
- * Les données viennent du pont local (`bridge/kinect/lancer.cmd`) par `link.ts`.
+ * Atelier « Acquisition 3D » (`/kinect`, ex-atelier Kinect) — faire entrer le réel dans DigiArt.
+ * Par le Kinect de Xbox 360 : nuage de points 3D en direct, squelettes, masque de présence pour le mapping (réglé
+ * ici, utilisé par le studio principal), scan 3D d'une vue ou autour d'un objet. Par le téléphone : photogrammétrie
+ * (`PhotoScan.tsx`, page `/capture`). Les scans s'exportent en PLY, STL ou GLB.
+ * Le Kinect arrive par le pont local `bridge/kinect/lancer.cmd` (`link.ts`), la photogrammétrie par `bridge/photo/lancer.cmd`.
  */
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -18,6 +19,7 @@ import { BONES, SCAN_DEFAULTS, pointAt, present, meshFromDepth, depthStats, type
 import { refine, meshStats, RECIPE_DEFAULTS, type Recipe, type Holes } from './refine'
 import { askAdvice, localAdvice, type Advice } from './advice'
 import { AtelierMenu } from '../ui/ateliers'
+import { PhotoScan } from './PhotoScan'
 
 const ACCENT = '#35e0c8'
 const LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
@@ -33,7 +35,7 @@ export function KinectToggle() {
   const on = status === 'on'
   return (
     <button onClick={() => (on || status === 'connecting' ? turnKinectOff() : connectKinect())} className={on ? 'primary' : ''}
-      title={message || 'Kinect : posture et masque de présence par le capteur de profondeur (marche dans le noir). Réglages dans l\'atelier Kinect.'}>
+      title={message || 'Kinect : posture et masque de présence par le capteur de profondeur (marche dans le noir). Réglages dans l\'atelier Acquisition 3D.'}>
       Kinect{sim && on ? ' (simulé)' : ''}{status === 'error' && <span style={{ color: '#ff6b6b', marginLeft: 4 }} aria-label="erreur">!</span>}
     </button>
   )
@@ -43,7 +45,7 @@ function save(data: BlobPart, ext: string) {
   const d = new Date(), p = (n: number) => String(n).padStart(2, '0')
   const a = document.createElement('a')
   a.href = URL.createObjectURL(new Blob([data]))
-  a.download = `kinect-scan-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.${ext}`
+  a.download = `scan-3d-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.${ext}`
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 2000)
 }
@@ -83,12 +85,13 @@ export function KinectStudio() {
   const [note, setNote] = useState('')
   const [stats, setStats] = useState({ fps: 0, valid: 0, near: 0, people: [] as string[] })
   const [scanInfo, setScanInfo] = useState('')
-  const [around, setAround] = useState(false)   // scan autour d'un objet (capteur à la main) ou d'une seule vue (capteur posé)
+  const [mode, setMode] = useState<'vue' | 'autour' | 'photo'>('vue')   // une vue (Kinect posé), autour d'un objet (Kinect à la main), photos du téléphone
+  const around = mode === 'autour'
   const [cube, setCube] = useState({ size: 1.5, vox: 384, dist: 1.3 })
   const [meshStep, setMeshStep] = useState(1)
   const live = useRef({ mirror, ptSize, scan, showScan })
   live.current = { mirror, ptSize, scan, showScan }
-  const three = useRef<{ mesh: THREE.Mesh; cloud: THREE.Points; shot: () => string } | null>(null)
+  const three = useRef<{ mesh: THREE.Mesh; cloud: THREE.Points; shot: () => string; look: () => void } | null>(null)
   const raw = useRef<{ mesh: Mesh; around: boolean } | null>(null)   // le scan tel qu'il est sorti, avant finition
   const [recipe, setRecipe] = useState<Recipe>(RECIPE_DEFAULTS)
   const [advice, setAdvice] = useState<Advice | null>(null)
@@ -143,7 +146,15 @@ export function KinectStudio() {
       c.getContext('2d')!.drawImage(src, 0, 0, c.width, c.height)
       return c.toDataURL('image/jpeg', 0.85).split(',')[1] ?? ''
     }
-    three.current = { mesh, cloud, shot }
+    // Cadre la vue sur le scan affiché (un scan par photos n'est pas là où le Kinect regarde).
+    const look = () => {
+      mesh.geometry.computeBoundingSphere()
+      const s = mesh.geometry.boundingSphere
+      if (!s || !(s.radius > 0)) return
+      const c = world.localToWorld(s.center.clone()), d = Math.max(0.25, s.radius * 2.8)
+      controls.target.copy(c); camera.position.set(c.x, c.y + d * 0.25, c.z + d)
+    }
+    three.current = { mesh, cloud, shot, look }
 
     const g2 = inset.getContext('2d')!
     let img = g2.createImageData(320, 240)
@@ -291,6 +302,13 @@ export function KinectStudio() {
   }
   const backToRaw = () => { const src = raw.current; if (src) { show(src.mesh, '', false); setRefined('') } }
 
+  /** Un scan par photogrammétrie, déjà redressé et à l'échelle : montré tel qu'il est (pas en miroir), vue cadrée sur lui. */
+  const fromPhotos = (r: Mesh) => {
+    setSnap(null); setMirror(false); live.current.mirror = false
+    show(r, "Rien autour du point visé : agrandir « Garder autour du point visé ».", 'autour'); setShowScan(true)
+    requestAnimationFrame(() => requestAnimationFrame(() => three.current?.look()))   // après que la vue a quitté le miroir
+  }
+
   const capture = async () => {
     setBusy(true); setNote('Capture : ne pas bouger…')
     const f = await requestSnap(15)
@@ -340,14 +358,14 @@ export function KinectStudio() {
       {panelOpen && (
         <div style={{ position: 'absolute', top: 16, left: 16, width: 300, maxWidth: 'calc(100vw - 32px)', boxSizing: 'border-box', background: 'rgba(10,10,15,0.88)', padding: 16, borderRadius: 16, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.15)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', color: '#ccc' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <strong style={{ color: '#fff', fontSize: 15 }}>Atelier Kinect</strong>
+            <strong style={{ color: '#fff', fontSize: 15 }}>Acquisition 3D</strong>
             <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><AtelierMenu /><button onClick={() => setPanelOpen(false)} aria-label="Replier le panneau" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></span>
           </div>
           <button onClick={() => (on || k.status === 'connecting' ? turnKinectOff() : connectKinect())} aria-pressed={on} style={{ ...btn, background: on ? ACCENT : btn.background, color: on ? '#000' : '#fff' }}>
             Kinect {on ? '— relié (couper)' : k.status === 'connecting' ? '— recherche… (annuler)' : '— relier'}
           </button>
           {k.message && <div role="status" style={{ ...hint, color: k.status === 'error' || on ? '#ffb86b' : '#9a9aa5' }}>{k.message}</div>}
-          {!on && <p style={hint}>Sur ce PC, lancer d'abord le pont : double-clic sur <code>bridge\kinect\lancer.cmd</code> dans le dossier de DigiArt (ajouter <code>--sim</code> pour un capteur simulé).</p>}
+          {!on && <p style={hint}>Pour le Kinect : sur ce PC, lancer d'abord le pont : double-clic sur <code>bridge\kinect\lancer.cmd</code> dans le dossier de DigiArt (ajouter <code>--sim</code> pour un capteur simulé).</p>}
           {seeing && <div style={{ ...hint, color: '#7ddc9a' }}>{stats.fps} images/s · {stats.valid} % de points lus · au plus près {(stats.near / 1000).toFixed(2)} m
             {stats.people.map((p) => <div key={p}>{p}</div>)}{!stats.people.length && <div style={{ color: '#9a9aa5' }}>Personne en vue (se tenir entre 1 et 4 m, corps entier visible).</div>}</div>}
           {note && <div role="status" style={{ ...hint, color: '#ffd200' }}>{note}</div>}
@@ -394,10 +412,13 @@ export function KinectStudio() {
 
           <Section title="Scan 3D">
             <div style={{ display: 'flex', gap: 6, margin: '8px 0' }}>
-              <button onClick={() => setAround(false)} aria-pressed={!around} disabled={k.fusion.on} style={{ ...btn, background: around ? btn.background : ACCENT, color: around ? '#fff' : '#000' }}>Une vue</button>
-              <button onClick={() => setAround(true)} aria-pressed={around} style={{ ...btn, background: around ? ACCENT : btn.background, color: around ? '#000' : '#fff' }}>Autour d'un objet</button>
+              {([['vue', 'Une vue', 'Kinect posé : une vue en relief'], ['autour', 'Autour', "Kinect à la main : autour d'un objet"], ['photo', 'Téléphone', 'Photogrammétrie : des photos prises au téléphone']] as const).map(([id, label, title]) => (
+                <button key={id} onClick={() => setMode(id)} aria-pressed={mode === id} title={title} disabled={k.fusion.on && id !== 'autour'} style={{ ...btn, padding: '8px 4px', fontSize: 12, background: mode === id ? ACCENT : btn.background, color: mode === id ? '#000' : '#fff' }}>{label}</button>
+              ))}
             </div>
-            {around ? <>
+            {/* toujours monté : les photos reçues et la liaison du téléphone survivent à un changement de mode */}
+            <div style={{ display: mode === 'photo' ? 'block' : 'none' }}><PhotoScan ui={{ btn, hint, accent: ACCENT, Slider, Check }} onMesh={fromPhotos} /></div>
+            {mode === 'photo' ? null : around ? <>
               <p style={hint}>Kinect tenu à la main. Viser l'objet à la distance réglée, démarrer, puis tourner lentement autour de lui en le gardant au centre de l'image. L'objet et son support ne doivent pas bouger. Le résultat est un objet en volume, vu de tous les côtés où le capteur est passé.</p>
               <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Ce qu'on scanne
                 <select value={cube.size} disabled={k.fusion.on} onChange={(e) => { const c = CUBES.find((q) => q.size === Number(e.target.value))!; setCube({ ...cube, size: c.size, dist: c.dist }) }} style={{ ...btn, fontWeight: 400, marginTop: 3 }}>

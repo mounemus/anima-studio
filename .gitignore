@@ -38,3 +38,6 @@ video/
 # Pont Kinect : binaire recompilé à chaque lancement
 bridge/kinect/*.exe
 bridge/kinect/*.dll
+
+# Pont de photogrammétrie : COLMAP se télécharge à part, dans ce dossier
+bridge/photo/colmap/

@@ -7,9 +7,10 @@
  */
 
 export type LinkState = 'waiting' | 'on' | 'off'
-export interface Link { send(m: object): void; close(): void }
+/** `sendBin` : un bloc d'octets (une photo), par la liaison directe ou le relais seulement ; `false` s'il n'a pas pu partir en entier. */
+export interface Link { send(m: object): void; close(): void; sendBin?(buf: ArrayBuffer): Promise<boolean> }
 /** `onVideo` : côté tablette, l'image de la scène du PC arrive en vidéo (liaison directe ou relais seulement). */
-interface Handlers { onState(s: LinkState, note?: string): void; onMsg(raw: string): void; onVideo?(stream: MediaStream): void }
+interface Handlers { onState(s: LinkState, note?: string): void; onMsg(raw: string): void; onVideo?(stream: MediaStream): void; onBin?(buf: ArrayBuffer): void }
 
 /** Une seule série d'adresses pour les messages et la vidéo : l'offre reste courte. */
 const peer = (config: RTCConfiguration) => new RTCPeerConnection({ ...config, bundlePolicy: 'max-bundle' })
@@ -214,9 +215,10 @@ function wire(pc: RTCPeerConnection, h: Handlers, me: Side) {
   const up = () => { if (!dead && !on) { on = true; h.onState('on') } }   // par le direct ou par le serveur, le premier prêt
   const attach = (c: RTCDataChannel) => {
     ch = c
+    c.binaryType = 'arraybuffer'
     c.onopen = up
     c.onclose = () => { if (via?.ready()) ch = null; else close('Liaison coupée.') }   // le serveur relaie encore : il dira si l'autre est parti
-    c.onmessage = (e) => { if (typeof e.data === 'string') h.onMsg(e.data) }
+    c.onmessage = (e) => { if (typeof e.data === 'string') h.onMsg(e.data); else h.onBin?.(e.data) }
   }
   /** Côté PC : la scène part en vidéo sur la liaison. Réglée pour un dessin : netteté d'abord, 1280 px de large au
    *  plus, 2,5 Mbit/s au plus (un relais Cloudflare en laisse passer bien davantage). */
@@ -245,7 +247,19 @@ function wire(pc: RTCPeerConnection, h: Handlers, me: Side) {
     if (me === 'tel') remember(room)
     setTimeout(() => { if (!on) close(failed || advice(lan)) }, 25_000)
   }
-  const link: Link = { send: (m) => { const s = JSON.stringify(m); if (ch?.readyState === 'open') ch.send(s); else if (via?.ready()) via.send(s) }, close: () => close() }
+  /** Octets par morceaux de 60 ko, sans noyer le canal : on attend qu'il se vide au-delà de 1 Mo en file. */
+  const sendBin = async (buf: ArrayBuffer) => {
+    const c = ch
+    if (c?.readyState !== 'open') return false
+    try {
+      for (let o = 0; o < buf.byteLength; o += 60_000) {
+        while (c.bufferedAmount > 1 << 20) { await sleep(20); if (c.readyState !== 'open') return false }
+        c.send(buf.slice(o, o + 60_000))
+      }
+      return true
+    } catch { return false }
+  }
+  const link: Link = { send: (m) => { const s = JSON.stringify(m); if (ch?.readyState === 'open') ch.send(s); else if (via?.ready()) via.send(s) }, close: () => close(), sendBin }
   return { link, attach, close, backup, video, isDead: () => dead, isOn: () => on }
 }
 
