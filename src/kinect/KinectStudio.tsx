@@ -20,6 +20,7 @@ import { refine, meshStats, RECIPE_DEFAULTS, type Recipe, type Holes } from './r
 import { askAdvice, localAdvice, type Advice, type Origin } from './advice'
 import { AtelierMenu } from '../ui/ateliers'
 import { PhotoScan } from './PhotoScan'
+import { usePhone, viewNow, isPhone } from '../ui/phone'
 
 const ACCENT = '#35e0c8'
 const LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
@@ -63,9 +64,10 @@ const Check = ({ label, checked, onChange }: { label: string; checked: boolean; 
     <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} style={{ accentColor: ACCENT }} /> {label}
   </label>
 )
-const Section = ({ title, children, open = false }: { title: string; children: React.ReactNode; open?: boolean }) => (
-  <details open={open} style={{ borderTop: '1px solid rgba(255,255,255,0.12)', padding: '8px 0' }}>
-    <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: '#fff' }}>{title}</summary>
+/** `bare` : toujours ouverte et sans titre (affichage téléphone). Reste un `<details>` : son contenu n'est pas remonté. */
+const Section = ({ title, children, open = false, bare = false }: { title: string; children: React.ReactNode; open?: boolean; bare?: boolean }) => (
+  <details open={open || bare} style={bare ? undefined : { borderTop: '1px solid rgba(255,255,255,0.12)', padding: '8px 0' }}>
+    <summary style={{ display: bare ? 'none' : undefined, cursor: 'pointer', fontSize: 13, fontWeight: 600, color: '#fff' }}>{title}</summary>
     {children}
   </details>
 )
@@ -74,7 +76,12 @@ export function KinectStudio() {
   const k = useKinect(), navigate = useNavigate()
   const { settings } = k, m = settings.mask
   const mountRef = useRef<HTMLDivElement>(null), insetRef = useRef<HTMLCanvasElement>(null), fusionRef = useRef<HTMLCanvasElement>(null)
-  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 700 || hasPhotos())   // sur téléphone, le panneau couvrirait la scène ; sauf si des photos attendent
+  // Téléphone : reconnu au pointeur tactile, pas à la largeur (980 px en « version pour ordinateur »). L'atelier s'y
+  // réduit au scan par photos : la vue 3D en haut, le panneau en bas, grossi de `fit`. `full` rend l'atelier entier.
+  const { phone, touch, fit, wide } = usePhone()
+  const [full, setFull] = useState(false)
+  const compact = phone && !full
+  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 700 || hasPhotos() || isPhone(viewNow()))
   const [mirror, setMirror] = useState(true)
   const [ptSize, setPtSize] = useState(2)
   const [tiltWant, setTiltWant] = useState<number | null>(null)
@@ -85,13 +92,13 @@ export function KinectStudio() {
   const [note, setNote] = useState('')
   const [stats, setStats] = useState({ fps: 0, valid: 0, near: 0, people: [] as string[] })
   const [scanInfo, setScanInfo] = useState('')
-  const [mode, setMode] = useState<'vue' | 'autour' | 'photo'>(() => (hasPhotos() ? 'photo' : 'vue'))   // une vue (Kinect posé), autour d'un objet (Kinect à la main), photos du téléphone
+  const [mode, setMode] = useState<'vue' | 'autour' | 'photo'>(() => (hasPhotos() || viewNow().coarse ? 'photo' : 'vue'))   // une vue (Kinect posé), autour d'un objet (Kinect à la main), photos du téléphone
   const around = mode === 'autour'
   const [cube, setCube] = useState({ size: 1.5, vox: 384, dist: 1.3 })
   const [meshStep, setMeshStep] = useState(1)
-  const live = useRef({ mirror, ptSize, scan, showScan })
-  live.current = { mirror, ptSize, scan, showScan }
-  const three = useRef<{ mesh: THREE.Mesh; cloud: THREE.Points; shot: () => string; look: () => void } | null>(null)
+  const live = useRef({ mirror, ptSize, scan, showScan, compact })
+  live.current = { mirror, ptSize, scan, showScan, compact }
+  const three = useRef<{ mesh: THREE.Mesh; cloud: THREE.Points; shot: () => string; look: (keep?: boolean) => void } | null>(null)
   const [fromCapture] = useState(hasPhotos)   // arrivé de la page de prise de vue avec des photos : la section Scan 3D s'ouvre
   const raw = useRef<{ mesh: Mesh; around: boolean; origine?: Origin } | null>(null)   // le scan tel qu'il est sorti, avant finition
   const [recipe, setRecipe] = useState<Recipe>(RECIPE_DEFAULTS)
@@ -100,6 +107,9 @@ export function KinectStudio() {
   const [refined, setRefined] = useState('')
 
   useEffect(() => { autoConnectKinect() }, [])
+
+  // téléphone : replier ou rouvrir le panneau, ou coucher l'appareil, change la taille de la vue ; le sujet y est recadré
+  useEffect(() => { if (!compact) return; const t = setTimeout(() => three.current?.look(true), 80); return () => clearTimeout(t) }, [panelOpen, compact, wide])
 
   // ---------- scène 3D + image de profondeur, redessinées à chaque image reçue ----------
   useEffect(() => {
@@ -138,7 +148,8 @@ export function KinectStudio() {
     const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ color: 0xcfd6e6, roughness: 0.85, side: THREE.DoubleSide }))
     mesh.visible = false; world.add(mesh)
     // Le capteur lui-même : une petite barre à l'origine.
-    world.add(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.06), new THREE.MeshBasicMaterial({ color: 0x35e0c8, wireframe: true, transparent: true, opacity: 0.5 })))
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.06), new THREE.MeshBasicMaterial({ color: 0x35e0c8, wireframe: true, transparent: true, opacity: 0.5 }))
+    world.add(bar)
     // Ce que le modèle verra : la vue 3D telle qu'elle est affichée, réduite à 1024 px, en JPEG (base64 sans en-tête).
     const shot = () => {
       renderer.render(scene, camera)
@@ -148,12 +159,14 @@ export function KinectStudio() {
       return c.toDataURL('image/jpeg', 0.85).split(',')[1] ?? ''
     }
     // Cadre la vue sur le scan affiché (un scan par photos n'est pas là où le Kinect regarde).
-    const look = () => {
+    // `keep` : la vue a changé de taille, on garde le côté d'où l'on regardait. Vue étroite (téléphone debout) : on recule d'autant.
+    const look = (keep = false) => {
       mesh.geometry.computeBoundingSphere()
       const s = mesh.geometry.boundingSphere
       if (!s || !(s.radius > 0)) return
-      const c = world.localToWorld(s.center.clone()), d = Math.max(0.25, s.radius * 2.8)
-      controls.target.copy(c); camera.position.set(c.x, c.y + d * 0.25, c.z + d)
+      const c = world.localToWorld(s.center.clone()), d = Math.max(0.25, s.radius * 2.9 / Math.min(1, camera.aspect))
+      const dir = keep ? camera.position.clone().sub(controls.target).normalize() : new THREE.Vector3(0, 0.25, 1).normalize()
+      controls.target.copy(c); camera.position.copy(c).addScaledVector(dir, d)
     }
     three.current = { mesh, cloud, shot, look }
 
@@ -164,11 +177,12 @@ export function KinectStudio() {
     let seq = -1, frames = 0, statAt = performance.now(), raf = 0
 
     const resize = () => { const w = mount.clientWidth, h = mount.clientHeight; renderer.setSize(w, h); camera.aspect = w / Math.max(1, h); camera.updateProjectionMatrix() }
-    resize(); window.addEventListener('resize', resize)
+    resize(); const sized = new ResizeObserver(resize); sized.observe(mount)   // la vue change aussi de taille quand le panneau du téléphone se replie
 
     const draw = () => {
       raf = requestAnimationFrame(draw)
       const L = live.current, f = kinect.frame, v = kinectView()
+      bar.visible = !L.compact   // sans Kinect (téléphone), la barre du capteur ne veut rien dire
       world.scale.set(L.mirror ? 1 : -1, 1, -1)
       cloudMat.size = L.ptSize
       cloud.visible = bones.visible = !L.showScan; mesh.visible = L.showScan
@@ -240,7 +254,7 @@ export function KinectStudio() {
     draw()
     if (import.meta.env.DEV) (window as any).__kinect = { kinect, scene, camera, world, view: kinectView, mask: kinectMask, bus: senseBus }
     return () => {
-      cancelAnimationFrame(raf); window.removeEventListener('resize', resize)
+      cancelAnimationFrame(raf); sized.disconnect()
       controls.dispose(); renderer.dispose(); cloudGeo.dispose(); boneGeo.dispose(); mesh.geometry.dispose()
       mount.removeChild(renderer.domElement); three.current = null
     }
@@ -343,12 +357,25 @@ export function KinectStudio() {
   }
 
   const on = k.status === 'on', seeing = on && k.live
-  const btn: React.CSSProperties = { width: '100%', boxSizing: 'border-box', background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', padding: 8, borderRadius: 6, cursor: 'pointer', fontWeight: 600, fontSize: 13, justifyContent: 'center' }
-  const hint: React.CSSProperties = { fontSize: 11, lineHeight: 1.4, color: '#9a9aa5', margin: '6px 0' }
+  const btn: React.CSSProperties = { width: '100%', boxSizing: 'border-box', background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', padding: compact ? 12 : 8, borderRadius: compact ? 10 : 6, cursor: 'pointer', fontWeight: 600, fontSize: compact ? 14 : 13, justifyContent: 'center' }
+  const hint: React.CSSProperties = { fontSize: compact ? 12 : 11, lineHeight: 1.4, color: '#9a9aa5', margin: '6px 0' }
+  const zoom = fit * 1.12   // téléphone : grossissement du panneau
+  // téléphone : la vue 3D en haut et le panneau dessous ; appareil couché, la vue à gauche et le panneau à droite
+  const view: React.CSSProperties = wide ? { position: 'absolute', left: 0, top: 0, bottom: 0, width: panelOpen ? '45%' : '100%' } : { position: 'absolute', left: 0, right: 0, top: 0, height: panelOpen ? '40%' : '100%' }
+  const sheet: React.CSSProperties = wide ? { right: 0, top: 0, bottom: 0, width: '55%', borderLeft: '1px solid rgba(255,255,255,0.2)' } : { left: 0, right: 0, bottom: 0, height: '60%', borderTop: '1px solid rgba(255,255,255,0.2)', borderRadius: '18px 18px 0 0' }
+  /** Du téléphone, on scanne avec son appareil photo : la page de prise de vue, déjà réglée, puis retour ici avec les photos. */
+  const toCapture = (sujet: string, forme: string) => {
+    try { void (window as any).DeviceOrientationEvent?.requestPermission?.()?.catch?.(() => { /* refusé : photos sans orientation */ }) } catch { /* pas d'iPhone */ }
+    navigate('/capture', { state: { solo: true, sujet, forme } })
+  }
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: '#05060d', overflow: 'hidden', fontFamily: 'system-ui' }}>
-      <div ref={mountRef} style={{ position: 'absolute', inset: 0 }} />
+      <div ref={mountRef} style={compact ? view : { position: 'absolute', inset: 0 }} />
+      {compact && !scanInfo && <div style={{ ...view, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
+        <div style={{ zoom, textAlign: 'center', color: '#8b90a0', fontSize: 13, lineHeight: 1.6, padding: 16 }}><div style={{ fontSize: 34 }}>📷</div>Le sujet scanné apparaîtra ici, en 3D.<br />Choisir · photographier · tourner autour</div>
+      </div>}
+      {compact && !panelOpen && <button onClick={() => setPanelOpen(true)} style={{ ...btn, zoom, position: 'absolute', left: '50%', bottom: 'calc(14px + env(safe-area-inset-bottom))', transform: 'translateX(-50%)', width: 'auto', padding: '10px 18px', background: 'rgba(20,22,32,0.9)' }}>▴ Réglages et export</button>}
       <div style={{ position: 'absolute', inset: 0, paddingLeft: panelOpen ? 316 : 0, display: k.fusion.on ? 'flex' : 'none', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', background: 'rgba(5,6,13,0.85)' }}>
         <canvas ref={fusionRef} width={320} height={240} aria-label="Aperçu du scan autour de l'objet : ce que le cube contient, vu du capteur"
           style={{ height: 'min(88vh, 62vw)', maxWidth: '100%', aspectRatio: '4 / 3', borderRadius: 12, border: `2px solid ${k.fusion.ok ? ACCENT : '#ff9b4a'}` }} />
@@ -356,13 +383,19 @@ export function KinectStudio() {
       <canvas ref={insetRef} width={320} height={240} aria-label="Image de profondeur du Kinect, présence en couleur, squelettes"
         style={{ position: 'absolute', right: 16, bottom: 16, width: 'min(320px, 40vw)', borderRadius: 10, border: '1px solid rgba(255,255,255,0.2)', display: seeing && !k.fusion.on ? 'block' : 'none' }} />
       {k.sim && on && <div style={{ position: 'absolute', top: 16, right: 16, padding: '6px 12px', borderRadius: 8, background: '#ffd200', color: '#000', fontWeight: 700, fontSize: 12 }}>CAPTEUR SIMULÉ</div>}
-      {!panelOpen && <button onClick={() => setPanelOpen(true)} aria-label="Ouvrir le panneau" style={{ ...btn, position: 'absolute', top: 16, left: 16, width: 'auto', padding: '8px 12px' }}>☰</button>}
-      {panelOpen && (
-        <div style={{ position: 'absolute', top: 16, left: 16, width: 300, maxWidth: 'calc(100vw - 32px)', boxSizing: 'border-box', background: 'rgba(10,10,15,0.88)', padding: 16, borderRadius: 16, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.15)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', color: '#ccc' }}>
+      {!panelOpen && !compact && <button onClick={() => setPanelOpen(true)} aria-label="Ouvrir le panneau" style={{ ...btn, position: 'absolute', top: 16, left: 16, width: 'auto', padding: '8px 12px' }}>☰</button>}
+      {/* replié, le panneau reste monté (seulement masqué) : les photos reçues et le rapport du scan y vivent */}
+      <div style={compact
+        ? { position: 'absolute', ...sheet, display: panelOpen ? 'block' : 'none', boxSizing: 'border-box', background: '#0b0c13', overflowY: 'auto', color: '#ccc' }
+        : { position: 'absolute', top: 16, left: 16, width: 300, maxWidth: 'calc(100vw - 32px)', display: panelOpen ? 'block' : 'none', boxSizing: 'border-box', background: 'rgba(10,10,15,0.88)', padding: 16, borderRadius: 16, backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,0.15)', maxHeight: 'calc(100vh - 32px)', overflowY: 'auto', color: '#ccc' }}>
+        <div style={compact ? { zoom, padding: '12px 16px calc(22px + env(safe-area-inset-bottom))' } : undefined}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <strong style={{ color: '#fff', fontSize: 15 }}>Acquisition 3D</strong>
-            <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><AtelierMenu /><button onClick={() => setPanelOpen(false)} aria-label="Replier le panneau" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button></span>
+            <strong style={{ color: '#fff', fontSize: compact ? 16 : 15 }}>Acquisition 3D</strong>
+            <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><AtelierMenu />
+              {compact ? <button onClick={() => setPanelOpen(false)} disabled={!scanInfo} title="Voir le sujet en grand" style={{ ...btn, width: 'auto', padding: '7px 12px', fontSize: 13, opacity: scanInfo ? 1 : 0.4 }}>⤢ Voir en grand</button>
+                : <button onClick={() => setPanelOpen(false)} aria-label="Replier le panneau" style={{ background: 'transparent', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}>«</button>}</span>
           </div>
+          {!compact && <>
           <button onClick={() => (on || k.status === 'connecting' ? turnKinectOff() : connectKinect())} aria-pressed={on} style={{ ...btn, background: on ? ACCENT : btn.background, color: on ? '#000' : '#fff' }}>
             Kinect {on ? '— relié (couper)' : k.status === 'connecting' ? '— recherche… (annuler)' : '— relier'}
           </button>
@@ -370,9 +403,11 @@ export function KinectStudio() {
           {!on && <p style={hint}>Pour le Kinect : sur ce PC, lancer d'abord le pont : double-clic sur <code>bridge\kinect\lancer.cmd</code> dans le dossier de DigiArt (ajouter <code>--sim</code> pour un capteur simulé).</p>}
           {seeing && <div style={{ ...hint, color: '#7ddc9a' }}>{stats.fps} images/s · {stats.valid} % de points lus · au plus près {(stats.near / 1000).toFixed(2)} m
             {stats.people.map((p) => <div key={p}>{p}</div>)}{!stats.people.length && <div style={{ color: '#9a9aa5' }}>Personne en vue (se tenir entre 1 et 4 m, corps entier visible).</div>}</div>}
+          </>}
           {note && <div role="status" style={{ ...hint, color: '#ffd200' }}>{note}</div>}
 
-          <Section title="Capteur et vue" open={!fromCapture}>
+          {!compact && <>
+          <Section title="Capteur et vue" open={!fromCapture && !touch}>
             <Slider label="Inclinaison du capteur (moteur)" value={tiltWant ?? k.tilt} min={-27} max={27} unit="°" onChange={setTiltWant}
               onCommit={() => { if (tiltWant !== null) { sendKinect({ cmd: 'tilt', angle: tiltWant }); setTimeout(() => setTiltWant(null), 2500) } }} />
             <Check label="Couleur de la caméra sur les points" checked={settings.color} onChange={(v) => setKinectSettings({ color: v })} />
@@ -411,15 +446,16 @@ export function KinectStudio() {
             <Slider label="Décalage horizontal" value={m.dx} min={-0.5} max={0.5} step={0.005} onChange={(v) => setMaskOpts({ dx: v })} />
             <Slider label="Décalage vertical" value={m.dy} min={-0.5} max={0.5} step={0.005} onChange={(v) => setMaskOpts({ dy: v })} />
           </Section>
+          </>}
 
-          <Section title="Scan 3D" open={fromCapture}>
-            <div style={{ display: 'flex', gap: 6, margin: '8px 0' }}>
+          <Section title="Scan 3D" open={fromCapture || touch} bare={compact}>
+            <div style={{ display: compact ? 'none' : 'flex', gap: 6, margin: '8px 0' }}>
               {([['vue', 'Une vue', 'Kinect posé : une vue en relief'], ['autour', 'Autour', "Kinect à la main : autour d'un objet"], ['photo', 'Photos', 'D’après des photos prises tout autour de l’objet (téléphone)']] as const).map(([id, label, title]) => (
                 <button key={id} onClick={() => setMode(id)} aria-pressed={mode === id} title={title} disabled={k.fusion.on && id !== 'autour'} style={{ ...btn, padding: '8px 4px', fontSize: 12, background: mode === id ? ACCENT : btn.background, color: mode === id ? '#000' : '#fff' }}>{label}</button>
               ))}
             </div>
             {/* toujours monté : les photos reçues et la liaison du téléphone survivent à un changement de mode */}
-            <div style={{ display: mode === 'photo' ? 'block' : 'none' }}><PhotoScan ui={{ btn, hint, accent: ACCENT, Slider, Check }} onMesh={fromPhotos} /></div>
+            <div style={{ display: mode === 'photo' ? 'block' : 'none' }}><PhotoScan ui={{ btn, hint, accent: ACCENT, Slider, Check, phone: compact, onCapture: touch ? toCapture : undefined }} onMesh={fromPhotos} /></div>
             {mode === 'photo' ? null : around ? <>
               <p style={hint}>Kinect tenu à la main. Viser l'objet à la distance réglée, démarrer, puis tourner lentement autour de lui en le gardant au centre de l'image. L'objet et son support ne doivent pas bouger. Le résultat est un objet en volume, vu de tous les côtés où le capteur est passé.</p>
               <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Ce qu'on scanne
@@ -451,7 +487,7 @@ export function KinectStudio() {
             </>}
             {scanInfo && !k.fusion.on && <>
               <div style={{ ...hint, color: '#7ddc9a' }}>{scanInfo}</div>
-              <Check label="Voir le scan (sinon le direct)" checked={showScan} onChange={setShowScan} />
+              {!compact && <Check label="Voir le scan (sinon le direct)" checked={showScan} onChange={setShowScan} />}
               <div style={{ display: 'flex', gap: 6 }}>
                 {(['ply', 'stl', 'glb'] as const).map((e) => <button key={e} onClick={() => exportScan(e)} disabled={scanInfo.startsWith('Rien')} style={btn}>.{e}</button>)}
               </div>
@@ -489,8 +525,9 @@ export function KinectStudio() {
               </div>
             </>}
           </Section>
+          {phone && <button onClick={() => { if (full) setMode('photo'); setFull(!full) }} style={{ ...btn, background: 'transparent', fontWeight: 400, marginTop: 14, color: '#9a9aa5' }}>{full ? '📱 Revenir à l’affichage téléphone' : 'Atelier complet : Kinect et réglages (prévu pour un PC)'}</button>}
         </div>
-      )}
+      </div>
     </div>
   )
 }

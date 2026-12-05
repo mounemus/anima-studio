@@ -16,7 +16,10 @@ import { PHOTO_BRIDGE, PLACEMENT, frameFromPoses, parseBridge, photoInbox, place
 import type { ScanResult } from './segment'
 
 type SliderProps = { label: string; value: number; min: number; max: number; step?: number; unit?: string; onChange: (v: number) => void; onCommit?: () => void }
-interface Ui { btn: React.CSSProperties; hint: React.CSSProperties; accent: string; Slider: (p: SliderProps) => React.ReactNode; Check: (p: { label: string; checked: boolean; onChange: (v: boolean) => void }) => React.ReactNode }
+/** `phone` : affichage téléphone (le sujet d'abord, un seul geste : scanner ; ni liaison ni pont de PC).
+ *  `onCapture` : cet appareil a un appareil photo au dos, il peut photographier lui-même (page de prise de vue). */
+interface Ui { btn: React.CSSProperties; hint: React.CSSProperties; accent: string; Slider: (p: SliderProps) => React.ReactNode; Check: (p: { label: string; checked: boolean; onChange: (v: boolean) => void }) => React.ReactNode
+  phone?: boolean; onCapture?: (sujet: Subject, forme: Shape) => void }
 
 // durées mesurées avec COLMAP 4.2.1 sur une RTX 4070, 36 photos de 1 600 × 1 200 : 2 min 43 s et 5 min 50 s
 const QUALITY = [['low', 'Rapide (aperçu : des parties peuvent manquer)'], ['medium', 'Normale (quelques minutes)'], ['high', 'Fine (long, carte graphique chargée)']]
@@ -47,6 +50,13 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
   const [place, setPlace] = useState<Placement>(PLACEMENT)
   const [placed, setPlaced] = useState(false)
   const placeNow = useRef(place); placeNow.current = place
+  // téléphone : le résultat d'abord. Le rapport du scan remonte en tête du panneau dès qu'il arrive.
+  const reportBox = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!report || !ui.phone) return
+    const t = setTimeout(() => reportBox.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 250)   // après la mise en place : ce qui suit le rapport doit exister pour qu'il puisse monter
+    return () => clearTimeout(t)
+  }, [report])
 
   const add = (list: Blob[], poses: (number[] | null)[] = []) => {
     photos.current.push(...list); bases.current.push(...list.map((_, i) => poses[i] ?? null))
@@ -136,28 +146,44 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
   }
   const stop = async () => { try { await ask('/arreter', { method: 'POST' }); await refresh() } catch { /* pont parti */ } }
 
-  const on = phone.state === 'on', here = engine === 'ici', tris = raw.current ? raw.current.mesh.indices.length / 3 : 0, working = !!busy || computing || !!prog
+  const on = phone.state === 'on', here = engine === 'ici' || !!ui.phone, tris = raw.current ? raw.current.mesh.indices.length / 3 : 0, working = !!busy || computing || !!prog
   const form = shapeOf(shape), need = here ? form.min : 5, allPosed = count.n > 0 && count.posed === count.n
   const toggle = (i: number) => setSkip((old) => { const n = new Set(old); if (!n.delete(i)) n.add(i); return n })
   const sel: React.CSSProperties = { ...btn, fontWeight: 400, marginTop: 3, colorScheme: 'dark' }, opt: React.CSSProperties = { color: '#f2f2f5', background: '#16171f' }
   const pick = (id: Engine, label: string, title: string) => <button onClick={() => setEngine(id)} aria-pressed={engine === id} title={title} disabled={working} style={{ ...btn, padding: '8px 4px', fontSize: 12, background: engine === id ? accent : btn.background, color: engine === id ? '#000' : '#fff' }}>{label}</button>
   const bad = report ? report.flags.filter((f) => f && f !== 'objet coupé par le bord').length : 0, cropped = report ? report.flags.filter((f) => f === 'objet coupé par le bord').length : 0
   const level = !report ? '' : report.coherence >= 0.85 ? 'bon' : report.coherence >= 0.7 ? 'moyen' : report.coherence >= 0.6 ? 'faible' : 'échec'
+  // le sujet et sa forme : en tête sur téléphone (on choisit, puis on photographie), avec le moteur sur PC
+  const subjectForm = <>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6 }}>
+      <label style={{ fontSize: 11, color: '#aaa' }}>Sujet
+        <select value={subject} onChange={(e) => setSubject(e.target.value as Subject)} disabled={working} style={sel}>{SUBJECTS.map((x) => <option key={x.id} value={x.id} style={opt}>{x.label}</option>)}</select>
+      </label>
+      <label style={{ fontSize: 11, color: '#aaa' }}>Forme
+        <select value={shape} onChange={(e) => setShape(e.target.value as Shape)} disabled={working} style={sel}>{SHAPES.map((x) => <option key={x.id} value={x.id} style={opt}>{x.label}</option>)}</select>
+      </label>
+    </div>
+    <p style={hint}><strong style={{ color: '#fff' }}>{form.hint}</strong> {subjectOf(subject).hint} Plus la forme est connue d'avance, moins il faut de photos. Calcul sur l'appareil ; les creux que les contours ne montrent pas sont comblés.</p>
+  </>
   return (
     <>
-      <p style={hint}>Des photos du sujet, gardé seul au centre de l'image, toujours à la même distance. Sujet et éclairage immobiles, fond dégagé.</p>
-      <button onClick={pair} aria-pressed={on} style={{ ...btn, background: on ? accent : btn.background, color: on ? '#000' : '#fff' }}>
-        📱 {on ? 'Téléphone relié (couper)' : phone.state === 'waiting' ? 'Annuler le code' : 'Relier le téléphone'}
-      </button>
-      {phone.state === 'waiting' && phone.code && (
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', margin: '8px 0' }}>
-          <Qr text={`${location.origin}/capture?code=${phone.code}`} size={104} />
-          <div style={{ fontSize: 12, lineHeight: 1.45 }}>Scanne ce code avec le téléphone, ou ouvre <code>/capture</code> et tape le code<div style={{ fontSize: 22, letterSpacing: 3, color: '#fff', fontWeight: 700 }}>{phone.code.slice(0, 3)} {phone.code.slice(3)}</div></div>
-        </div>
-      )}
-      {phone.note && <div role="status" style={{ ...hint, color: '#ffb86b' }}>{phone.note}</div>}
+      {!ui.phone && <p style={hint}>Des photos du sujet, gardé seul au centre de l'image, toujours à la même distance. Sujet et éclairage immobiles, fond dégagé.</p>}
+      {ui.phone && subjectForm}
+      {ui.onCapture && <button onClick={() => ui.onCapture!(subject, shape)} disabled={working} style={{ ...btn, background: accent, color: '#000', marginBottom: 6, ...(ui.phone ? { fontSize: 16, padding: 15 } : null) }}>📷 {count.n ? 'Refaire les photos' : `Scanner avec ${ui.phone ? 'ce téléphone' : 'cet appareil'}`}</button>}
+      {!ui.phone && <>
+        <button onClick={pair} aria-pressed={on} style={{ ...btn, background: on ? accent : btn.background, color: on ? '#000' : '#fff' }}>
+          📱 {on ? 'Téléphone relié (couper)' : phone.state === 'waiting' ? 'Annuler le code' : 'Relier le téléphone'}
+        </button>
+        {phone.state === 'waiting' && phone.code && (
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', margin: '8px 0' }}>
+            <Qr text={`${location.origin}/capture?code=${phone.code}`} size={104} />
+            <div style={{ fontSize: 12, lineHeight: 1.45 }}>Scanne ce code avec le téléphone, ou ouvre <code>/capture</code> et tape le code<div style={{ fontSize: 22, letterSpacing: 3, color: '#fff', fontWeight: 700 }}>{phone.code.slice(0, 3)} {phone.code.slice(3)}</div></div>
+          </div>
+        )}
+        {phone.note && <div role="status" style={{ ...hint, color: '#ffb86b' }}>{phone.note}</div>}
+      </>}
       <label style={{ ...btn, display: 'flex', marginTop: 6, fontWeight: 400 }}>
-        … ou prendre / choisir des photos sur cet appareil
+        {ui.phone ? '… ou choisir des photos déjà prises' : '… ou prendre / choisir des photos sur cet appareil'}
         <input type="file" accept="image/jpeg,image/png" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])].filter((f) => /^image\/(jpeg|png)$/.test(f.type))); e.target.value = '' }} />
       </label>
       {count.n > 0 && (
@@ -167,24 +193,18 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
           <button onClick={clear} disabled={working} style={{ ...btn, width: 'auto', padding: '6px 10px' }}>Vider</button>
         </div>
       )}
-      <div style={{ fontSize: 11, color: '#aaa', marginTop: 8 }}>Moteur de reconstruction</div>
-      <div style={{ display: 'flex', gap: 6, margin: '4px 0 6px' }}>
-        {pick('ici', 'Sur cet appareil', 'Silhouettes : calcul dans le navigateur, téléphone compris. Rien à installer.')}
-        {pick('colmap', 'COLMAP (pont du PC)', 'Photogrammétrie par le pont local : mesure fidèle, demande un PC avec le pont lancé.')}
-      </div>
-      {here ? <>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-          <label style={{ fontSize: 11, color: '#aaa' }}>Sujet
-            <select value={subject} onChange={(e) => setSubject(e.target.value as Subject)} disabled={working} style={sel}>{SUBJECTS.map((x) => <option key={x.id} value={x.id} style={opt}>{x.label}</option>)}</select>
-          </label>
-          <label style={{ fontSize: 11, color: '#aaa' }}>Forme
-            <select value={shape} onChange={(e) => setShape(e.target.value as Shape)} disabled={working} style={sel}>{SHAPES.map((x) => <option key={x.id} value={x.id} style={opt}>{x.label}</option>)}</select>
-          </label>
+      {!ui.phone && <>
+        <div style={{ fontSize: 11, color: '#aaa', marginTop: 8 }}>Moteur de reconstruction</div>
+        <div style={{ display: 'flex', gap: 6, margin: '4px 0 6px' }}>
+          {pick('ici', 'Sur cet appareil', 'Silhouettes : calcul dans le navigateur, téléphone compris. Rien à installer.')}
+          {pick('colmap', 'COLMAP (pont du PC)', 'Photogrammétrie par le pont local : mesure fidèle, demande un PC avec le pont lancé.')}
         </div>
-        <p style={hint}><strong style={{ color: '#fff' }}>{form.hint}</strong> {subjectOf(subject).hint} Plus la forme est connue d'avance, moins il faut de photos. Calcul sur l'appareil ; les creux que les contours ne montrent pas sont comblés.</p>
-        <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Finesse
+      </>}
+      {here ? <>
+        {!ui.phone && subjectForm}
+        {(!ui.phone || count.n > 0) && <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Finesse
           <select value={res} onChange={(e) => setRes(e.target.value)} disabled={working} style={sel}>{FINESSE.map(([v, l]) => <option key={v} value={v} style={opt}>{l}</option>)}</select>
-        </label>
+        </label>}
         {count.n > 0 && !allPosed && <>
           <Slider label="Hauteur des prises de vue" value={elev} min={0} max={60} step={5} unit="°" onChange={setElev} />
           <p style={hint}>Ces photos n'ont pas l'orientation de l'appareil (prises hors de la page de prise de vue) : {shape === 'revolution' ? 'on suppose qu’elles sont prises à cette hauteur.' : shape === 'symetrique' ? 'on suppose un demi-tour régulier, de la face au dos, à cette hauteur.' : 'on suppose un tour complet et régulier autour de l’objet, à cette hauteur.'}</p>
@@ -201,11 +221,11 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
         <div role="status" style={{ ...hint, color: '#7ddc9a' }}>{st!.etape} · {st!.pct} % · {mmss(st!.secondes)}</div>
         <div style={{ height: 6, borderRadius: 3, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}><div style={{ width: `${st!.pct}%`, height: '100%', background: accent, transition: 'width 0.6s' }} /></div>
         <button onClick={stop} style={{ ...btn, marginTop: 6 }}>Arrêter le calcul</button>
-      </> : <button onClick={() => void (here ? scanHere() : rebuild())} disabled={!!busy || count.n < need} style={{ ...btn, background: accent, color: '#000', marginTop: 6 }}>{busy || `Reconstruire en 3D (${count.n} photo${count.n > 1 ? 's' : ''})`}</button>}
+      </> : (!ui.phone || count.n > 0) && <button onClick={() => void (here ? scanHere() : rebuild())} disabled={!!busy || count.n < need} style={{ ...btn, background: accent, color: '#000', marginTop: 6 }}>{busy || `Reconstruire en 3D (${count.n} photo${count.n > 1 ? 's' : ''})`}</button>}
       {!working && count.n > 0 && count.n < need && <div style={hint}>Il en faut au moins {need}.</div>}
       {note && <div role="status" style={{ ...hint, color: '#ffd200' }}>{note}</div>}
       {here && report && (
-        <div role="status" style={{ fontSize: 11, lineHeight: 1.5, background: level === 'échec' ? 'rgba(255,107,107,0.1)' : 'rgba(53,224,200,0.08)', border: `1px solid ${level === 'échec' ? 'rgba(255,107,107,0.5)' : 'rgba(53,224,200,0.3)'}`, borderRadius: 8, padding: 8, margin: '6px 0' }}>
+        <div ref={reportBox} role="status" style={{ fontSize: 11, lineHeight: 1.5, scrollMarginTop: 10, background: level === 'échec' ? 'rgba(255,107,107,0.1)' : 'rgba(53,224,200,0.08)', border: `1px solid ${level === 'échec' ? 'rgba(255,107,107,0.5)' : 'rgba(53,224,200,0.3)'}`, borderRadius: 8, padding: 8, margin: '6px 0' }}>
           <div style={{ color: level === 'bon' ? '#7ddc9a' : level === 'moyen' ? '#ffd200' : '#ff6b6b', fontWeight: 600, fontSize: 12 }}>
             {level === 'échec' ? `Reconstruction non fiable : accord des silhouettes ${Math.round(report.coherence * 100)} %` : `Accord des silhouettes : ${Math.round(report.coherence * 100)} % · ${level}`}
           </div>

@@ -3,11 +3,12 @@
  * Deux usages : relié à un PC (chaque photo part à l'atelier « Acquisition 3D » par la liaison de la télécommande),
  * ou « sans PC » (les photos restent sur le téléphone, qui reconstruit l'objet lui-même : moteur silhouettes).
  * Chaque photo porte l'orientation de l'appareil lue au gyroscope : c'est elle qui dit d'où l'objet a été vu.
+ * Sans PC, chaque photo est détourée aussitôt prise : la vignette montre ce que le moteur a pris pour le sujet.
  * Déclenchement à la main, ou tout seul : une photo chaque fois que l'appareil a tourné d'un dixième de quart
  * de tour et qu'il est stable (gyroscope), pour ne pas garder de photo floue.
  */
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { joinLink, type Link, type LinkState } from '../remote/link'
 import { codeFromSearch } from '../remote/Qr'
 import { angleDiff, devicePose } from '../spatial/tablet'
@@ -15,6 +16,7 @@ import { sendPhoto } from './photo'
 import { cameraBasis, SHAPES, SUBJECTS, shapeOf, subjectOf, type Shape, type Subject } from './hull'
 import { givePhotos } from './handoff'
 import { AtelierMenu } from '../ui/ateliers'
+import { usePhone } from '../ui/phone'
 
 const ACCENT = '#35e0c8'
 const SECTORS = 36
@@ -29,11 +31,21 @@ const draw = (src: CanvasImageSource, w: number, h: number, max: number, q: numb
   c.toBlob(res, 'image/jpeg', q)
 })
 
+interface Kept { blob: Blob; basis: number[] | null; sector: number }
+/** Ce que dit le contrôle d'une photo : couleur et consigne. */
+const VERDICT: Record<string, [string, string]> = {
+  '': ['#7ddc9a', 'Sujet trouvé'], 'objet coupé par le bord': ['#ffd200', 'Sujet coupé par le cadre : recule'],
+  'rien au centre': ['#ff6b6b', 'Rien au centre : vise le sujet'], 'détourage raté': ['#ff6b6b', 'Sujet noyé dans le décor : dégage le fond'],
+}
+
 export function CapturePage() {
-  const navigate = useNavigate()
+  const navigate = useNavigate(), { fit } = usePhone()
+  // venu de l'atelier ouvert sur ce téléphone (« Scanner avec ce téléphone ») : sujet et forme déjà choisis, on photographie tout de suite
+  const start = useLocation().state as { solo?: boolean; sujet?: string; forme?: string } | null
   const [state, setState] = useState<LinkState>('off')
-  const [solo, setSolo] = useState(false)    // sans PC : les photos restent ici, ce téléphone reconstruit
-  const [subject, setSubject] = useState<Subject>('objet'), [shape, setShape] = useState<Shape>('libre')
+  const [solo, setSolo] = useState(!!start?.solo)    // sans PC : les photos restent ici, ce téléphone reconstruit
+  const [subject, setSubject] = useState<Subject>(() => subjectOf(start?.sujet).id), [shape, setShape] = useState<Shape>(() => shapeOf(start?.forme).id)
+  const [seen, setSeen] = useState<{ src: string; flag: string } | null>(null)   // contrôle de la dernière photo
   const form = shapeOf(shape), SOLO_MIN = form.min
   const [note, setNote] = useState('')
   const [code, setCode] = useState(() => codeFromSearch(location.search))
@@ -47,8 +59,8 @@ export function CapturePage() {
   const [flash, setFlash] = useState(false)
   const video = useRef<HTMLVideoElement>(null), link = useRef<Link | null>(null)
   const g = useRef({ n: 0, queue: [] as { n: number; blob: Blob }[], pumping: false, heading: NaN, lastHeading: NaN, lastShot: 0, fastAt: 0, sensed: false, busy: false, auto: false, solo: false, asked: false,
-    basis: null as number[] | null, kept: [] as { blob: Blob; basis: number[] | null }[] }).current
-  g.auto = auto; g.solo = solo
+    basis: null as number[] | null, kept: [] as Kept[], subject }).current
+  g.auto = auto; g.solo = solo; g.subject = subject
   const active = state === 'on' || solo
 
   const handlers = {
@@ -58,7 +70,23 @@ export function CapturePage() {
   // iPhone et iPad : l'accès au gyroscope se demande, depuis un toucher
   const askGyro = async () => { g.asked = true; for (const E of [(window as any).DeviceOrientationEvent, (window as any).DeviceMotionEvent]) try { await E?.requestPermission?.() } catch { /* refusé : les photos partiront sans orientation */ } }
   const join = async () => { if (code.length === 6 && state !== 'waiting') { setNote(''); link.current = await joinLink(code, handlers) } }
-  const startSolo = () => { void askGyro(); g.n = 0; g.kept = []; setShot(0); setRing(Array(SECTORS).fill(0)); setNote(''); setSolo(true) }
+  const startSolo = () => { void askGyro(); g.n = 0; g.kept = []; setShot(0); setSeen(null); setRing(Array(SECTORS).fill(0)); setNote(''); setSolo(true) }
+  // Contrôle immédiat, comme le font les applications de scan : la photo est détourée dès qu'elle est prise. Le
+  // détourage est gardé avec la photo (`cutOut`) : la reconstruction ne le refait pas.
+  const check = async (item: Kept) => {
+    try {
+      const { cutOut, cutPreview } = await import('./segment')
+      const c = await cutOut(item.blob, g.subject)
+      if (g.kept[g.kept.length - 1] === item) setSeen({ src: cutPreview(c, 128), flag: c.flag })
+    } catch { /* détourage injoignable (hors ligne) : pas de contrôle ici, la reconstruction le dira */ }
+  }
+  const undo = () => {
+    const k = g.kept.pop()
+    if (!k) return
+    g.n = g.kept.length; setShot(g.n); setSeen(null)
+    if (k.sector >= 0) setRing((r) => r.map((c, i) => (i === k.sector ? Math.max(0, c - 1) : c)))
+    const prev = g.kept[g.kept.length - 1]; if (prev) void check(prev)
+  }
   const finish = () => { givePhotos({ photos: g.kept.map((k) => k.blob), bases: g.kept.map((k) => k.basis), sujet: subject, forme: shape }); navigate('/kinect') }
   // arrivé par le QR code : la liaison part toute seule, et le code quitte l'adresse (il ne sert qu'une fois)
   const scanned = useRef(false)
@@ -101,10 +129,11 @@ export function CapturePage() {
     g.busy = false
     if (!blob) return
     g.lastShot = performance.now(); g.lastHeading = g.heading
-    if (g.solo) { g.kept.push({ blob, basis }); g.n++ }
+    const at = Number.isFinite(g.heading) ? sector(g.heading) : -1
+    if (g.solo) { const item = { blob, basis, sector: at }; g.kept.push(item); g.n++; void check(item) }
     else { const n = g.n++; if (basis) link.current?.send({ t: 'pose', n, b: basis }); g.queue.push({ n, blob }); void pump() }   // l'orientation précède sa photo
     setShot(g.n)
-    if (Number.isFinite(g.heading)) { const s = sector(g.heading); setRing((r) => r.map((c, i) => (i === s ? c + 1 : c))) }
+    if (at >= 0) setRing((r) => r.map((c, i) => (i === at ? c + 1 : c)))
     navigator.vibrate?.(25); setFlash(true); setTimeout(() => setFlash(false), 90)
   }
   const sector = (h: number) => ((Math.floor(((h + Math.PI) / (2 * Math.PI)) * SECTORS) % SECTORS) + SECTORS) % SECTORS
@@ -139,7 +168,7 @@ export function CapturePage() {
 
   if (!active) return (
     <div style={{ ...shell, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-      <div style={{ width: 'min(360px, 100%)', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12 }}>
+      <div style={{ zoom: fit, width: 'min(360px, 100%)', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><strong style={{ color: '#fff', fontSize: 18 }}>Prise de vue 3D</strong><AtelierMenu /></div>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
           <label style={{ fontSize: 12, color: '#aaa' }}>Sujet
@@ -171,19 +200,19 @@ export function CapturePage() {
         <circle r={30} fill="none" stroke="rgba(255,255,255,0.75)" strokeWidth={0.5} strokeDasharray="2.5 2.5" /><path d="M-3 0H3M0 -3V3" stroke="rgba(255,255,255,0.75)" strokeWidth={0.5} />
       </svg>
       {flash && <div style={{ position: 'absolute', inset: 0, background: '#fff', opacity: 0.55, pointerEvents: 'none' }} />}
-      <div style={{ position: 'absolute', top: 0, left: 0, right: 0, padding: '10px 12px', display: 'flex', gap: 10, alignItems: 'flex-start', justifyContent: 'space-between', background: 'linear-gradient(rgba(0,0,0,0.65), transparent)' }}>
+      <div style={{ zoom: fit, position: 'absolute', top: 0, left: 0, right: 0, padding: '10px 12px', display: 'flex', gap: 10, alignItems: 'flex-start', justifyContent: 'space-between', background: 'linear-gradient(rgba(0,0,0,0.65), transparent)' }}>
         <div role="status" style={{ fontSize: 13, lineHeight: 1.4, color: '#fff', textShadow: '0 1px 3px #000' }}>
-          <strong style={{ fontSize: 16 }}>{shot} photo{shot > 1 ? 's' : ''}</strong> · {solo ? 'sur ce téléphone' : `${got} reçue${got > 1 ? 's' : ''} par le PC`}
+          <strong style={{ fontSize: 16 }}>{shot} photo{shot > 1 ? 's' : ''}</strong> · {solo ? (shot < SOLO_MIN ? `il en faut au moins ${SOLO_MIN}` : 'sur ce téléphone') : `${got} reçue${got > 1 ? 's' : ''} par le PC`}
           <div style={{ color: '#cfd3dc', fontSize: 12 }}>{cam === 'refus' ? 'Appareil photo refusé : l’autoriser pour ce site (cadenas de la barre d’adresse), puis recharger.'
             : slow ? 'Liaison lente (par le serveur) : les photos partent réduites à 1280 px.' : solo ? `Sujet seul et entier dans le cercle, même distance, fond dégagé. ${form.hint}` : `Sujet seul et entier dans le cercle, même distance, fond dégagé. Le nombre de photos dépend de la forme choisie sur le PC.${res ? ` Image ${res}.` : ''}`}</div>
           {note && <div style={{ color: '#ffd200', fontSize: 12 }}>{note}</div>}
         </div>
         <div style={{ display: 'grid', gap: 8, flexShrink: 0 }}>
           {solo && <button onClick={finish} disabled={shot < SOLO_MIN} title={shot < SOLO_MIN ? `Il faut au moins ${SOLO_MIN} photos` : undefined} style={{ ...btn, padding: '8px 12px', background: ACCENT, color: '#000', opacity: shot < SOLO_MIN ? 0.45 : 1 }}>Reconstruire ▶</button>}
-          <button onClick={() => (solo ? setSolo(false) : link.current?.close())} style={{ ...btn, padding: '8px 12px' }}>Quitter</button>
+          <button onClick={() => (!solo ? link.current?.close() : start?.solo ? navigate('/kinect') : setSolo(false))} style={{ ...btn, padding: '8px 12px' }}>Quitter</button>
         </div>
       </div>
-      <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, padding: '14px 16px calc(18px + env(safe-area-inset-bottom))', display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 12, alignItems: 'center', justifyItems: 'center', background: 'linear-gradient(transparent, rgba(0,0,0,0.7))' }}>
+      <div style={{ zoom: fit, position: 'absolute', left: 0, right: 0, bottom: 0, padding: '14px 16px calc(18px + env(safe-area-inset-bottom))', display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 12, alignItems: 'center', justifyItems: 'center', background: 'linear-gradient(transparent, rgba(0,0,0,0.7))' }}>
         <button onClick={toggleAuto} aria-pressed={auto} style={{ ...btn, minWidth: 96, background: auto ? ACCENT : btn.background, color: auto ? '#000' : '#fff' }}>{auto ? 'Auto : oui' : 'Auto'}</button>
         <button onClick={() => void shoot()} disabled={cam !== 'on'} aria-label="Prendre une photo" style={{ position: 'relative', width: 104, height: 104, borderRadius: '50%', border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', justifyContent: 'center' }}>
           {/* l'anneau : un secteur par dixième de quart de tour, allumé quand une photo y a été prise ; le trait blanc = où l'appareil est tourné */}
@@ -193,7 +222,14 @@ export function CapturePage() {
             <circle r={36} fill={cam === 'on' ? '#fff' : '#666'} />
           </svg>
         </button>
-        <div style={{ maxWidth: 120, fontSize: 12, lineHeight: 1.35, color: '#cfd3dc', textAlign: 'center' }}>{auto ? 'Avance un peu, arrête-toi : la photo part seule.' : `${ring.filter(Boolean).length} / ${SECTORS} du tour`}</div>
+        {solo && seen ? (
+          // la partie claire de la vignette = ce que le moteur a pris pour le sujet dans la dernière photo
+          <div role="status" style={{ display: 'grid', gap: 4, justifyItems: 'center', maxWidth: 124 }}>
+            <img src={seen.src} alt="Dernière photo : en clair, ce que le moteur a pris pour le sujet" style={{ width: 60, height: 80, objectFit: 'cover', borderRadius: 8, border: `2px solid ${(VERDICT[seen.flag] ?? VERDICT[''])[0]}` }} />
+            <div style={{ fontSize: 11, lineHeight: 1.25, textAlign: 'center', color: (VERDICT[seen.flag] ?? VERDICT[''])[0] }}>{(VERDICT[seen.flag] ?? VERDICT[''])[1]}</div>
+            <button onClick={undo} style={{ ...btn, padding: '8px 12px', fontSize: 13 }}>Retirer</button>
+          </div>
+        ) : <div style={{ maxWidth: 120, fontSize: 12, lineHeight: 1.35, color: '#cfd3dc', textAlign: 'center' }}>{solo && shot > 0 ? 'Contrôle de la photo…' : auto ? 'Avance un peu, arrête-toi : la photo part seule.' : `${ring.filter(Boolean).length} / ${SECTORS} du tour`}</div>}
       </div>
     </div>
   )
