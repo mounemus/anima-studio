@@ -77,8 +77,54 @@ export const SUBJECTS: { id: Subject; label: string; hint: string }[] = [
 ]
 export const shapeOf = (id: unknown) => SHAPES.find((x) => x.id === id) ?? SHAPES[0]
 export const subjectOf = (id: unknown) => SUBJECTS.find((x) => x.id === id) ?? SUBJECTS[0]
+/** Comment les vues sont prises : on tourne autour du sujet, ou le sujet tourne sur une table devant l'appareil posé. */
+export type Capture = 'main' | 'table'
+export const CAPTURES: { id: Capture; label: string; hint: string }[] = [
+  { id: 'main', label: 'À la main : je tourne autour', hint: 'Tourner autour du sujet, à distance constante.' },
+  { id: 'table', label: 'Table tournante : l’appareil reste fixe', hint: 'Table tournante : appareil posé (trépied, appui), 20 à 30° au-dessus du sujet, sujet au centre de la table. Un tour filmé suffit : les images sont prises seules, à des angles exacts.' },
+]
+export const captureOf = (id: unknown) => CAPTURES.find((x) => x.id === id) ?? CAPTURES[0]
 
 const rotY = (v: number[], a: number): number[] => { const c = Math.cos(a), s = Math.sin(a); return [c * v[0] + s * v[2], v[1], -s * v[0] + c * v[2]] }
+/** Table tournante : le sujet a tourné de `a` devant l'appareil fixe, ce qui revient à faire tourner l'appareil
+ *  d'autant autour de la verticale. Son repère réel (roulis et hauteur lus sur la gravité) est gardé. */
+export const turnBasis = (b: number[], a: number): number[] => [...rotY(b.slice(0, 3), a), ...rotY(b.slice(3, 6), a), ...rotY(b.slice(6, 9), a)]
+
+/**
+ * Table tournante filmée : `d[i]` = écart entre l'image i et la première (niveaux de couleur, sur 255). Rend le numéro de l'image
+ * qui referme le tour (celle qui ressemble de nouveau à la première), ou `null` tant que le tour n'est pas bouclé.
+ * `force` (arrêt à la main, quand on voit le sujet revenu à sa place) : la meilleure ressemblance de la dernière
+ * seconde et demie si elle est nette, sinon la fin du film.
+ * ponytail: un sujet qui se ressemble d'un demi-tour à l'autre boucle au demi-tour ; l'arrêt à la main reste possible.
+ */
+export function turnEnd(d: number[], force = false): number | null {
+  const n = d.length
+  // ce que vaut un pas de film au départ : l'image qui referme le tour est à moins d'un pas de la première, donc
+  // aussi proche d'elle que l'était la deuxième (plus un niveau, pour le bruit). Un palier plus haut n'est pas le
+  // retour (mesuré : la courbe en marque un à 15 % de son maximum pendant une seconde, juste avant le vrai creux).
+  const step = n > 2 ? Math.max(d[1], d[2] / 2) + 1 : Infinity
+  let hi = 0
+  for (let i = 1; i < n; i++) {
+    hi = Math.max(hi, d[i])
+    // le plus bas à trois images de part et d'autre ; 6 niveaux : en dessous, rien ne tourne (bruit du capteur)
+    if (i >= 8 && i + 3 < n && hi >= 6 && d[i] < Math.min(0.35 * hi, step) && d[i] <= Math.min(d[i - 1], d[i - 2], d[i - 3], d[i + 1], d[i + 2], d[i + 3])) return i
+  }
+  if (!force) return null
+  let lo = n
+  for (let i = Math.max(1, n - 8); i < n; i++) if (hi >= 6 && d[i] < 0.5 * hi && (lo === n || d[i] < d[lo])) lo = i
+  return lo
+}
+/** Un tour filmé → `want` images à intervalles de temps égaux, et la part de tour de chacune (0 à 1), d'après
+ *  l'heure réelle de chaque image. `end` : l'image qui referme le tour (`times.length` si le film s'arrête avant). */
+export function pickTurn(times: number[], end: number, want: number): { ids: number[]; turns: number[] } {
+  const n = times.length, last = Math.min(end, n)
+  if (last < 1) return { ids: [], turns: [] }
+  const t0 = times[0], T = (end < n ? times[end] : times[n - 1] + (times[n - 1] - t0) / Math.max(1, n - 1)) - t0 || 1, m = Math.min(want, last), ids: number[] = []
+  let j = 0
+  for (let k = 0; k < m; k++) { const t = t0 + k * T / m; while (j + 1 < last && Math.abs(times[j + 1] - t) <= Math.abs(times[j] - t)) j++; if (ids[ids.length - 1] !== j) ids.push(j) }
+  return { ids, turns: ids.map((i) => (times[i] - t0) / T) }
+}
+
 /** Objet de révolution (tourné : vase, bol, bouteille) : une photo vaut pour tous les azimuts. Chaque vue est
  *  répétée `per` fois autour de la verticale. Rend aussi, pour chaque vue produite, le numéro de la photo d'origine. */
 export function revolve(views: View[], per: number): { views: View[]; owner: number[] } {

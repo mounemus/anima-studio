@@ -364,9 +364,9 @@ export function KinectStudio() {
   const view: React.CSSProperties = wide ? { position: 'absolute', left: 0, top: 0, bottom: 0, width: panelOpen ? '45%' : '100%' } : { position: 'absolute', left: 0, right: 0, top: 0, height: panelOpen ? '40%' : '100%' }
   const sheet: React.CSSProperties = wide ? { right: 0, top: 0, bottom: 0, width: '55%', borderLeft: '1px solid rgba(255,255,255,0.2)' } : { left: 0, right: 0, bottom: 0, height: '60%', borderTop: '1px solid rgba(255,255,255,0.2)', borderRadius: '18px 18px 0 0' }
   /** Du téléphone, on scanne avec son appareil photo : la page de prise de vue, déjà réglée, puis retour ici avec les photos. */
-  const toCapture = (sujet: string, forme: string) => {
+  const toCapture = (sujet: string, forme: string, prise: string) => {
     try { void (window as any).DeviceOrientationEvent?.requestPermission?.()?.catch?.(() => { /* refusé : photos sans orientation */ }) } catch { /* pas d'iPhone */ }
-    navigate('/capture', { state: { solo: true, sujet, forme } })
+    navigate('/capture', { state: { solo: true, sujet, forme, prise } })
   }
 
   return (

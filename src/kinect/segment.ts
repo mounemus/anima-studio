@@ -7,7 +7,7 @@
  * Rien ne quitte l'appareil : ni photo envoyée, ni clé, ni serveur.
  */
 import { FilesetResolver, ImageSegmenter, InteractiveSegmenter } from '@mediapipe/tasks-vision'
-import { cameraBasis, elevationOf, makeView, maskStats, mirror, reconstruct, revolve, ringBasis, shapeOf, yawFlip, HULL_DEFAULTS, type HullResult, type Shape, type Subject, type View } from './hull'
+import { cameraBasis, elevationOf, makeView, maskStats, mirror, reconstruct, revolve, ringBasis, shapeOf, turnBasis, yawFlip, HULL_DEFAULTS, type HullResult, type Shape, type Subject, type View } from './hull'
 
 // Doit être la version installée de @mediapipe/tasks-vision (0.10.35) : avec les fichiers de la 0.10.18 qu'utilisent
 // les ateliers à mains, le détourage échoue (« InteractiveSegmenterGraphV2 » inconnu).
@@ -39,6 +39,41 @@ export function centralBlob(bin: Uint8Array, w: number, h: number): Uint8Array {
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + dx, Y = y + dy, p = Y * w + X; if (X >= 0 && Y >= 0 && X < w && Y < h && bin[p] && !out[p]) { out[p] = 1; stack.push(p) } }
   }
   return out
+}
+/** Bouche les trous d'une silhouette : tout ce que le dehors ne rejoint pas par le bord de l'image est dedans. */
+export function fillHoles(bin: Uint8Array, w: number, h: number): Uint8Array {
+  const out = new Uint8Array(w * h).fill(1), stack: number[] = []
+  const open = (p: number) => { if (!bin[p] && out[p]) { out[p] = 0; stack.push(p) } }
+  for (let x = 0; x < w; x++) { open(x); open((h - 1) * w + x) }
+  for (let y = 0; y < h; y++) { open(y * w); open(y * w + w - 1) }
+  while (stack.length) { const q = stack.pop()!, x = q % w, y = (q - x) / w; if (x > 0) open(q - 1); if (x < w - 1) open(q + 1); if (y > 0) open(q - w); if (y < h - 1) open(q + w) }
+  return out
+}
+/**
+ * Table tournante : l'appareil ne bouge pas, donc un même point de l'image montre tantôt le sujet, tantôt le décor,
+ * et le décor y garde sa couleur. Là où le détourage hésite d'une image à l'autre (le plateau de la table pris avec
+ * le sujet dans quelques images), la couleur du décor est apprise sur les images où le point est dehors, puis le
+ * point est retiré des silhouettes où il a encore cette couleur. Ne fait que retirer ; le cœur du sujet (dedans dans
+ * presque toutes les images) n'est pas touché.
+ * ponytail: seuil de couleur fixe (`tau`, sur 255) ; un sujet de la couleur exacte du décor qu'il cache y perd son
+ * bord. Apprendre le seuil sur le bruit du décor si cela arrive.
+ */
+export function steady(cuts: Cut[], tau = 30): Cut[] {
+  const n = cuts.length, c0 = cuts[0]
+  if (n < 6 || cuts.some((c) => c.w !== c0.w || c.h !== c0.h || c.cw !== c0.cw || c.ch !== c0.ch)) return cuts
+  const { w, h, cw, ch } = c0, bins = cuts.map((c) => Uint8Array.from(c.bin)), col = [new Uint8Array(n), new Uint8Array(n), new Uint8Array(n)]
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x
+    let inside = 0
+    for (const c of cuts) inside += c.bin[p]
+    if (!inside || inside >= 0.9 * n || n - inside < 3) continue
+    const o = (Math.min(ch - 1, Math.floor((y + 0.5) * ch / h)) * cw + Math.min(cw - 1, Math.floor((x + 0.5) * cw / w))) * 4
+    let k = 0
+    for (const c of cuts) if (!c.bin[p]) { col[0][k] = c.rgb[o]; col[1][k] = c.rgb[o + 1]; col[2][k] = c.rgb[o + 2]; k++ }
+    const bg = col.map((a) => a.slice(0, k).sort()[k >> 1])   // médiane : quelques images mal détourées ne la déplacent pas
+    cuts.forEach((c, i) => { if (c.bin[p] && Math.max(Math.abs(c.rgb[o] - bg[0]), Math.abs(c.rgb[o + 1] - bg[1]), Math.abs(c.rgb[o + 2] - bg[2])) < tau) bins[i][p] = 0 })
+  }
+  return cuts.map((c, i) => { const bin = fillHoles(centralBlob(bins[i], w, h), w, h); return { ...c, bin, ...judge(bin, w, h) } })
 }
 /** Juge une silhouette : vide, envahissante (le modèle a pris le décor), ou coupée par le cadre. */
 export function judge(bin: Uint8Array, w: number, h: number): { flag: CutFlag; area: number } {
@@ -87,9 +122,11 @@ export function cutPreview(c: Cut, side = 96): string {
 
 /** `subject` : ce que l'on scanne (choisit le détourage) ; `shape` : ce que l'on sait de sa forme (remplace des photos) ;
  *  `skip` : photos écartées à la main. */
-export interface ScanOptions { res: number; elev: number; cut?: number; subject?: Subject; shape?: Shape; skip?: ReadonlySet<number>; onStep?: (label: string, t: number) => void }
+export interface ScanOptions { res: number; elev: number; cut?: number; subject?: Subject; shape?: Shape; skip?: ReadonlySet<number>; onStep?: (label: string, t: number) => void
+  /** Table tournante : l'appareil est resté fixe et le sujet a fait un tour. `turns[i]` : part de tour de la photo i (sinon i / n). */
+  table?: boolean; turns?: number[] }
 export const SCAN_OPTIONS: ScanOptions = { res: HULL_DEFAULTS.res, elev: 25 }
-export type Pose = 'gyroscope' | 'gyroscope, sens inversé' | 'tour régulier'
+export type Pose = 'gyroscope' | 'gyroscope, sens inversé' | 'tour régulier' | 'table tournante'
 /** `flags` : ce qui a écarté ou marqué chaque photo ; `previews` : la vignette de contrôle de chacune ; `pose` : d'où
  *  vient l'orientation retenue ; `views` : photos réellement utilisées ; `dropped` : écartées pour désaccord. */
 export interface ScanResult extends HullResult { flags: CutFlag[]; previews: string[]; pose: Pose; posed: boolean; dropped: number }
@@ -110,7 +147,12 @@ export async function silhouetteScan(photos: Blob[], bases: (number[] | null)[],
     all.push(c); flags.push(!c ? 'détourage raté' : o.skip?.has(i) ? 'écartée à la main' : c.flag)
     await new Promise((ok) => setTimeout(ok, 0))
   }
-  const kept = all.flatMap((c, i) => (c && (flags[i] === '' || flags[i] === 'objet coupé par le bord') ? [i] : []))
+  const usable = () => all.flatMap((c, i) => (c && (flags[i] === '' || flags[i] === 'objet coupé par le bord') ? [i] : []))
+  let kept = usable()
+  if (o.table) {   // appareil fixe : le décor ne bouge pas d'une image à l'autre, on s'en sert pour nettoyer les silhouettes
+    steady(kept.map((i) => all[i]!)).forEach((c, k) => { all[kept[k]] = c; flags[kept[k]] = c.flag })
+    kept = usable()
+  }
   if (kept.length < shape.min) throw new Error(`${kept.length} photo${kept.length > 1 ? 's' : ''} exploitable${kept.length > 1 ? 's' : ''} sur ${n} ; il en faut ${shape.min} pour « ${shape.label} ». Regarder les vignettes : l'objet doit être seul au centre.`)
 
   const posed = bases.length === n && bases.every((b) => Array.isArray(b) && b.length === 9 && b.every(Number.isFinite))
@@ -118,8 +160,13 @@ export async function silhouetteScan(photos: Blob[], bases: (number[] | null)[],
   // la hauteur de chaque prise de vue vient de la gravité : on la garde même quand on doute du cap
   const ring = (sens: number): Hyp => ({ pose: 'tour régulier', basis: (i) => ringBasis(i, n, posed ? elevationOf(bases[i]!) : o.elev, sens, shape.id === 'symetrique') })
   const gyro: Hyp[] = posed ? [{ pose: 'gyroscope', basis: (i) => bases[i]! }, { pose: 'gyroscope, sens inversé', basis: (i) => yawFlip(bases[i]!) }] : []
+  // table tournante : les angles sont connus (le temps), seul le sens de rotation de la table ne l'est pas. Le recalage
+  // vue par vue est gardé : mesuré, il tient mieux un sujet décentré sur le plateau qu'un axe commun à toutes les vues
+  // (dimensions à 5 % contre un cône de 15 % sous le pied).
+  const fixed = bases.find((b) => Array.isArray(b) && b.length === 9 && b.every(Number.isFinite)) ?? null
+  const turn = (sens: number): Hyp => ({ pose: 'table tournante', basis: (i) => { const a = sens * 2 * Math.PI * (o.turns?.[i] ?? i / n); return turnBasis(fixed ?? ringBasis(0, 1, o.elev), a) } })   // sans gyroscope : hauteur donnée à la main
   // objet de révolution : d'où l'on tourne autour n'a aucune importance, une seule hypothèse suffit
-  const hyps = shape.id === 'revolution' ? [gyro[0] ?? ring(1)] : [...gyro, ring(1), ring(-1)]
+  const hyps = o.table ? (shape.id === 'revolution' ? [turn(1)] : [turn(1), turn(-1)]) : shape.id === 'revolution' ? [gyro[0] ?? ring(1)] : [...gyro, ring(1), ring(-1)]
   const build = (ids: number[], h: Hyp): { views: View[]; owner: number[] } => {
     const real = ids.map((i) => { const c = all[i]!; return makeView(c.bin, c.w, c.h, h.basis(i), c.rgb, c.cw, c.ch) })
     const x = shape.id === 'revolution' ? revolve(real, Math.max(8, Math.ceil(36 / real.length))) : shape.id === 'symetrique' ? mirror(real, h.basis(0)) : { views: real, owner: real.map((_, k) => k) }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { FOCAL, cameraBasis, ringBasis, softMask, maskStats, makeView, carve, boundOf, reproject, tableHeight, reconstruct, dissent, revolve, mirror, yawFlip, elevationOf, SHAPES, type View } from './hull'
-import { centralBlob, judge } from './segment'
+import { FOCAL, cameraBasis, ringBasis, turnBasis, turnEnd, pickTurn, softMask, maskStats, makeView, carve, boundOf, reproject, tableHeight, reconstruct, dissent, revolve, mirror, yawFlip, elevationOf, SHAPES, type View } from './hull'
+import { centralBlob, judge, fillHoles, steady, type Cut } from './segment'
 
 // Vérité terrain : le vase des essais (200 mm de haut, section ovale 140 × 98 mm), en unités « distance de prise de
 // vue = 1 » (55 cm), centré sur l'origine, pied à y = −H/2. Rouge en haut, bleu en bas.
@@ -174,4 +174,83 @@ describe('silhouettes : ce que l’on sait de la forme remplace des photos', () 
     // photo « de face » prise du dessus : pas de plan de symétrie, rien n'est ajouté
     expect(mirror(half, [0, -1, 0]).views.length).toBe(6)
   }, 60_000)
+})
+
+describe('silhouettes : table tournante', () => {
+  // écart à la première image au fil d'un tour : il monte, reste haut, puis retombe quand le sujet revient
+  const film = (period: number, frames: number, noise = 1) => Array.from({ length: frames }, (_, i) => { const a = 2 * Math.PI * (i % period) / period; return i ? Math.max(0, 20 * Math.min(1, Math.min(a, 2 * Math.PI - a) / 0.5) + noise * rnd()) : 0 })
+  it('le tour est refermé à l’image qui ressemble de nouveau à la première, pas avant', () => {
+    for (let n = 10; n < 60; n++) expect(turnEnd(film(60, n))).toBeNull()
+    expect(Math.abs(turnEnd(film(60, 64))! - 60)).toBeLessThanOrEqual(1)
+    expect(Math.abs(turnEnd(film(150, 160, 2))! - 150)).toBeLessThanOrEqual(1)
+  })
+  it('la courbe hésite avant son creux (mesuré dans la page) : c’est le creux qui est rendu, pas l’hésitation', () => {
+    const seen = [0, 4, 7.7, 11.2, 14.8, 17.6, 20.2, 22.4, 22.9, 23.5, 24.2, 24.5, 23.8, 23.3, 21.5, 18.9, 16.4, 14.3, 11.2, 8, 5.1, 4.4, 5.5, 5.3, 1.9, 2.5, 6.3, 9.9, 13.5]
+    expect(turnEnd(seen.slice(0, 26))).toBeNull()
+    expect(turnEnd(seen)).toBe(24)
+    // autre film mesuré : un palier à 11,5 (20 % du maximum) une seconde avant le retour n'est pas la fin du tour
+    const flat = [0, 6.1, 11.9, 15.1, 21.6, 28.4, 32.8, 35.9, 40.4, 41.5, 43.8, 45.1, 45.8, 46.5, 47, 47, 47.8, 49.1, 50.1, 50.8, 51.2, 51.3, 51.2, 51.3, 51, 51.3, 52.2, 52.4, 52.9, 51.5, 50, 47.9, 45.5, 43.6, 40.1, 35.3, 30.4, 24.1, 18.8, 14, 12.7, 11.5, 11.5, 11.7, 12, 12.2]
+    expect(turnEnd(flat)).toBeNull()
+    expect(turnEnd([...flat, 9, 4.2, 1.1, 5.8, 11, 15, 21])).toBe(flat.length + 2)
+    // troisième film mesuré : palier à 8 quand le premier pas valait 6,1 ; le retour est à 0, quatre images plus loin
+    const tail = [0, 6.1, 9.8, 14, 22, 31, 40, 47, 51, 52, 51, 48, 42, 35, 29.6, 23.5, 18.6, 13.3, 11.5, 8.9, 7.9, 8, 8.4, 8.6]
+    expect(turnEnd(tail)).toBeNull()
+    expect(turnEnd([...tail, 6.5, 3.1, 0.4, 4, 7, 9, 9])).toBe(tail.length + 2)
+  })
+  it('table à l’arrêt (rien que du bruit) : jamais de tour ; arrêt à la main : la fin, ou le meilleur retour s’il est net', () => {
+    const still = Array.from({ length: 80 }, (_, i) => (i ? 1.5 + rnd() : 0))
+    expect(turnEnd(still)).toBeNull()
+    expect(turnEnd(still, true)).toBe(80)
+    expect(turnEnd(film(60, 40), true)).toBe(40)                             // arrêté avant la fin du tour : tout le film
+    expect(Math.abs(turnEnd(film(60, 62), true)! - 60)).toBeLessThanOrEqual(1) // arrêté juste après : l'image du retour
+  })
+  it('images gardées à intervalles de temps égaux, avec leur vraie part de tour', () => {
+    const times = Array.from({ length: 101 }, (_, i) => 1000 + i * 200 + (i % 3) * 30)   // cadence irrégulière
+    const { ids, turns } = pickTurn(times, 100, 36)
+    expect(ids).toHaveLength(36); expect(ids[0]).toBe(0); expect(new Set(ids).size).toBe(36)
+    turns.forEach((t, k) => { expect(Math.abs(t - k / 36)).toBeLessThan(0.006); expect(t).toBeCloseTo((times[ids[k]] - times[0]) / (times[100] - times[0]), 9) })
+    expect(pickTurn([0, 100, 200], 3, 36).turns).toEqual([0, 1 / 3, 2 / 3])  // film court, arrêté sans image de retour
+    expect(pickTurn([], 0, 36).ids).toEqual([])
+  })
+  it('le repère de l’appareil fixe, tourné autour de la verticale, garde sa hauteur et reste orthonormé', () => {
+    const b0 = cameraBasis(40, 70, 8), b = turnBasis(b0, 1.3)
+    expect(elevationOf(b)).toBeCloseTo(elevationOf(b0), 6); expect(b[4]).toBeCloseTo(b0[4], 6)
+    const r = b.slice(0, 3), u = b.slice(3, 6), f = b.slice(6, 9)
+    expect(Math.hypot(...f)).toBeCloseTo(1, 6); expect(cross(r, u).map((v, i) => v + f[i]).reduce((s, v) => s + Math.abs(v), 0)).toBeLessThan(1e-6)
+  })
+  it('un tour de table, sujet décentré de 3 cm sur le plateau : dimensions à 8 % (le recalage le ramène au centre)', async () => {
+    // le sujet tourne devant l'appareil fixe = l'appareil tourne autour d'un sujet posé à 3 cm de l'axe
+    const off = POINTS.map((v, i) => (i % 3 === 0 ? v + 0.03 * K : v)), n = 24
+    const turn = () => Array.from({ length: n }, (_, i) => shot(2 * Math.PI * i / n, 25, 1, [0, 0, 0], 120, 160, off))
+    const r = await reconstruct(turn(), { res: 64, tol: 0.05 }), d = size(r.mesh.positions).d
+    d.forEach((v, i) => expect(Math.abs(v / TRUE[i] - 1)).toBeLessThan(0.08))
+    expect(r.coherence).toBeGreaterThan(0.85)
+  })
+  it('décor appris d’une image à l’autre : le plateau pris avec le sujet dans quelques images est retiré, le sujet reste entier', () => {
+    const W = 48, Hh = 64, n = 12, plate = (x: number, y: number) => y >= 44 && y < 54 && x >= 6 && x < 42
+    const cuts: Cut[] = Array.from({ length: n }, (_, i) => {
+      const half = 6 + 5 * Math.abs(Math.cos(Math.PI * i / n)), bin = new Uint8Array(W * Hh), rgb = new Uint8ClampedArray(W * Hh * 4)
+      for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) {
+        const q = y * W + x, obj = y >= 20 && y < 44 && Math.abs(x - 24) < half
+        const c = obj ? [200 + ((x + i * 3) % 5) * 8, 150, 60] : plate(x, y) ? [245, 245, 245] : [40, 50, 70 + (x % 3)]
+        rgb.set([...c, 255], q * 4); bin[q] = obj || (i % 4 === 1 && plate(x, y)) ? 1 : 0      // une image sur quatre avale le plateau
+      }
+      return { w: W, h: Hh, bin, cw: W, ch: Hh, rgb, ...judge(bin, W, Hh) }
+    })
+    const out = steady(cuts)
+    out.forEach((c, i) => {
+      const half = 6 + 5 * Math.abs(Math.cos(Math.PI * i / n))
+      let wrong = 0
+      for (let y = 0; y < Hh; y++) for (let x = 0; x < W; x++) if (c.bin[y * W + x] !== (y >= 20 && y < 44 && Math.abs(x - 24) < half ? 1 : 0)) wrong++
+      expect(wrong).toBe(0)
+    })
+    expect(cuts[1].bin[48 * W + 10]).toBe(1)                                   // les silhouettes d'origine ne sont pas modifiées
+    expect(steady(cuts.slice(0, 4))).toHaveLength(4)                          // trop peu d'images pour apprendre un décor : rendues telles quelles
+  })
+  it('bouche les trous d’une silhouette sans toucher au dehors', () => {
+    const w = 9, h = 9, bin = new Uint8Array(w * h)
+    for (let y = 2; y < 7; y++) for (let x = 2; x < 7; x++) bin[y * w + x] = y === 4 && x === 4 ? 0 : 1
+    const out = fillHoles(bin, w, h)
+    expect(out[4 * w + 4]).toBe(1); expect(out[0]).toBe(0); expect(out.reduce((s, v) => s + v, 0)).toBe(25)
+  })
 })
