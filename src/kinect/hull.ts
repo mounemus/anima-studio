@@ -84,6 +84,9 @@ export const CAPTURES: { id: Capture; label: string; hint: string }[] = [
   { id: 'table', label: 'Table tournante : l’appareil reste fixe', hint: 'Table tournante : appareil posé (trépied, appui), 20 à 30° au-dessus du sujet, sujet au centre de la table. Un tour filmé suffit : les images sont prises seules, à des angles exacts.' },
 ]
 export const captureOf = (id: unknown) => CAPTURES.find((x) => x.id === id) ?? CAPTURES[0]
+/** Relief par IA (`relief.ts`) : sans, prudent (ce dont le modèle de profondeur est sûr), marqué (tout ce qu'il voit). */
+export type Relief = '' | 'prudent' | 'marque'
+export const RELIEFS: { id: Relief; label: string }[] = [{ id: '', label: 'Sans' }, { id: 'prudent', label: 'Prudent' }, { id: 'marque', label: 'Marqué' }]
 
 const rotY = (v: number[], a: number): number[] => { const c = Math.cos(a), s = Math.sin(a); return [c * v[0] + s * v[2], v[1], -s * v[0] + c * v[2]] }
 /** Table tournante : le sujet a tourné de `a` devant l'appareil fixe, ce qui revient à faire tourner l'appareil
@@ -226,26 +229,28 @@ export function carve(views: View[], n: number, bound: number, tol = 0.05, floor
 }
 
 /** Le volume revu depuis chaque photo : pour chaque vue, le recouvrement avec sa silhouette (0 à 1), le rapport des
- *  aires et l'écart des centres (en points de la silhouette). Sert à recaler et à noter la cohérence. */
+ *  aires, l'écart des centres (en points de la silhouette) et la part de la silhouette que le volume remplit (`cover`).
+ *  Sert à recaler, à noter la cohérence et à retenir le relief. */
 export function reproject(views: View[], grid: Float32Array, n: number, bound: number) {
   const dim = n + 1, step = 2 * bound / n
   const inside: number[] = []
   for (let q = 0; q < grid.length; q++) if (grid[q] > 0.5) inside.push(q)
   return views.map((v) => {
     const L = Math.max(v.w, v.h), F = FOCAL * v.s * L, cx = v.w / 2 + v.ox * L, cy = v.h / 2 - v.oy * L, hit = new Uint8Array(v.w * v.h)
+    const fat = Math.max(2, Math.ceil(step * F) + 1), off = (fat - 2) >> 1   // une case couvre `step · F` points d'image : pas de trous entre les cases, quelle que soit la finesse
     for (const q of inside) {
       const x = -bound + (q % dim) * step, y = -bound + (Math.floor(q / dim) % dim) * step, z = -bound + Math.floor(q / (dim * dim)) * step
       const zc = dot([x, y, z], v.f) + 1
       if (zc < 0.05) continue
       const px = Math.floor(cx + F * dot([x, y, z], v.r) / zc), py = Math.floor(cy - F * dot([x, y, z], v.u) / zc)
-      for (let b = 0; b < 2; b++) for (let a = 0; a < 2; a++) { const X = px + a, Y = py + b; if (X >= 0 && Y >= 0 && X < v.w && Y < v.h) hit[Y * v.w + X] = 1 }   // deux points de large : pas de trous entre les cases
+      for (let b = 0; b < fat; b++) for (let a = 0; a < fat; a++) { const X = px + a - off, Y = py + b - off; if (X >= 0 && Y >= 0 && X < v.w && Y < v.h) hit[Y * v.w + X] = 1 }
     }
     let both = 0, either = 0, ap = 0, am = 0, sxp = 0, syp = 0, sxm = 0, sym = 0
     for (let y = 0; y < v.h; y++) for (let x = 0; x < v.w; x++) {
       const p = hit[y * v.w + x], m = v.mask[y * v.w + x] > 0.5 ? 1 : 0
       if (p) { ap++; sxp += x; syp += y } if (m) { am++; sxm += x; sym += y } if (p & m) both++; if (p | m) either++
     }
-    return { iou: either ? both / either : 0, ratio: ap ? Math.sqrt(am / ap) : 1, dx: ap && am ? sxm / am - sxp / ap : 0, dy: ap && am ? sym / am - syp / ap : 0, empty: !ap }
+    return { iou: either ? both / either : 0, cover: am ? both / am : 1, ratio: ap ? Math.sqrt(am / ap) : 1, dx: ap && am ? sxm / am - sxp / ap : 0, dy: ap && am ? sym / am - syp / ap : 0, empty: !ap }
   })
 }
 /** Recale chaque vue sur le volume trouvé par l'ensemble : rattrape un objet décentré et une distance qui a varié.
@@ -317,7 +322,7 @@ export function trimCones(grid: Float32Array, n: number, bound: number, elevDeg:
 
 // ───────── surface et couleur ─────────
 
-const lookup = (grid: Float32Array, n: number, bound: number) => {
+export const lookup = (grid: Float32Array, n: number, bound: number) => {
   const dim = n + 1, step = 2 * bound / n
   return (x: number, y: number, z: number) => {
     const gx = Math.max(0, Math.min(n - 1e-6, (x + bound) / step)), gy = Math.max(0, Math.min(n - 1e-6, (y + bound) / step)), gz = Math.max(0, Math.min(n - 1e-6, (z + bound) / step))
@@ -338,7 +343,25 @@ export function surface(grid: Float32Array, n: number, bound: number): Mesh {
   g.dispose()
   return { positions, colors: null, indices }
 }
-/** Couleur de chaque sommet : moyenne des photos qui le regardent de face et que le volume ne cache pas.
+/** Chaque triangle coupé en quatre par le milieu de ses arêtes : la forme ne change pas, mais la couleur, portée par
+ *  les sommets, gagne en finesse (deux fois plus de points dans chaque sens). */
+export function subdivide(m: Mesh): Mesh {
+  const nv = m.positions.length / 3, P = new Float32Array((nv + m.indices.length) * 3), I = new Uint32Array(m.indices.length * 4), mid = new Map<number, number>()
+  P.set(m.positions)
+  let n = nv
+  const half = (a: number, b: number) => {
+    const key = a < b ? a * nv + b : b * nv + a
+    let i = mid.get(key)
+    if (i === undefined) { i = n++; for (let c = 0; c < 3; c++) P[i * 3 + c] = (P[a * 3 + c] + P[b * 3 + c]) / 2; mid.set(key, i) }
+    return i
+  }
+  for (let t = 0; t < m.indices.length; t += 3) { const a = m.indices[t], b = m.indices[t + 1], c = m.indices[t + 2], ab = half(a, b), bc = half(b, c), ca = half(c, a); I.set([a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca], t * 4) }
+  return { positions: P.slice(0, n * 3), colors: null, indices: I }
+}
+const SHARP = 40
+/** Couleur de chaque sommet : celle des photos qui le regardent le plus de face et que le volume ne cache pas. Le
+ *  poids chute vite avec l'angle (`SHARP`) : deux ou trois photos voisines comptent, pas tout le tour, sinon les
+ *  photos, qui ne se superposent jamais exactement sur un volume approché, se brouillent l'une l'autre.
  *  Sans photo qui le voie (dessous, creux), gris neutre. */
 export function colorize(m: Mesh, views: View[], grid: Float32Array, n: number, bound: number): Float32Array {
   const val = lookup(grid, n, bound), e = 2 * bound / n, p = m.positions, nv = p.length / 3, out = new Float32Array(nv * 3)
@@ -356,7 +379,7 @@ export function colorize(m: Mesh, views: View[], grid: Float32Array, n: number, 
       const zc = dot([x, y, z], v.f) + 1, L = Math.max(v.cw, v.ch), F = FOCAL * v.s * L
       const px = Math.floor(v.cw / 2 + v.ox * L + F * dot([x, y, z], v.r) / zc), py = Math.floor(v.ch / 2 - v.oy * L - F * dot([x, y, z], v.u) / zc)
       if (px < 0 || py < 0 || px >= v.cw || py >= v.ch) continue
-      const o = (py * v.cw + px) * 4, w = facing ** 3
+      const o = (py * v.cw + px) * 4, w = facing ** SHARP
       r += v.rgb![o] * w; g += v.rgb![o + 1] * w; b += v.rgb![o + 2] * w; wsum += w
     }
     out[i * 3] = wsum ? r / wsum / 255 : 0.6; out[i * 3 + 1] = wsum ? g / wsum / 255 : 0.6; out[i * 3 + 2] = wsum ? b / wsum / 255 : 0.6
@@ -368,7 +391,9 @@ export function colorize(m: Mesh, views: View[], grid: Float32Array, n: number, 
 
 /** `cut` : part de la hauteur à couper sous l'objet quand la table n'a pas pu être trouvée (une seule hauteur de prise de vue).
  *  `color: false` : sans couleur, pour un essai rapide (comparer des hypothèses). */
-export interface HullOptions { res: number; tol: number; cut?: number; color?: boolean; onStep?: (label: string, t: number) => void }
+export interface HullOptions { res: number; tol: number; cut?: number; color?: boolean; /** maillage affiné avant la couleur */ fine?: boolean; onStep?: (label: string, t: number) => void
+  /** Passe facultative sur le volume fini, avant la surface : le relief d'après la profondeur des photos (`relief.ts`). */
+  relief?: (views: View[], grid: Float32Array, n: number, bound: number) => Promise<Float32Array | null> }
 export interface HullResult { mesh: Mesh; coherence: number; worst: number[]; table: boolean; views: number }
 export const HULL_DEFAULTS: HullOptions = { res: 96, tol: 0.05 }
 const breathe = () => new Promise<void>((ok) => setTimeout(ok, 0))
@@ -390,15 +415,17 @@ export async function reconstruct(views: View[], o: HullOptions = HULL_DEFAULTS)
     bound = boundOf(views)
   }
   o.onStep?.('Sculpture du volume', 0.5); await breathe()
-  const floor = tableHeight(views), grid = carve(views, o.res, bound, o.tol, floor ?? -Infinity)
+  const floor = tableHeight(views)
+  let grid = carve(views, o.res, bound, o.tol, floor ?? -Infinity)
   if (floor === null) {
     trimCones(grid, o.res, bound, views.reduce((s, v) => s + Math.asin(Math.max(-1, Math.min(1, -v.f[1]))), 0) / views.length * 180 / Math.PI)
     if (o.cut) trimBottom(grid, o.res, o.cut)
   }
+  if (o.relief) grid = (await o.relief(views, grid, o.res, bound)) ?? grid
   o.onStep?.('Surface', 0.75); await breathe()
-  const mesh = surface(grid, o.res, bound)
+  let mesh = surface(grid, o.res, bound)
   if (mesh.indices.length < 12) throw new Error('les silhouettes ne se recoupent pas : objet pas au centre des photos, ou détourage raté')
-  if (o.color !== false) { o.onStep?.('Couleur', 0.85); await breathe(); mesh.colors = colorize(mesh, views, grid, o.res, bound) }
+  if (o.color !== false) { o.onStep?.('Couleur', 0.85); await breathe(); if (o.fine) mesh = subdivide(mesh); mesh.colors = colorize(mesh, views, grid, o.res, bound) }
   const fit = reproject(views, grid, o.res, bound), coherence = fit.reduce((s, f) => s + f.iou, 0) / fit.length
   const worst = fit.map((f, i) => [f.iou, i]).filter(([iou]) => iou < coherence - 0.15).sort((a, b) => a[0] - b[0]).map(([, i]) => i)
   return { mesh, coherence, worst, table: floor !== null, views: views.length }

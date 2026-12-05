@@ -7,7 +7,9 @@
  * Rien ne quitte l'appareil : ni photo envoyée, ni clé, ni serveur.
  */
 import { FilesetResolver, ImageSegmenter, InteractiveSegmenter } from '@mediapipe/tasks-vision'
-import { cameraBasis, elevationOf, makeView, maskStats, mirror, reconstruct, revolve, ringBasis, shapeOf, turnBasis, yawFlip, HULL_DEFAULTS, type HullResult, type Shape, type Subject, type View } from './hull'
+import { depthEngine, depthOf, type DepthEngine } from './depth'
+import { alignDepth, cropBox, dig, gridDepth } from './relief'
+import { cameraBasis, elevationOf, makeView, maskStats, mirror, reconstruct, revolve, ringBasis, shapeOf, turnBasis, yawFlip, HULL_DEFAULTS, type HullResult, type Relief, type Shape, type Subject, type View } from './hull'
 
 // Doit être la version installée de @mediapipe/tasks-vision (0.10.35) : avec les fichiers de la 0.10.18 qu'utilisent
 // les ateliers à mains, le détourage échoue (« InteractiveSegmenterGraphV2 » inconnu).
@@ -16,7 +18,9 @@ const MODEL = 'https://storage.googleapis.com/mediapipe-models/interactive_segme
 /** Sujet « personne » : modèle qui sépare une personne (cheveux, peau, vêtements) du fond, 16 Mo, Apache 2.0. */
 const PERSON = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite'
 /** Côté long de la silhouette et de l'image qui donne la couleur. La silhouette fixe la finesse du volume. */
-export const MASK_SIDE = 192, COLOR_SIDE = 384
+export const MASK_SIDE = 256, COLOR_SIDE = 512
+/** Relief par IA : nombre de photos dont la profondeur est estimée (réparties sur le tour). Plus = plus lent. */
+export const RELIEF_VIEWS = 24
 
 const once = <T>(make: () => Promise<T>) => { let p: Promise<T> | null = null; return () => (p ??= make().catch((e) => { p = null; throw e })) }
 const gpuOrCpu = async <T>(make: (delegate: 'GPU' | 'CPU') => Promise<T>) => { try { return await make('GPU') } catch { return make('CPU') } }
@@ -124,12 +128,18 @@ export function cutPreview(c: Cut, side = 96): string {
  *  `skip` : photos écartées à la main. */
 export interface ScanOptions { res: number; elev: number; cut?: number; subject?: Subject; shape?: Shape; skip?: ReadonlySet<number>; onStep?: (label: string, t: number) => void
   /** Table tournante : l'appareil est resté fixe et le sujet a fait un tour. `turns[i]` : part de tour de la photo i (sinon i / n). */
-  table?: boolean; turns?: number[] }
+  table?: boolean; turns?: number[]
+  /** Relief par IA : creuser l'enveloppe d'après la profondeur estimée de chaque photo (`relief.ts`, `depth.ts`).
+   *  `prudent` : seulement ce qui dépasse nettement l'erreur du modèle (mesuré : peu de relief, rien d'abîmé).
+   *  `marque` : tout ce que le modèle voit (plus de relief, mais les parties minces et les bords peuvent être rognés). */
+  relief?: Relief }
 export const SCAN_OPTIONS: ScanOptions = { res: HULL_DEFAULTS.res, elev: 25 }
 export type Pose = 'gyroscope' | 'gyroscope, sens inversé' | 'tour régulier' | 'table tournante'
 /** `flags` : ce qui a écarté ou marqué chaque photo ; `previews` : la vignette de contrôle de chacune ; `pose` : d'où
  *  vient l'orientation retenue ; `views` : photos réellement utilisées ; `dropped` : écartées pour désaccord. */
-export interface ScanResult extends HullResult { flags: CutFlag[]; previews: string[]; pose: Pose; posed: boolean; dropped: number }
+export interface ScanResult extends HullResult { flags: CutFlag[]; previews: string[]; pose: Pose; posed: boolean; dropped: number
+  /** Relief par IA : photos dont la profondeur a servi, part du volume retirée, moteur ; `null` s'il n'a pas été fait (`reliefNote` dit pourquoi). */
+  relief: { views: number; carved: number; engine: DepthEngine } | null; reliefNote: string }
 
 /**
  * Photos → objet 3D, sur l'appareil. `bases[i]` : l'orientation de l'appareil à la photo i (`cameraBasis`), ou `null`.
@@ -178,8 +188,31 @@ export async function silhouetteScan(photos: Blob[], bases: (number[] | null)[],
     const c = await reconstruct(build(kept, h).views, { res: Math.min(48, o.res), tol: 0.05, color: false }).then((r) => r.coherence, () => 0)
     if (c > best + (k ? 0.03 : 0)) { best = c; hyp = h }      // à accord presque égal, la première hypothèse (le gyroscope) l'emporte
   }
-  const opts = { res: o.res, tol: 0.05, cut: o.cut, onStep: (label: string, t: number) => o.onStep?.(label, 0.7 + 0.3 * t) }
-  let ids = kept, b = build(ids, hyp), r = await reconstruct(b.views, opts), dropped = 0
+  let ids = kept, relief: ScanResult['relief'] = null, reliefNote = ''
+  // Relief par IA : la profondeur que le modèle voit dans chaque photo creuse l'enveloppe. Jamais bloquant : modèle
+  // injoignable, profondeur qui contredit les silhouettes ou creusement démesuré, et l'enveloppe seule est rendue.
+  const digRelief = async (views: View[], grid: Float32Array, gn: number, bound: number): Promise<Float32Array | null> => {
+    relief = null; reliefNote = ''
+    try {
+      o.onStep?.('Relief par IA : chargement du modèle (40 à 80 Mo la première fois)', 0.86)
+      const engine = await depthEngine()                     // sans carte graphique, une image prend plusieurs secondes sur un téléphone : moitié moins de photos
+      const real = Math.min(ids.length, views.length), m = Math.min(real, engine === 'processeur' ? RELIEF_VIEWS / 2 : RELIEF_VIEWS), zs: (Float32Array | null)[] = views.map(() => null), zh = zs.slice()   // les vues réelles viennent d'abord (les jumelles d'un sujet symétrique n'ont pas de photo)
+      for (let k = 0; k < m; k++) {
+        o.onStep?.(`Relief par IA ${k + 1} / ${m}`, 0.86 + 0.06 * k / m)
+        const vi = Math.floor(k * real / m), c = all[ids[vi]]!
+        zh[vi] = gridDepth(views[vi], grid, gn, bound)
+        zs[vi] = alignDepth(views[vi], await depthOf(photos[ids[vi]], cropBox(c.bin, c.w, c.h)), zh[vi]!, bound, { calm: o.relief === 'marque' ? 0 : 1 })
+      }
+      const used = zs.filter(Boolean).length
+      if (used < 3) { reliefNote = 'la profondeur estimée ne s’accorde pas avec les silhouettes'; return null }
+      const f = dig(views, zh, zs, grid, gn, bound, o.relief === 'marque' ? 0.05 : 0.01)
+      if (!f || f.carved > 0.6) { reliefNote = 'le relief entamait les silhouettes : écarté'; return null }
+      relief = { views: used, carved: f.carved, engine }
+      return f.grid
+    } catch (e) { reliefNote = `modèle de profondeur indisponible (${e instanceof Error ? e.message : e})`; return null }
+  }
+  const opts = { res: o.res, tol: 0.05, cut: o.cut, fine: true, relief: o.relief && shape.id !== 'revolution' ? digRelief : undefined, onStep: (label: string, t: number) => o.onStep?.(label, 0.7 + 0.3 * t) }
+  let b = build(ids, hyp), r = await reconstruct(b.views, opts), dropped = 0
   // contrôle : les photos qui contredisent toutes les autres (doigt devant l'objectif, objet bougé, mauvaise visée)
   // sont écartées et le volume est refait sans elles, tant qu'il en reste assez. Trois passes au plus : une mauvaise
   // photo peut en cacher une autre (vu à l'essai : un aplat uni détouré en « objet » n'apparaît qu'à la deuxième).
@@ -190,6 +223,6 @@ export async function silhouetteScan(photos: Blob[], bases: (number[] | null)[],
     ids = ids.filter((i) => !bad.has(i)); dropped += bad.size
     b = build(ids, hyp); r = await reconstruct(b.views, opts)
   }
-  return { ...r, views: ids.length, flags, previews: all.map((c) => (c ? cutPreview(c) : '')), pose: hyp.pose, posed: hyp.pose !== 'tour régulier', dropped }
+  return { ...r, views: ids.length, flags, previews: all.map((c) => (c ? cutPreview(c) : '')), pose: hyp.pose, posed: hyp.pose !== 'tour régulier', dropped, relief, reliefNote }
 }
 export { cameraBasis }

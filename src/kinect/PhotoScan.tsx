@@ -11,7 +11,7 @@ import { Qr } from '../remote/Qr'
 import type { Mesh } from './core'
 import type { Origin } from './advice'
 import { takePhotos } from './handoff'
-import { CAPTURES, SHAPES, SUBJECTS, captureOf, shapeOf, subjectOf, type Capture, type Shape, type Subject } from './hull'
+import { CAPTURES, RELIEFS, SHAPES, SUBJECTS, captureOf, shapeOf, subjectOf, type Capture, type Relief, type Shape, type Subject } from './hull'
 import { PHOTO_BRIDGE, PLACEMENT, frameFromPoses, parseBridge, photoInbox, placeScan, plyToMesh, type BridgeState, type Frame, type Placement } from './photo'
 import type { ScanResult } from './segment'
 
@@ -46,7 +46,8 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
   const [skip, setSkip] = useState<ReadonlySet<number>>(new Set())      // photos écartées à la main, sur la planche de contrôle
   const [prise, setPrise] = useState<Capture>('main')                    // à la main, ou table tournante (appareil fixe)
   const turns = useRef<number[] | undefined>(undefined)                  // part de tour de chaque image d'un tour filmé
-  const now = useRef({ subject, shape, skip, table: prise === 'table' }); now.current = { subject, shape, skip, table: prise === 'table' }
+  const [relief, setRelief] = useState<Relief>(() => RELIEFS.find((x) => x.id === localStorage.getItem('digiart:scan:relief'))?.id ?? '')                             // relief par IA : la profondeur estimée de chaque photo creuse l'enveloppe
+  const now = useRef({ subject, shape, skip, table: prise === 'table', relief }); now.current = { subject, shape, skip, table: prise === 'table', relief }
   const [prog, setProg] = useState<{ label: string; t: number } | null>(null)
   const [report, setReport] = useState<ScanResult | null>(null)
   const [place, setPlace] = useState<Placement>(PLACEMENT)
@@ -95,7 +96,7 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
     const p = takePhotos()
     if (!p?.photos.length) return
     const sub = subjectOf(p.sujet).id, sh = shapeOf(p.forme).id, pr = captureOf(p.prise).id
-    setSubject(sub); setShape(sh); setPrise(pr); turns.current = p.tours; now.current = { subject: sub, shape: sh, skip: now.current.skip, table: pr === 'table' }; add(p.photos, p.bases); void scanHere()
+    setSubject(sub); setShape(sh); setPrise(pr); turns.current = p.tours; now.current = { ...now.current, subject: sub, shape: sh, table: pr === 'table' }; add(p.photos, p.bases); void scanHere()
   }, [])
 
   // ───────── moteur COLMAP : le pont d'un PC ─────────
@@ -209,6 +210,12 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
       </>}
       {here ? <>
         {!ui.phone && subjectForm}
+        {shape !== 'revolution' && <>
+          <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Relief par IA (expérimental)
+            <select value={relief} onChange={(e) => { const v = e.target.value as Relief; setRelief(v); localStorage.setItem('digiart:scan:relief', v) }} disabled={working} style={sel}>{RELIEFS.map((x) => <option key={x.id} value={x.id} style={opt}>{x.label}</option>)}</select>
+          </label>
+          {relief && <p style={{ ...hint, marginTop: 0 }}>Un modèle de profondeur estime le relief de chaque photo et creuse la forme. Il tourne sur l'appareil ; 40 à 80 Mo sont téléchargés la première fois, puis gardés. {relief === 'marque' ? 'Marqué : plus de relief, mais les parties minces et les bords peuvent être rognés.' : 'Prudent : ne creuse que ce dont le modèle est sûr ; effet souvent faible.'} Relief plausible, pas une mesure.</p>}
+        </>}
         {(!ui.phone || count.n > 0) && <label style={{ fontSize: 11, color: '#aaa', display: 'block' }}>Finesse
           <select value={res} onChange={(e) => setRes(e.target.value)} disabled={working} style={sel}>{FINESSE.map(([v, l]) => <option key={v} value={v} style={opt}>{l}</option>)}</select>
         </label>}
@@ -240,6 +247,7 @@ export function PhotoScan({ ui, onMesh }: { ui: Ui; onMesh: (m: Mesh, origine: O
           <div>{report.views} photo{report.views > 1 ? 's' : ''} utilisée{report.views > 1 ? 's' : ''} sur {report.flags.length}{bad ? ` ; ${bad} écartée${bad > 1 ? 's' : ''}` : ''}{cropped ? ` ; ${cropped} où le cadre coupe le sujet` : ''}.</div>
           {still ? <div style={{ color: '#ffd200' }}>L'appareil n'a pas tourné autour du sujet : les angles sont devinés. Si le sujet est sur une table tournante, choisir « Table tournante » dans « Prise de vue » et filmer un tour.</div>
             : level !== 'échec' && level !== 'bon' && <div style={{ color: '#ffb86b' }}>Pour mieux faire : sujet au centre du cercle, même distance, fond dégagé.</div>}
+          {report.relief ? <div>Relief par IA : profondeur de {report.relief.views} photos, {Math.round(report.relief.carved * 100)} % du volume retiré ({report.relief.engine}).</div> : report.reliefNote && <div style={{ color: '#ffb86b' }}>Relief par IA non appliqué : {report.reliefNote}.</div>}
           <div>Orientation : {report.pose === 'tour régulier' ? (allPosed ? 'le gyroscope ne s’accordait pas avec les photos, tour régulier supposé.' : 'pas de gyroscope, tour régulier supposé.') : `${report.pose}.`} {report.table ? 'Table trouvée : dessous à plat.' : 'Une seule hauteur de prise de vue : le cône sous le pied est retiré quand il est reconnu ; sinon, réglage ci-dessous ou une photo de plus haut.'}</div>
           <div style={{ color: '#aaa', marginTop: 6 }}>Contrôle des détourages (toucher une vignette pour l'écarter ou la reprendre, puis reconstruire) :</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(52px, 1fr))', gap: 4, marginTop: 4 }}>
