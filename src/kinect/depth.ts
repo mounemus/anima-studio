@@ -45,12 +45,13 @@ const open = () => (ready ??= (async () => {
 })().catch((e) => { ready = null; throw e }))
 
 const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225]
-const done = new WeakMap<Blob, Promise<DepthMap>>()
+const done = new WeakMap<Blob, { key: string; p: Promise<DepthMap> }>()
 
 /** Une photo et le cadre de son sujet (`cropBox`) → sa profondeur relative. Gardée tant que la photo existe. */
 export function depthOf(photo: Blob, box: { x0: number; y0: number; x1: number; y1: number }): Promise<DepthMap> {
-  let p = done.get(photo)
-  if (!p) { p = run(photo, box); done.set(photo, p); p.catch(() => done.delete(photo)) }
+  const key = [box.x0, box.y0, box.x1, box.y1].map((v) => v.toFixed(3)).join(), old = done.get(photo)
+  if (old?.key === key) return old.p
+  const p = run(photo, box); done.set(photo, { key, p }); p.catch(() => done.delete(photo))
   return p
 }
 export const depthEngine = () => open().then((x) => x.engine)

@@ -8,7 +8,7 @@
  */
 import { FilesetResolver, ImageSegmenter, InteractiveSegmenter } from '@mediapipe/tasks-vision'
 import { depthEngine, depthOf, type DepthEngine } from './depth'
-import { alignDepth, cropBox, dig, gridDepth } from './relief'
+import { alignDepth, cropBox, dig, gridDepth, inPhoto, type Box } from './relief'
 import { cameraBasis, elevationOf, makeView, maskStats, mirror, reconstruct, revolve, ringBasis, shapeOf, turnBasis, yawFlip, HULL_DEFAULTS, type HullResult, type Relief, type Shape, type Subject, type View } from './hull'
 
 // Doit être la version installée de @mediapipe/tasks-vision (0.10.35) : avec les fichiers de la 0.10.18 qu'utilisent
@@ -29,7 +29,8 @@ const pointer = once(async () => { const f = await files(); return gpuOrCpu((del
 const people = once(async () => { const f = await files(); return gpuOrCpu((delegate) => ImageSegmenter.createFromOptions(f, { baseOptions: { modelAssetPath: PERSON, delegate }, runningMode: 'IMAGE', outputCategoryMask: false, outputConfidenceMasks: true })) })
 
 export type CutFlag = '' | 'rien au centre' | 'objet coupé par le bord' | 'détourage raté' | 'ne s’accorde pas avec les autres' | 'écartée à la main'
-export interface Cut { w: number; h: number; bin: Uint8Array; cw: number; ch: number; rgb: Uint8ClampedArray; flag: CutFlag; area: number }
+/** `crop` : la part de la photo que ce détourage couvre (absent : la photo entière) ; `zoom` : de combien ce recadrage grossit. */
+export interface Cut { w: number; h: number; bin: Uint8Array; cw: number; ch: number; rgb: Uint8ClampedArray; flag: CutFlag; area: number; crop?: Box; zoom?: number }
 
 /** Ne garde que la tache qui contient le centre de l'image (ou la plus proche de lui) : le reste est du décor. */
 export function centralBlob(bin: Uint8Array, w: number, h: number): Uint8Array {
@@ -92,10 +93,11 @@ export function cutOut(photo: Blob, subject: Subject = 'objet'): Promise<Cut> {
   const mine = done.get(photo) ?? {}; done.set(photo, mine)
   return (mine[subject] ??= cut(photo, subject).catch((e) => { delete mine[subject]; throw e }))
 }
-async function cut(photo: Blob, subject: Subject): Promise<Cut> {
-  const seg = subject === 'personne' ? await people() : await pointer(), bmp = await createImageBitmap(photo), k = COLOR_SIDE / Math.max(bmp.width, bmp.height)
-  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k))
-  const ctx = c.getContext('2d', { willReadFrequently: true })!; ctx.drawImage(bmp, 0, 0, c.width, c.height); bmp.close()
+async function cut(photo: Blob, subject: Subject, crop?: Box): Promise<Cut> {
+  const seg = subject === 'personne' ? await people() : await pointer(), bmp = await createImageBitmap(photo), bx = crop ?? { x0: 0, y0: 0, x1: 1, y1: 1 }
+  const sw = (bx.x1 - bx.x0) * bmp.width, sh = (bx.y1 - bx.y0) * bmp.height, k = COLOR_SIDE / Math.max(sw, sh), zoom = Math.max(bmp.width, bmp.height) / Math.max(sw, sh)
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(sw * k)); c.height = Math.max(1, Math.round(sh * k))
+  const ctx = c.getContext('2d', { willReadFrequently: true })!; ctx.drawImage(bmp, bx.x0 * bmp.width, bx.y0 * bmp.height, sw, sh, 0, 0, c.width, c.height); bmp.close()
   const rgb = ctx.getImageData(0, 0, c.width, c.height).data
   const masks = (seg instanceof ImageSegmenter ? seg.segment(c) : seg.segment(c, { keypoint: { x: 0.5, y: 0.5 } })).confidenceMasks ?? []
   // personne : le premier masque est « le fond » ; objet désigné : le dernier est « ce qui est sous le point »
@@ -109,7 +111,7 @@ async function cut(photo: Blob, subject: Subject): Promise<Cut> {
   masks.forEach((x) => x.close())
   const bin = centralBlob(raw, w, h), verdict = judge(bin, w, h)
   // un buste sort toujours du cadre par le bas : ce n'est pas un défaut
-  return { w, h, bin, cw: c.width, ch: c.height, rgb, ...verdict, flag: subject === 'personne' && verdict.flag === 'objet coupé par le bord' ? '' : verdict.flag }
+  return { w, h, bin, cw: c.width, ch: c.height, rgb, ...verdict, flag: subject === 'personne' && verdict.flag === 'objet coupé par le bord' ? '' : verdict.flag, crop, zoom }
 }
 /** Vignette de contrôle : la photo, assombrie hors de ce que le moteur a pris pour l'objet. */
 export function cutPreview(c: Cut, side = 96): string {
@@ -141,7 +143,9 @@ export interface ScanResult extends HullResult { flags: CutFlag[]; previews: str
   /** Relief par IA : photos dont la profondeur a servi, part du volume retirée, moteur ; `null` s'il n'a pas été fait (`reliefNote` dit pourquoi). */
   relief: { views: number; carved: number; engine: DepthEngine } | null; reliefNote: string
   /** Les vues retenues, recalées, et la photo de chacune : ce qu'il faut pour confronter un autre objet aux mêmes silhouettes (`gen.ts`). */
-  cams: View[]; owner: number[] }
+  cams: View[]; owner: number[]
+  /** La part de sa photo que couvre chaque vue (absent : la photo entière). */
+  crops: (Box | undefined)[] }
 
 /**
  * Photos → objet 3D, sur l'appareil. `bases[i]` : l'orientation de l'appareil à la photo i (`cameraBasis`), ou `null`.
@@ -153,7 +157,7 @@ export async function silhouetteScan(photos: Blob[], bases: (number[] | null)[],
   const shape = shapeOf(o.shape), subject = o.subject ?? 'objet', n = photos.length
   const all: (Cut | null)[] = [], flags: CutFlag[] = []
   for (let i = 0; i < n; i++) {
-    o.onStep?.(`Détourage ${i + 1} / ${n}`, 0.6 * i / n)
+    o.onStep?.(`Détourage ${i + 1} / ${n}`, 0.4 * i / n)
     let c: Cut | null = null
     try { c = await cutOut(photos[i], subject) } catch (e) { if (i === 0) throw e }   // modèle injoignable : inutile de continuer
     all.push(c); flags.push(!c ? 'détourage raté' : o.skip?.has(i) ? 'écartée à la main' : c.flag)
@@ -164,6 +168,23 @@ export async function silhouetteScan(photos: Blob[], bases: (number[] | null)[],
   if (o.table) {   // appareil fixe : le décor ne bouge pas d'une image à l'autre, on s'en sert pour nettoyer les silhouettes
     steady(kept.map((i) => all[i]!)).forEach((c, k) => { all[kept[k]] = c; flags[kept[k]] = c.flag })
     kept = usable()
+  }
+  // Sujet petit dans l'image (appareil loin, sujet posé sur une table) : second détourage, recadré sur lui. La
+  // silhouette, la couleur et les images envoyées à l'IA y gagnent autant que le recadrage grossit (vu sur un essai
+  // réel : le sujet tenait dans un quart de l'image, donc 64 points de silhouette au lieu de 256).
+  // Table tournante : un seul cadre pour toutes les images, le décor devant rester à la même place de l'une à l'autre.
+  if (kept.length) {
+    const pad = (c: Cut): Box => { const b = cropBox(c.bin, c.w, c.h, 0.25); return { x0: Math.max(0, b.x0), y0: Math.max(0, b.y0), x1: Math.min(1, b.x1), y1: Math.min(1, b.y1) } }
+    const boxes = kept.map((i) => pad(all[i]!)), union = boxes.reduce((a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) })), fine: number[] = []
+    for (const [k, i] of kept.entries()) {
+      const box = o.table ? union : boxes[k], c0 = all[i]!
+      if (Math.max((box.x1 - box.x0) * c0.cw, (box.y1 - box.y0) * c0.ch) > 0.7 * Math.max(c0.cw, c0.ch)) continue   // le sujet remplit déjà l'image
+      o.onStep?.(`Détourage fin ${k + 1} / ${kept.length}`, 0.4 + 0.2 * k / kept.length)
+      const c = await cut(photos[i], subject, box).catch(() => null)
+      if (c && !c.flag) { all[i] = c; fine.push(i) }           // détourage fin raté : le premier, moins fin, est gardé
+      await new Promise((ok) => setTimeout(ok, 0))
+    }
+    if (o.table && fine.length >= 6) { steady(fine.map((i) => all[i]!)).forEach((c, k) => { all[fine[k]] = c; flags[fine[k]] = c.flag }); kept = usable() }
   }
   if (kept.length < shape.min) throw new Error(`${kept.length} photo${kept.length > 1 ? 's' : ''} exploitable${kept.length > 1 ? 's' : ''} sur ${n} ; il en faut ${shape.min} pour « ${shape.label} ». Regarder les vignettes : l'objet doit être seul au centre.`)
 
@@ -180,7 +201,7 @@ export async function silhouetteScan(photos: Blob[], bases: (number[] | null)[],
   // objet de révolution : d'où l'on tourne autour n'a aucune importance, une seule hypothèse suffit
   const hyps = o.table ? (shape.id === 'revolution' ? [turn(1)] : [turn(1), turn(-1)]) : shape.id === 'revolution' ? [gyro[0] ?? ring(1)] : [...gyro, ring(1), ring(-1)]
   const build = (ids: number[], h: Hyp): { views: View[]; owner: number[] } => {
-    const real = ids.map((i) => { const c = all[i]!; return makeView(c.bin, c.w, c.h, h.basis(i), c.rgb, c.cw, c.ch) })
+    const real = ids.map((i) => { const c = all[i]!, v = makeView(c.bin, c.w, c.h, h.basis(i), c.rgb, c.cw, c.ch); v.s = c.zoom ?? 1; return v })   // image recadrée : focale d'autant plus longue
     const x = shape.id === 'revolution' ? revolve(real, Math.max(8, Math.ceil(36 / real.length))) : shape.id === 'symetrique' ? mirror(real, h.basis(0)) : { views: real, owner: real.map((_, k) => k) }
     return { views: x.views, owner: x.owner.map((k) => ids[k]) }
   }
@@ -203,7 +224,8 @@ export async function silhouetteScan(photos: Blob[], bases: (number[] | null)[],
         o.onStep?.(`Relief par IA ${k + 1} / ${m}`, 0.86 + 0.06 * k / m)
         const vi = Math.floor(k * real / m), c = all[ids[vi]]!
         zh[vi] = gridDepth(views[vi], grid, gn, bound)
-        zs[vi] = alignDepth(views[vi], await depthOf(photos[ids[vi]], cropBox(c.bin, c.w, c.h)), zh[vi]!, bound, { calm: o.relief === 'marque' ? 0 : 1 })
+        const bx = cropBox(c.bin, c.w, c.h)                    // le cadre du sujet dans la vue ; le modèle, lui, lit la photo entière
+        zs[vi] = alignDepth(views[vi], { ...await depthOf(photos[ids[vi]], inPhoto(c.crop, bx)), ...bx }, zh[vi]!, bound, { calm: o.relief === 'marque' ? 0 : 1 })
       }
       const used = zs.filter(Boolean).length
       if (used < 3) { reliefNote = 'la profondeur estimée ne s’accorde pas avec les silhouettes'; return null }
@@ -225,6 +247,6 @@ export async function silhouetteScan(photos: Blob[], bases: (number[] | null)[],
     ids = ids.filter((i) => !bad.has(i)); dropped += bad.size
     b = build(ids, hyp); r = await reconstruct(b.views, opts)
   }
-  return { ...r, views: ids.length, flags, previews: all.map((c) => (c ? cutPreview(c) : '')), pose: hyp.pose, posed: hyp.pose !== 'tour régulier', dropped, relief, reliefNote, cams: b.views, owner: b.owner }
+  return { ...r, views: ids.length, flags, previews: all.map((c) => (c ? cutPreview(c) : '')), pose: hyp.pose, posed: hyp.pose !== 'tour régulier', dropped, relief, reliefNote, cams: b.views, owner: b.owner, crops: b.owner.map((i) => all[i]!.crop) }
 }
 export { cameraBasis }

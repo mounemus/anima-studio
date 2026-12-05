@@ -8,7 +8,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import type { Mesh } from './core'
 import type { View } from './hull'
-import { cropBox } from './relief'
+import { cropBox, inPhoto, type Box } from './relief'
 import { applyPose, bounds, fitPose, genModelOf, pickViews, refineUv, sampleColors, silhouetteScore, weld, type GenModel } from './gen'
 
 const SIDE = 768                     // côté des images envoyées : assez pour le modèle, quatre tiennent dans une requête
@@ -19,12 +19,12 @@ const WANT_TRIS = 300_000
 export interface GenResult { mesh: Mesh; score: number; scores: number[]; model: GenModel; sent: number; seconds: number }
 
 /** La photo recadrée en carré sur le sujet, le décor remplacé par du blanc d'après la silhouette de la vue. */
-async function shot(photo: Blob, v: View): Promise<string> {
-  const bmp = await createImageBitmap(photo), box = cropBox(v.mask, v.w, v.h, 0.12)
+async function shot(photo: Blob, v: View, crop: Box | undefined): Promise<string> {
+  const bmp = await createImageBitmap(photo), box = cropBox(v.mask, v.w, v.h, 0.12), src = inPhoto(crop, box)   // `box` : dans la vue ; `src` : dans la photo
   const c = document.createElement('canvas'); c.width = c.height = SIDE
   const g = c.getContext('2d', { willReadFrequently: true })!
   g.fillStyle = '#fff'; g.fillRect(0, 0, SIDE, SIDE)
-  g.drawImage(bmp, box.x0 * bmp.width, box.y0 * bmp.height, (box.x1 - box.x0) * bmp.width, (box.y1 - box.y0) * bmp.height, 0, 0, SIDE, SIDE)
+  g.drawImage(bmp, src.x0 * bmp.width, src.y0 * bmp.height, (src.x1 - src.x0) * bmp.width, (src.y1 - src.y0) * bmp.height, 0, 0, SIDE, SIDE)
   bmp.close()
   const img = g.getImageData(0, 0, SIDE, SIDE), d = img.data
   for (let y = 0; y < SIDE; y++) for (let x = 0; x < SIDE; x++) {
@@ -75,12 +75,12 @@ async function readGlb(buf: ArrayBuffer): Promise<Part[]> {
  * sculptée, qui donne le départ de l'échelle et de la position. Rend l'objet du modèle posé dans le même repère,
  * couleurs aux sommets, avec sa note : recouvrement moyen de son contour et des silhouettes, sur toutes les vues.
  */
-export async function aiScan(photos: Blob[], cams: View[], owner: number[], hull: Mesh, model: GenModel, onStep?: (label: string, t: number) => void): Promise<GenResult> {
+export async function aiScan(photos: Blob[], cams: View[], owner: number[], crops: (Box | undefined)[], hull: Mesh, model: GenModel, onStep?: (label: string, t: number) => void): Promise<GenResult> {
   const spec = genModelOf(model), t0 = Date.now(), picks = pickViews(cams, owner, spec.views)
   if (!picks.length) throw new Error('aucune photo à envoyer')
   onStep?.(`Préparation de ${picks.length} photo${picks.length > 1 ? 's' : ''}`, 0.02)
   const images: string[] = []
-  for (const k of picks) images.push(await shot(photos[owner[k]], cams[k]))
+  for (const k of picks) images.push(await shot(photos[owner[k]], cams[k], crops[k]))
   onStep?.(`Envoi à ${spec.label}`, 0.06)
   const { id } = await (await call({ op: 'start', model, images })).json() as { id: string }
   for (;;) {

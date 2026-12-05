@@ -28,9 +28,9 @@ const SECTORS = 36
  *  vitesse de rotation au-delà de laquelle l'appareil « bouge » (°/s), et temps de calme exigé avant de déclencher (ms). */
 const LONG_SIDE = 2400, SOLO_SIDE = 1600, STEP = Math.PI / 18, MOVING = 14, CALM_MS = 280, MIN_GAP_MS = 700
 /** Vidéo à la main : au-delà de `BLUR` °/s l'image serait floue, et pas plus d'une image toutes les `VIDEO_GAP_MS`.
- *  Table tournante : une image toutes les `TABLE_MS` (côté long `TABLE_SIDE` : le moteur n'en lit pas plus),
+ *  Table tournante : une image toutes les `TABLE_MS` (côté long `TABLE_SIDE` : le sujet n'occupe souvent qu'un quart de l'image, que le moteur recadre),
  *  `TABLE_VIEWS` gardées sur le tour, film arrêté d'office après `TABLE_MAX_MS`. */
-const BLUR = 50, VIDEO_GAP_MS = 250, TABLE_SIDE = 960, TABLE_MS = 200, TABLE_VIEWS = 36, TABLE_MAX_MS = 150000, SIG = 32
+const BLUR = 50, VIDEO_GAP_MS = 250, TABLE_SIDE = 1600, TABLE_MS = 200, TABLE_VIEWS = 36, TABLE_MAX_MS = 150000, SIG = 32
 
 const draw = (src: CanvasImageSource, w: number, h: number, max: number, q: number) => new Promise<Blob | null>((res) => {
   const k = Math.min(1, max / Math.max(w, h)), c = document.createElement('canvas')
@@ -43,6 +43,7 @@ interface Kept { blob: Blob; basis: number[] | null; sector: number }
 /** Ce que dit le contrôle d'une photo : couleur et consigne. */
 const VERDICT: Record<string, [string, string]> = {
   '': ['#7ddc9a', 'Sujet trouvé'], 'objet coupé par le bord': ['#ffd200', 'Sujet coupé par le cadre : recule'],
+  petit: ['#ffd200', 'Sujet petit dans l’image : rapprocher l’appareil'],
   'rien au centre': ['#ff6b6b', 'Rien au centre : vise le sujet'], 'détourage raté': ['#ff6b6b', 'Sujet noyé dans le décor : dégage le fond'],
 }
 
@@ -90,7 +91,7 @@ export function CapturePage() {
     try {
       const { cutOut, cutPreview } = await import('./segment')
       const c = await cutOut(item.blob, g.subject)
-      if (g.kept[g.kept.length - 1] === item) setSeen({ src: cutPreview(c, 128), flag: c.flag })
+      if (g.kept[g.kept.length - 1] === item) setSeen({ src: cutPreview(c, 128), flag: c.flag || (c.area < 0.05 ? 'petit' : '') })
     } catch { /* détourage injoignable (hors ligne) : pas de contrôle ici, la reconstruction le dira */ }
     g.checking = false
     const last = g.kept[g.kept.length - 1]; if (last && last !== item) void check(last)

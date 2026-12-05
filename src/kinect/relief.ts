@@ -19,7 +19,11 @@ export interface DepthMap { w: number; h: number; d: Float32Array; x0: number; y
 const cam = (v: View) => { const L = Math.max(v.w, v.h); return { F: FOCAL * v.s * L, cx: v.w / 2 + v.ox * L, cy: v.h / 2 - v.oy * L } }
 
 /** Le cadre carré donné au modèle : la silhouette avec une marge, pour que le sujet remplisse l'image. */
-export function cropBox(bin: ArrayLike<number>, w: number, h: number, margin = 0.15): { x0: number; y0: number; x1: number; y1: number } {
+/** Une part de l'image (0 à 1 dans chaque sens). */
+export interface Box { x0: number; y0: number; x1: number; y1: number }
+/** Un cadre donné dans une image recadrée (`crop` : la part de la photo qu'elle couvre) → le même cadre dans la photo entière. */
+export const inPhoto = (crop: Box | undefined, b: Box): Box => (crop ? { x0: crop.x0 + b.x0 * (crop.x1 - crop.x0), y0: crop.y0 + b.y0 * (crop.y1 - crop.y0), x1: crop.x0 + b.x1 * (crop.x1 - crop.x0), y1: crop.y0 + b.y1 * (crop.y1 - crop.y0) } : b)
+export function cropBox(bin: ArrayLike<number>, w: number, h: number, margin = 0.15): Box {
   let x0 = w, y0 = h, x1 = -1, y1 = -1
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (bin[y * w + x] > 0.5) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
   if (x1 < 0) return { x0: 0, y0: 0, x1: 1, y1: 1 }
