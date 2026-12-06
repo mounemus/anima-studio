@@ -187,7 +187,7 @@ export function SpatialStudio() {
   const [planeSnap, setPlaneSnap] = useState(true)   // le plan de dessin vient se poser sur le trait que l'on touche
   const [handsOn, setHandsOn] = useState(true)   // suspendre le suivi : sinon des mains au clavier, vues par la caméra, dessinent
 
-  const P = { tool, section, straight, size, taper, color, mat, prim, sym, symN, sides, sweepDeg, snap, snapStep, duplicate, layers, activeLayer, bg, showGrid, showHands, depthGain, views, handsOn, flat, assist, planeView, gyro, fingerDraws, smooth, planeSnap }
+  const P = { tool, section, straight, size, taper, color, mat, prim, sym, symN, sides, sweepDeg, snap, snapStep, duplicate, layers, activeLayer, bg, showGrid, showHands, depthGain, views, handsOn, flat, assist, planeView, gyro, fingerDraws, smooth, planeSnap, depth, selected }
   const paramsRef = useRef(P); paramsRef.current = P
   const cmdRef = useRef<Cmd[]>([])
   const send = (type: string, data?: any) => { cmdRef.current.push({ type, data }) }
@@ -199,7 +199,7 @@ export function SpatialStudio() {
   const remoteLive = useRef({ on: false, shot: '' })   // télécommande reliée, et dernier aperçu qui lui a été envoyé
   const remoteScene = useRef<MediaStream | null>(null)  // la scène filmée pour la télécommande (vidéo par la liaison directe ou le relais)
   const remoteHello = () => remoteLink.current?.send({ t: 'hello', aspect: window.innerWidth / window.innerHeight, tool: paramsRef.current.tool, tools: TOOLS.map(({ id, icon, label }) => ({ id, icon, label })), sym: paramsRef.current.sym, symN: paramsRef.current.symN, views: paramsRef.current.views.length,
-    color: paramsRef.current.color, size: paramsRef.current.size, section: paramsRef.current.section, mat: paramsRef.current.mat, sections: SECTIONS, mats: MATS, swatches: SWATCHES })
+    color: paramsRef.current.color, size: paramsRef.current.size, section: paramsRef.current.section, mat: paramsRef.current.mat, sections: SECTIONS, mats: MATS, swatches: SWATCHES, depth: paramsRef.current.depth, sel: paramsRef.current.selected })
   const toggleRemote = () => {
     if (remote.state !== 'off') { remoteLink.current?.close(); return }
     setRemote({ state: 'waiting' })
@@ -219,10 +219,10 @@ export function SpatialStudio() {
       onMsg: (raw) => { const m = parseRemote(raw); if (m) remoteIn.current(m) },
     }, remoteScene.current ?? undefined).then((l) => { remoteLink.current = l })
   }
-  useEffect(() => {   // la télécommande connaît l'outil en cours, la symétrie, les vues mémorisées et les proportions de cette fenêtre
+  useEffect(() => {   // la télécommande connaît l'outil en cours, la symétrie, les vues mémorisées, la profondeur du plan, l'objet choisi et les proportions de cette fenêtre
     remoteHello(); window.addEventListener('resize', remoteHello)
     return () => window.removeEventListener('resize', remoteHello)
-  }, [tool, sym, symN, views.length, color, size, section, mat])
+  }, [tool, sym, symN, views.length, color, size, section, mat, depth, selected])
   useEffect(() => () => remoteLink.current?.close(), [])
 
   const videoRef = useRef<HTMLVideoElement>(null), mountRef = useRef<HTMLDivElement>(null), overlayRef = useRef<HTMLCanvasElement>(null)
@@ -647,6 +647,7 @@ export function SpatialStudio() {
       else if (m.name === 'mem') { const n = paramsRef.current.views.length; if (n >= MAX_VIEWS) setStatus(`Déjà ${MAX_VIEWS} vues mémorisées : oublies-en une d'abord.`); else { send('view:add'); setStatus(`Vue ${n + 1} mémorisée.`) } }
       else if (m.name === 'view') { const v = paramsRef.current.views[m.data]; if (v) { send('view:go', v.id); setStatus(`Vue ${m.data + 1}.`) } }
       else if (m.name === 'onobj') send('plane:obj')
+      else if (m.name === 'depthto') send('depth:set', m.data)
       else if (m.name === 'color') setColor(m.data)
       else if (m.name === 'size') setSize(m.data)
       else if (m.name === 'section') { if (SECTIONS.some((x) => x.id === m.data)) setSection(m.data as Section) }

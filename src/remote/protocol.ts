@@ -17,8 +17,9 @@ export type Msg =
   | { t: 'vid'; on: boolean }
   /** pose de l'appareil : cap et inclinaison en radians (`on: false` : le gyroscope est coupé) */
   | { t: 'gyro'; on: boolean; h: number; tilt: number }
-  /** `mem` : mémoriser la vue en cours ; `onobj` : faire passer le plan de dessin par l'objet choisi */
-  | { t: 'cmd'; name: 'undo' | 'redo' | 'fit' | 'recenter' | 'delete' | 'mem' | 'onobj' }
+  /** `mem` : mémoriser la vue en cours ; `onobj` : faire passer le plan de dessin par l'objet choisi ;
+   *  `apply` : donner à l'objet choisi les réglages du trait (couleur, matière, section, épaisseur) */
+  | { t: 'cmd'; name: 'undo' | 'redo' | 'fit' | 'recenter' | 'delete' | 'mem' | 'onobj' | 'apply' }
   /** `section` et `mat` : section et matière du trait ; `color` : sa couleur (#rrggbb) */
   | { t: 'cmd'; name: 'plane' | 'tool' | 'section' | 'mat' | 'color'; data: string }
   /** épaisseur du trait, de 1 à 40 */
@@ -30,14 +31,18 @@ export type Msg =
   | { t: 'cmd'; name: 'zoom'; data: number }
   /** avancer (positif) ou reculer (négatif) le plan de dessin, en pas */
   | { t: 'cmd'; name: 'depth'; data: number }
+  /** poser le plan de dessin à cette profondeur (−3 loin … +3 près, 0 au centre) : le curseur de la télécommande */
+  | { t: 'cmd'; name: 'depthto'; data: number }
   | { t: 'cmd'; name: 'orbit'; data: [number, number] }
 
 export interface Choice { id: string; label: string }
 /** Ce que le PC annonce à la télécommande : proportions de sa vue, outil en cours, liste des outils, symétrie du dessin,
- *  nombre de vues mémorisées, et réglages du trait (couleur, épaisseur, section, matière) avec leurs choix. */
+ *  nombre de vues mémorisées, réglages du trait (couleur, épaisseur, section, matière) avec leurs choix,
+ *  profondeur du plan de dessin (`depth`) et s'il y a un objet choisi (`sel`). */
 export interface Hello {
   t: 'hello'; aspect: number; tool: string; tools: { id: string; icon: string; label: string }[]; sym: 'none' | 'mirror' | 'radial'; symN: number; views: number
   color: string; size: number; section: string; mat: string; sections: Choice[]; mats: Choice[]; swatches: string[]
+  depth: number; sel: boolean
 }
 
 const clamp = (lo: number, hi: number, v: number) => Math.min(hi, Math.max(lo, v))
@@ -45,7 +50,7 @@ const num = (v: unknown, lo: number, hi: number): number | null => typeof v === 
 const or = (v: unknown, lo: number, hi: number, dflt: number) => num(v, lo, hi) ?? dflt
 const word = (v: unknown): string | null => typeof v === 'string' && /^[a-z0-9-]{1,16}$/.test(v) ? v : null
 const hex = (v: unknown): string | null => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null
-const SIMPLE = ['undo', 'redo', 'fit', 'recenter', 'delete', 'mem', 'onobj'] as const
+const SIMPLE = ['undo', 'redo', 'fit', 'recenter', 'delete', 'mem', 'onobj', 'apply'] as const
 export const SYMS = ['none', 'mirror', 'radial'] as const
 export const MAX_VIEWS = 12
 
@@ -79,6 +84,7 @@ export function parse(raw: unknown): Msg | null {
       if (m.name === 'symn') { const data = num(m.data, 2, 24); return data === null ? null : { t: 'cmd', name: 'symn', data: Math.round(data) } }
       if (m.name === 'view' || m.name === 'forget') { const data = num(m.data, 0, MAX_VIEWS - 1); return data === null ? null : { t: 'cmd', name: m.name, data: Math.round(data) } }
       if (m.name === 'depth') { const data = num(m.data, -5, 5); return data === null ? null : { t: 'cmd', name: 'depth', data: Math.round(data) } }
+      if (m.name === 'depthto') { const data = num(m.data, -3, 3); return data === null ? null : { t: 'cmd', name: 'depthto', data: Math.round(data * 100) / 100 } }
       if (m.name === 'orbit' && Array.isArray(m.data)) { const a = num(m.data[0], -1.6, 1.6), b = num(m.data[1], -1.6, 1.6); return a === null || b === null ? null : { t: 'cmd', name: 'orbit', data: [a, b] } }
       return null
     }
@@ -99,6 +105,7 @@ export function parseHello(raw: unknown): Hello | null {
     t: 'hello', aspect, tool: typeof m.tool === 'string' ? m.tool : '', tools, sym: (SYMS as readonly string[]).includes(m.sym) ? m.sym : 'none', symN: Math.round(or(m.symN, 2, 24, 6)), views: Math.round(or(m.views, 0, MAX_VIEWS, 0)),
     color: hex(m.color) ?? '#00f0ff', size: Math.round(or(m.size, 1, 40, 8)), section: word(m.section) ?? 'round', mat: word(m.mat) ?? 'matte', sections: choices(m.sections), mats: choices(m.mats),
     swatches: (Array.isArray(m.swatches) ? m.swatches : []).map(hex).filter((c: string | null): c is string => !!c).slice(0, 12),
+    depth: Math.round(or(m.depth, -3, 3, 0) * 100) / 100, sel: m.sel === true,
   }
 }
 

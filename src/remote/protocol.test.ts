@@ -55,6 +55,9 @@ describe('télécommande : messages reçus par le PC', () => {
     expect(parse({ t: 'cmd', name: 'size', data: 12.4 })).toEqual({ t: 'cmd', name: 'size', data: 12 }); expect(parse({ t: 'cmd', name: 'size', data: 999 })).toEqual({ t: 'cmd', name: 'size', data: 40 }); expect(parse({ t: 'cmd', name: 'size' })).toBeNull()
     expect(parse({ t: 'cmd', name: 'section', data: 'ribbon' })).toEqual({ t: 'cmd', name: 'section', data: 'ribbon' }); expect(parse({ t: 'cmd', name: 'mat', data: '<b>' })).toBeNull()
     expect(parse({ t: 'cmd', name: 'onobj' })).toEqual({ t: 'cmd', name: 'onobj' })
+    expect(parse({ t: 'cmd', name: 'apply' })).toEqual({ t: 'cmd', name: 'apply' })   // les réglages du trait donnés à l'objet choisi
+    // le curseur de profondeur : valeur bornée, arrondie au centième, refusée si ce n'est pas un nombre
+    expect(parse({ t: 'cmd', name: 'depthto', data: 0.4567 })).toEqual({ t: 'cmd', name: 'depthto', data: 0.46 }); expect(parse({ t: 'cmd', name: 'depthto', data: -40 })).toEqual({ t: 'cmd', name: 'depthto', data: -3 }); expect(parse({ t: 'cmd', name: 'depthto', data: '1' })).toBeNull()
   })
   it('symétrie et vues mémorisées : valeurs de la liste, rangs et répétitions bornés', () => {
     expect(parse({ t: 'cmd', name: 'sym', data: 'mirror' })).toEqual({ t: 'cmd', name: 'sym', data: 'mirror' })
@@ -82,6 +85,10 @@ describe('télécommande : messages reçus par le PC', () => {
     const full = parseHello({ t: 'hello', aspect: 1.6, color: '#FFD200', size: 99, section: 'ribbon', mat: 'neon', sections: [{ id: 'round', label: 'Tube rond' }, { id: 'x y', label: 'refusé' }], mats: [{ id: 'neon', label: 'Néon' }, null], swatches: ['#00F0FF', 'javascript:alert(1)', '#ff2d78'] })!
     expect(full).toMatchObject({ color: '#ffd200', size: 40, section: 'ribbon', mat: 'neon', sections: [{ id: 'round', label: 'Tube rond' }], mats: [{ id: 'neon', label: 'Néon' }], swatches: ['#00f0ff', '#ff2d78'] })
     expect(parseHello({ t: 'hello' })).toBeNull(); expect(parseHello('pas du json')).toBeNull()
+    // profondeur du plan et objet choisi : annoncés par le PC, bornés ici
+    expect(parseHello({ t: 'hello', aspect: 1.6, depth: 0.45, sel: true })).toMatchObject({ depth: 0.45, sel: true })
+    expect(parseHello({ t: 'hello', aspect: 1.6, depth: 99, sel: 'oui' })).toMatchObject({ depth: 3, sel: false })
+    expect(parseHello({ t: 'hello', aspect: 1.6 })).toMatchObject({ depth: 0, sel: false })
   })
   it('aperçu de la scène : seulement une petite image JPEG en URL de données', () => {
     const img = 'data:image/jpeg;base64,' + 'A'.repeat(4000)
