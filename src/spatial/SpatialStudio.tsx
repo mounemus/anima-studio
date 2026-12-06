@@ -77,6 +77,12 @@ interface Layer { id: string; name: string; visible: boolean; locked: boolean }
 /** Vue mémorisée : pose du monde, zoom, et profondeur du plan de dessin (`z`, absente des vues d'avant le 2026-12-01). */
 interface View { id: string; pos: P3; quat: [number, number, number, number]; scale: number; z?: number }
 const VIEWS_KEY = 'digiart:spatial:vues'
+const PREFS_KEY = 'digiart:spatial:reglages'   // ce qui se garde d'une visite à l'autre : capture des mains, fond
+/** Réglages gardés par ce navigateur. Sans rien de gardé : mains suivies, fond « Caméra ». */
+const readPrefs = (): { mains: boolean; fond: Bg } => {
+  try { const p = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); return { mains: p.mains !== false, fond: p.fond === 'dark' || p.fond === 'studio' ? p.fond : 'webcam' } }
+  catch { return { mains: true, fond: 'webcam' } }
+}
 /** Les vues gardées par le navigateur, relues avec méfiance : tout ce qui n'a pas la bonne forme est laissé de côté. */
 function savedViews(): View[] {
   try {
@@ -155,7 +161,7 @@ export function SpatialStudio() {
   const [duplicate, setDuplicate] = useState(false)
   const [layers, setLayers] = useState<Layer[]>(saved?.layers ?? [{ id: 'L1', name: 'Calque 1', visible: true, locked: false }])
   const [activeLayer, setActiveLayer] = useState(saved?.layers?.[0]?.id ?? 'L1')
-  const [bg, setBg] = useState<Bg>('webcam')
+  const [bg, setBg] = useState<Bg>(() => readPrefs().fond)
   const [showGrid, setShowGrid] = useState(true)
   const [planeView, setPlaneView] = useState(true)   // aperçu du plan de dessin, vu de côté
   const [touchUi] = useState(() => navigator.maxTouchPoints > 0)   // tablette ou téléphone : stylet, doigts, gyroscope
@@ -185,7 +191,7 @@ export function SpatialStudio() {
   const [zoom, setZoom] = useState(1)
   const [depth, setDepth] = useState(0)         // profondeur du plan de dessin (0 = au centre, + = vers soi)
   const [planeSnap, setPlaneSnap] = useState(true)   // le plan de dessin vient se poser sur le trait que l'on touche
-  const [handsOn, setHandsOn] = useState(true)   // suspendre le suivi : sinon des mains au clavier, vues par la caméra, dessinent
+  const [handsOn, setHandsOn] = useState(() => readPrefs().mains)   // capture des mains (caméra, Leap Motion) : coupée, plus rien n'est suivi ; le choix est gardé
 
   const P = { tool, section, straight, size, taper, color, mat, prim, sym, symN, sides, sweepDeg, snap, snapStep, duplicate, layers, activeLayer, bg, showGrid, showHands, depthGain, views, handsOn, flat, assist, planeView, gyro, fingerDraws, smooth, planeSnap, depth, selected }
   const paramsRef = useRef(P); paramsRef.current = P
@@ -198,6 +204,8 @@ export function SpatialStudio() {
   const remoteLink = useRef<RemoteLink | null>(null), remoteIn = useRef<(m: RemoteMsg | 'off') => void>(() => {})
   const remoteLive = useRef({ on: false, shot: '' })   // télécommande reliée, et dernier aperçu qui lui a été envoyé
   const handsWere = useRef(false)                        // suivi des mains mis en pause par la liaison : à reprendre quand elle se ferme
+  // capture des mains et fond : gardés pour la prochaine visite (pas la pause posée par une tablette reliée, qui se lève toute seule)
+  useEffect(() => { if (handsWere.current) return; try { localStorage.setItem(PREFS_KEY, JSON.stringify({ mains: handsOn, fond: bg })) } catch { /* stockage fermé : le choix vaut pour cette visite */ } }, [handsOn, bg])
   const remoteScene = useRef<MediaStream | null>(null)  // la scène filmée pour la télécommande (vidéo par la liaison directe ou le relais)
   const remoteHello = () => remoteLink.current?.send({ t: 'hello', aspect: window.innerWidth / window.innerHeight, tool: paramsRef.current.tool, tools: TOOLS.map(({ id, icon, label }) => ({ id, icon, label })), sym: paramsRef.current.sym, symN: paramsRef.current.symN, views: paramsRef.current.views.length,
     color: paramsRef.current.color, size: paramsRef.current.size, section: paramsRef.current.section, mat: paramsRef.current.mat, sections: SECTIONS, mats: MATS, swatches: SWATCHES, depth: paramsRef.current.depth, sel: paramsRef.current.selected })
@@ -219,7 +227,7 @@ export function SpatialStudio() {
         if (state === 'on' && paramsRef.current.handsOn) { handsWere.current = true; setHandsOn(false) }
         if (state === 'off' && handsWere.current) { handsWere.current = false; setHandsOn(true) }
         // liaison neuve ou reprise : image fixe d'abord, la tablette dira si la vidéo lui arrive
-        if (state === 'on') { remoteIn.current({ t: 'vid', on: false }); remoteHello(); setStatus('Tablette reliée : elle pilote le pointeur et la vue de cette page. Suivi des mains en pause (bouton « Mains » pour le reprendre).') }
+        if (state === 'on') { remoteIn.current({ t: 'vid', on: false }); remoteHello(); setStatus('Tablette reliée : elle pilote le pointeur et la vue de cette page. Capture des mains coupée le temps de la liaison (bouton « Mains » pour la reprendre).') }
       },
       onMsg: (raw) => { const m = parseRemote(raw); if (m) remoteIn.current(m) },
     }, remoteScene.current ?? undefined).then((l) => { remoteLink.current = l })
@@ -998,6 +1006,37 @@ export function SpatialStudio() {
       }
     }
 
+    // ───────── caméra et modèle des mains : allumés seulement quand ils servent ─────────
+    // La caméra sert aux mains et au fond « Caméra ». Capture coupée et autre fond : elle est éteinte (son voyant aussi),
+    // et le modèle des mains n'est jamais chargé. La boucle la rallume dès qu'un des deux la redemande.
+    let cam: 'off' | 'starting' | 'on' | 'failed' = 'off', modelBusy = false
+    const wantCam = () => paramsRef.current.handsOn || paramsRef.current.bg === 'webcam'
+    const camFail = (e: any) => { setError(`Caméra ou modèle indisponible (${e?.message ?? e}). Le Leap Motion et la souris restent utilisables.`); setStatus('Prêt : souris ou Leap Motion.') }
+    const startCam = async () => {
+      cam = 'starting'
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false }).catch(() => navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false }))
+        if (!running || !wantCam()) { s.getTracks().forEach((t) => t.stop()); cam = 'off'; return }   // coupée pendant la demande d'accord
+        stream = s; video.srcObject = s; await new Promise<void>((res) => { video.onloadedmetadata = () => res() }); await video.play(); cam = 'on'
+      } catch (e) { cam = 'failed'; camFail(e) }
+    }
+    const stopCam = () => { stream?.getTracks().forEach((t) => t.stop()); stream = null; video.srcObject = null; cam = 'off'; setError(null) }
+    const loadModel = async () => {
+      modelBusy = true
+      try {
+        const files = await FilesetResolver.forVisionTasks(WASM_BASE)
+        const lm = await GestureRecognizer.createFromOptions(files, { baseOptions: { modelAssetPath: GESTURE_MODEL_URL, delegate: 'GPU' }, runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: 0.45, minHandPresenceConfidence: 0.3, minTrackingConfidence: 0.3 })
+        if (!running) { lm.close(); return }
+        landmarker = lm; setStatus('Prêt : pince pour dessiner, ferme le poing pour attraper le monde ✦')
+      } catch (e) { camFail(e) }
+    }
+    const tendCam = (p: typeof P) => {
+      const want = p.handsOn || p.bg === 'webcam'
+      if (want && cam === 'off') void startCam()
+      else if (!want && (cam === 'on' || cam === 'failed')) stopCam()   // un échec s'oublie aussi : rallumer la capture redemande la caméra
+      if (p.handsOn && cam === 'on' && !landmarker && !modelBusy) void loadModel()
+    }
+
     // ───────── boucle ─────────
     let layerSig = ''
     /** Les positions de la télécommande arrivent par paquets (plusieurs par image, surtout par le serveur) : chaque
@@ -1039,6 +1078,7 @@ export function SpatialStudio() {
       if (sig !== layerSig) { layerSig = sig; const dead = objs.filter((o) => !layerOf(o.layer)); dead.forEach((o) => remove(o.id)); if (dead.length) autosave() }
       for (const o of objs) { const n = nodes.get(o.id); if (n) n.visible = !!layerOf(o.layer)?.visible }
 
+      tendCam(p)
       const res = p.handsOn ? pollHands(video, landmarker, clock) : null   // Leap Motion s'il est connecté, sinon caméra
       if (res) readHands(res, p, now)
       for (let i = 0; i < 2; i++) if (slots[i].has && now - slots[i].seen > 350) dropSlot(slots[i])
@@ -1183,19 +1223,8 @@ export function SpatialStudio() {
     window.addEventListener('keydown', onKey)
 
     if (import.meta.env.DEV) (window as any).__spatial = { world, slots, devLog, get objs() { return objs }, get planeZ() { return planeZ }, get cuts() { return cutGeo.drawRange.count } }   // pour les essais automatisés
-    const init = async () => {
-      syncAll(); loop()   // la scène tourne tout de suite : souris et Leap Motion n'attendent pas la caméra
-      setStatus('Prêt à la souris. Caméra en cours de démarrage…')
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false }).catch(() => navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false }))
-        if (!running) { stream.getTracks().forEach((t) => t.stop()); return }
-        video.srcObject = stream; await new Promise<void>((res) => { video.onloadedmetadata = () => res() }); await video.play()
-        const files = await FilesetResolver.forVisionTasks(WASM_BASE)
-        landmarker = await GestureRecognizer.createFromOptions(files, { baseOptions: { modelAssetPath: GESTURE_MODEL_URL, delegate: 'GPU' }, runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: 0.45, minHandPresenceConfidence: 0.3, minTrackingConfidence: 0.3 })
-        setStatus('Prêt : pince pour dessiner, ferme le poing pour attraper le monde ✦')
-      } catch (e: any) { setError(`Caméra ou modèle indisponible (${e?.message ?? e}). Le Leap Motion et la souris restent utilisables.`); setStatus('Prêt : souris ou Leap Motion.') }
-    }
-    init()
+    syncAll(); loop()   // la scène tourne tout de suite : souris, stylet et Leap Motion n'attendent pas la caméra
+    setStatus(paramsRef.current.handsOn ? 'Prêt à la souris. Caméra en cours de démarrage…' : 'Prêt : souris, stylet ou tablette reliée. Capture des mains coupée.')
 
     return () => {
       running = false; if (rafId) cancelAnimationFrame(rafId)
@@ -1252,7 +1281,7 @@ export function SpatialStudio() {
           </button>
         ))}
         <span style={{ width: 1, background: 'rgba(255,255,255,0.2)', margin: '4px 2px' }} />
-        <button onClick={() => setHandsOn((v) => !v)} aria-pressed={handsOn} title="Suivi des mains (barre d'espace) : mets-le en pause quand tu utilises le clavier ou la souris" style={{ ...barBtn, fontSize: 11, fontWeight: 600, minWidth: 58, padding: '6px 4px', border: `1px solid ${handsOn ? 'transparent' : '#ffd200'}`, color: handsOn ? '#fff' : '#ffd200' }}><div style={{ fontSize: 20, lineHeight: 1.2 }}>{handsOn ? '✋' : '⏸'}</div>{handsOn ? 'Mains' : 'En pause'}</button>
+        <button onClick={() => setHandsOn((v) => !v)} aria-pressed={handsOn} title="Capture des mains, caméra et Leap Motion (barre d'espace). Coupée : plus rien n'est suivi, et la caméra s'éteint si le fond n'est pas « Caméra ». Le choix est gardé." style={{ ...barBtn, fontSize: 11, fontWeight: 600, minWidth: 58, padding: '6px 4px', border: `1px solid ${handsOn ? 'transparent' : '#ffd200'}`, color: handsOn ? '#fff' : '#ffd200' }}><div style={{ fontSize: 20, lineHeight: 1.2 }}>{handsOn ? '✋' : '⏸'}</div>{handsOn ? 'Mains' : 'Coupées'}</button>
         <button onClick={() => send('undo')} title="Annuler (Ctrl+Z)" style={barBtn}>↶</button>
         <button onClick={() => send('redo')} title="Refaire (Ctrl+Y)" style={barBtn}>↷</button>
         <button onClick={() => send('clearAll')} disabled={!count} title="Effacer toute la scène, tous calques confondus (annulable)" style={{ ...barBtn, fontSize: 11, fontWeight: 600, minWidth: 58, padding: '6px 4px', opacity: count ? 1 : 0.4, color: '#ff8a8a' }}><div style={{ fontSize: 20, lineHeight: 1.2 }}>🗑</div>Tout effacer</button>
@@ -1308,7 +1337,8 @@ export function SpatialStudio() {
             {touchUi && <><br />✍️ <b>Tablette</b> : le stylet dessine (appuyer épaissit le trait). Un doigt tourne la vue, deux doigts zooment, déplacent et pivotent, un toucher bref choisit un objet. <b>📱 Gyro</b> : la tablette devient le plan de dessin.</>}
           </div>
 
-          <LeapToggle />
+          <label style={chk} title="Décochée : ni la caméra ni le Leap Motion ne suivent les mains ; on dessine à la souris, au stylet, au doigt ou depuis une tablette reliée. Avec un fond autre que « Caméra », la caméra est éteinte. Le choix est gardé pour les prochaines visites."><input type="checkbox" checked={handsOn} onChange={(e) => setHandsOn(e.target.checked)} /> Capture des mains (caméra, Leap Motion)</label>
+          {handsOn && <LeapToggle />}
 
           {creating && <>
             {tool === 'stroke' && <Field label="Section du trait"><select value={section} onChange={(e) => setSection(e.target.value as Section)} style={sel}><option value="round">Tube rond</option><option value="ribbon">Ruban plat (suit la paume ou le stylet)</option><option value="square">Barre carrée</option></select></Field>}
