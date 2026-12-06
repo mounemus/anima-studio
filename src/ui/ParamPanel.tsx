@@ -1625,6 +1625,23 @@ function MappingTab() {
         />
         <span>Projeter dans des zones</span>
       </label>
+      <h3 style={{ marginTop: 6 }}>🎯 Mire de calibration</h3>
+      <p style={{ fontSize: 11, color: 'var(--text-mute)', marginBottom: 8 }}>
+        Affiche une mire à la place du rendu — aligne ton projecteur sur la surface.
+      </p>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+        {PATTERNS.map((p) => (
+          <button
+            key={p.value}
+            className={(m.testPattern ?? 'none') === p.value ? 'primary' : ''}
+            onClick={() => setTestPattern(p.value)}
+            style={{ fontSize: 11, padding: '5px 4px', justifyContent: 'center' }}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <div style={{ height: 12 }} />
       {m.enabled && (
         <div style={{ background: 'var(--bg)', padding: 8, borderRadius: 'var(--radius-sm)', border: '1px solid var(--line)', marginBottom: 12 }}>
           <div style={{ fontSize: 10, color: 'var(--text-mute)', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>🪞 AR + Zones</div>
@@ -1950,23 +1967,6 @@ function MappingTab() {
           </button>
         </div>
       )}
-
-      <h3 style={{ marginTop: 14 }}>🎯 Mire de calibration</h3>
-      <p style={{ fontSize: 11, color: 'var(--text-mute)', marginBottom: 8 }}>
-        Affiche une mire à la place du rendu — aligne ton projecteur sur la surface.
-      </p>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
-        {PATTERNS.map((p) => (
-          <button
-            key={p.value}
-            className={(m.testPattern ?? 'none') === p.value ? 'primary' : ''}
-            onClick={() => setTestPattern(p.value)}
-            style={{ fontSize: 11, padding: '5px 4px', justifyContent: 'center' }}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
 
       <h3 style={{ marginTop: 14 }}>Fondu des bords (plusieurs projecteurs)</h3>
       <Slider label="Gauche" value={m.edgeBlend.left} min={0} max={0.4} step={0.01} onChange={(x) => update({ edgeBlend: { ...m.edgeBlend, left: x } })} />

@@ -114,8 +114,13 @@ export function Stage({ onEngineReady }: Props) {
       const sc = useSceneStore.getState().scenes.find((x) => x.id === useSceneStore.getState().currentId)
       if (sc && engineRef.current) engineRef.current.updateMapping(sc.mapping)
     }
+    // Le miroir AR ajoute ou retire l'élément vidéo auquel les zones « webcam » sont liées : sans relier
+    // de nouveau, une zone reste figée sur la dernière image. On attend que le miroir ait reçu son flux.
+    let later = 0
+    const onArState = () => { clearTimeout(later); later = window.setTimeout(onCamState, 300) }
     window.addEventListener('anima:camera-state', onCamState)
-    return () => window.removeEventListener('anima:camera-state', onCamState)
+    window.addEventListener('anima:ar-state', onArState)
+    return () => { clearTimeout(later); window.removeEventListener('anima:camera-state', onCamState); window.removeEventListener('anima:ar-state', onArState) }
   }, [])
 
   // Auto-request the camera as soon as a zone selects 'webcam' content

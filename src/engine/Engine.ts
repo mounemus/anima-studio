@@ -12,11 +12,13 @@ import { setGPUSilhouette } from './GPUObstacles'
 import { soundEngine } from './SoundEngine'
 import { setFlow } from './Flow'
 import { setTrackers, stopColorTracking } from './ColorTracker'
+import { outputSnap, renderRatio } from '../lib/multiDisplay'
 import { resolveShapeTexture, pruneShapeTextures, setUseMaskedBody, disposeAllContentSources, getWebcamTexture } from './ContentSources'
 import { startMaskedWebcam, stopMaskedWebcam } from './MaskedWebcam'
 import { createOrganism, ORGANISM_DEFAULTS } from './OrganismFactory'
 
 const MAX_PIXELS = 3840 * 2160
+let clockSrc: string | undefined   // minuterie de secours, voir onOutput
 const RELOAD_AFTER = 30   // images ratées d'affilée (une demi-seconde) avant de relancer la scène
 import { tick as timelineTick, loadTimeline } from './Timeline'
 import { tick as melodyTick, loadMelody } from './MelodyEngine'
@@ -151,6 +153,7 @@ export class Engine {
     this.resizeObserver = new ResizeObserver(this.resize)
     this.resizeObserver.observe(container)
     this.watchDensity()
+    window.addEventListener('digiart:output', this.onOutput)
     // three remet lui-même son état après une perte du contexte graphique (veille, pilote relancé),
     // mais pas le contenu des simulations : on relance la scène.
     canvas.addEventListener('webglcontextrestored', this.onContextRestored)
@@ -238,11 +241,13 @@ export class Engine {
     const r = this.container.getBoundingClientRect()
     const w = Math.max(2, Math.floor(r.width))
     const h = Math.max(2, Math.floor(r.height))
-    if (w === this.width && h === this.height) return
-    this.width = w; this.height = h
     // Densité de l'écran, plafonnée à 2 et à l'équivalent d'une image 4K : au-delà, les trois tampons
-    // en demi-flottants coûtent plus que l'œil n'y gagne sur un mur.
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(MAX_PIXELS / (w * h))))
+    // en demi-flottants coûtent plus que l'œil n'y gagne sur un mur. Quand un projecteur suit cette fenêtre,
+    // on monte jusqu'à sa définition : il affiche cette image même, il lui faut ses vrais pixels.
+    const ratio = renderRatio(window.devicePixelRatio, w, h, outputSnap().out, MAX_PIXELS)
+    if (w === this.width && h === this.height && ratio === this.renderer.getPixelRatio()) return
+    this.width = w; this.height = h
+    this.renderer.setPixelRatio(ratio)
     this.renderer.setSize(w, h, false)
     const dpr = this.renderer.getPixelRatio()
     const rtW = Math.floor(w * dpr)
@@ -258,6 +263,11 @@ export class Engine {
 
   loadScene(s: ArtScene) {
     this.currentScene = s
+    this.brokenZones.clear()
+    // Un fichier choisi sur le disque ne survit pas au rechargement de la page : la zone retombe alors sur
+    // l'organisme sans rien dire. On le signale à l'ouverture de la scène, pas pendant qu'on la compose.
+    const lost = (s.mapping?.shapes ?? []).filter((sh) => sh.enabled && (sh.content?.type === 'video' || sh.content?.type === 'image') && !sh.content.src).length
+    if (lost) this.tell(`${lost === 1 ? 'Une zone attend son fichier' : `${lost} zones attendent leur fichier`} (vidéo ou image) : un fichier local est à rechoisir après un rechargement, dans Projection.`)
     if (this.organism) {
       this.scene.remove(this.organism.mesh)
       this.organism.dispose()
@@ -450,9 +460,34 @@ export class Engine {
     void aspect
   }
 
+  // Un projecteur suit cette fenêtre : sa définition entre dans le calcul de la densité, et le rendu ne doit
+  // pas s'arrêter quand la fenêtre de travail est masquée ou recouverte (le navigateur suspend alors
+  // requestAnimationFrame, parfois sans même déclarer la page cachée). Une minuterie tenue par un worker,
+  // que le navigateur ne ralentit pas, rend l'image dès que requestAnimationFrame se tait.
+  private hiddenClock: Worker | null = null
+  private lastRaf = 0
+  private onOutput = () => {
+    this.resize()
+    const need = !!outputSnap().out
+    if (need && !this.hiddenClock) {
+      clockSrc ??= URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),16)'], { type: 'text/javascript' }))
+      this.hiddenClock = new Worker(clockSrc)
+      this.hiddenClock.onmessage = () => { if (performance.now() - this.lastRaf > 120) this.tick() }
+    } else if (!need && this.hiddenClock) {
+      this.hiddenClock.terminate()
+      this.hiddenClock = null
+    }
+  }
+
+  private brokenZones = new Set<string>()
+  private soundFailed = false
   private failures = 0
   loop = () => {
     this.rafId = requestAnimationFrame(this.loop)
+    this.lastRaf = performance.now()
+    this.tick()
+  }
+  private tick() {
     try {
       this.frame()
       if (this.failures >= RELOAD_AFTER) this.tell('Le rendu a repris.', true)
@@ -663,22 +698,39 @@ export class Engine {
     // Clear with TRANSPARENT (alpha=0) instead of the scene bg color — otherwise the bg color
     // is baked into the zone texture and the mapping shader can't blend cleanly in AR mode.
     const zoneClear = new THREE.Color(0x000000)
-    for (const entry of this.zoneOrganisms.values()) {
-      entry.organism.update(dt)
-      this.renderer.setRenderTarget(entry.rt)
-      this.renderer.setClearColor(zoneClear, 0)
-      this.renderer.clear()
-      this.renderer.render(entry.scene, this.camera)
+    for (const [id, entry] of this.zoneOrganisms) {
+      if (this.brokenZones.has(id)) continue
+      try {
+        entry.organism.update(dt)
+        this.renderer.setRenderTarget(entry.rt)
+        this.renderer.setClearColor(zoneClear, 0)
+        this.renderer.clear()
+        this.renderer.render(entry.scene, this.camera)
+      } catch (e) {
+        // L'organisme d'une zone qui plante ne doit pas figer toute l'image : cette zone garde sa dernière image.
+        this.brokenZones.add(id)
+        console.error('[Engine] organisme de zone en échec', id, e)
+        this.tell('L\'organisme dédié d\'une zone a planté : cette zone est figée, le reste continue. Rechoisis son contenu dans Projection.')
+      }
     }
-    // After organisms moved, push counters → audio
-    soundEngine.tick()
-    // OSC OUT — stream audio levels + agent count + obstacle hit counters (~30 Hz)
-    oscEngine.tickOut(now, senseBus.audio, (this.currentScene.organism.values as any).count ?? 0, obstacleCounters)
-    // AI-generated melody sequencer — fires virtual notes; the polysynth
-    // tick that follows turns them into audio in the same frame.
-    melodyTick()
-    // Polysynth: poll MIDI notes (USB or virtual) and trigger/release voices
-    soundEngine.tickMidi()
+    // Le son, l'OSC et le MIDI accompagnent l'image : une erreur de leur côté ne doit jamais l'arrêter.
+    try {
+      // After organisms moved, push counters → audio
+      soundEngine.tick()
+      // OSC OUT — stream audio levels + agent count + obstacle hit counters (~30 Hz)
+      oscEngine.tickOut(now, senseBus.audio, (this.currentScene.organism.values as any).count ?? 0, obstacleCounters)
+      // AI-generated melody sequencer — fires virtual notes; the polysynth
+      // tick that follows turns them into audio in the same frame.
+      melodyTick()
+      // Polysynth: poll MIDI notes (USB or virtual) and trigger/release voices
+      soundEngine.tickMidi()
+    } catch (e) {
+      if (!this.soundFailed) {
+        this.soundFailed = true
+        console.error('[Engine] son / OSC / MIDI en échec', e)
+        this.tell('Le son (ou l\'OSC, le MIDI) a rencontré une erreur : l\'image continue.')
+      }
+    }
 
     // render main organism to mainRT
     this.renderer.setRenderTarget(this.mainRT)
@@ -878,6 +930,8 @@ export class Engine {
 
   destroy() {
     cancelAnimationFrame(this.rafId)
+    window.removeEventListener('digiart:output', this.onOutput)
+    this.hiddenClock?.terminate()
     this.densityQuery?.removeEventListener('change', this.watchDensity)
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored)
     window.removeEventListener('resize', this.resize)

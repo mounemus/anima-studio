@@ -56,7 +56,7 @@ export function MirrorView({ videoRef, active, opacity = 0.7 }: Props) {
     passRef.current = pass
     pass.start()
     return () => { pass.stop(); pass.dispose(); passRef.current = null }
-  }, [filterActive])
+  }, [filterActive, active])   // `active` : le canvas n'existe qu'une fois le miroir allumé
 
   // Live-update the config every frame's-worth of React updates without restarting WebGL.
   useEffect(() => {

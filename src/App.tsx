@@ -24,12 +24,19 @@ import { HandsOverlay } from './ui/HandsOverlay'
 import { SilhouetteOverlay } from './ui/SilhouetteOverlay'
 import { useSceneStore } from './store/sceneStore'
 import type { Engine } from './engine/Engine'
-import { Eye, AlertTriangle, Pipette, Layers, SlidersHorizontal, MessageCircle } from 'lucide-react'
+import { Eye, AlertTriangle, Pipette, Layers, SlidersHorizontal, MessageCircle, MonitorOff, Pause } from 'lucide-react'
 import { enterFullscreen } from './lib/recorder'
-import { isOutputWindow } from './lib/multiDisplay'
+import { isOutputWindow, serveOutput, setOutputMode as setProjector, stageRatio, useOutput } from './lib/multiDisplay'
+import { OutputMirror, useOutputLink, useWakeLock } from './ui/OutputMirror'
 import { pickColorAt, resetTracker, trackerStates } from './engine/ColorTracker'
 
+/** La fenêtre du projecteur affiche l'image de l'atelier qui l'a ouverte ; partout ailleurs, l'atelier. */
 export function App() {
+  const link = useOutputLink(useMemo(() => isOutputWindow(), []))
+  return link ? <OutputMirror state={link} /> : <Workshop />
+}
+
+function Workshop() {
   const load = useSceneStore((s) => s.load)
   const ready = useSceneStore((s) => s.scenes.length > 0)
   const dbStatus = useSceneStore((s) => s.dbStatus)
@@ -58,6 +65,10 @@ export function App() {
     window.addEventListener('anima:render-state', on)
     return () => { window.removeEventListener('anima:render-state', on); clearTimeout(timer) }
   }, [])
+  // Sortie reliée (projecteur) : l'atelier lui prête son image et prend ses proportions.
+  const { out, mode: outMode, format } = useOutput()
+  const ratio = stageRatio(format, out)
+  useEffect(() => { if (!isOutput) return serveOutput() }, [isOutput])
   const [fullscreen, setFullscreen] = useState(!!document.fullscreenElement)
   useEffect(() => {
     const on = () => setFullscreen(!!document.fullscreenElement)
@@ -104,6 +115,9 @@ export function App() {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA') return
       if (isOutput) return   // la fenêtre du projecteur ne quitte jamais le mode sortie par une touche égarée
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (out && (e.key === 'b' || e.key === 'B')) { e.preventDefault(); setProjector(outMode === 'black' ? 'live' : 'black'); return }
+      if (out && (e.key === 'g' || e.key === 'G')) { e.preventDefault(); setProjector(outMode === 'freeze' ? 'live' : 'freeze'); return }
       if (e.key === 'f' || e.key === 'F') {
         e.preventDefault()
         setOutputMode((x) => !x)
@@ -117,22 +131,15 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [outputMode, pickingForObstacle, isOutput])
+  }, [outputMode, pickingForObstacle, isOutput, out, outMode])
 
-  // En sortie, l'écran ne doit ni s'éteindre ni se mettre en veille au milieu d'une projection.
-  useEffect(() => {
-    if (!outputMode || !('wakeLock' in navigator)) return
-    let lock: WakeLockSentinel | null = null
-    const take = () => { if (document.visibilityState === 'visible') navigator.wakeLock.request('screen').then((l) => { lock = l }).catch(() => { /* refusé (batterie faible) : la projection continue */ }) }
-    take()
-    document.addEventListener('visibilitychange', take)   // le verrou tombe quand la fenêtre est masquée : on le reprend
-    return () => { document.removeEventListener('visibilitychange', take); void lock?.release() }
-  }, [outputMode])
+  // En sortie, ou quand un projecteur suit cette fenêtre, l'écran ne doit pas se mettre en veille.
+  useWakeLock(outputMode || !!out)
 
   // Enter/exit fullscreen alongside output mode (best-effort, may be blocked by browser)
   useEffect(() => {
     if (outputMode && stageRef.current && !document.fullscreenElement) {
-      enterFullscreen(stageRef.current)
+      enterFullscreen(stageRef.current.parentElement ?? stageRef.current)
     } else if (!outputMode && document.fullscreenElement) {
       document.exitFullscreen().catch(() => {})
     }
@@ -228,6 +235,8 @@ export function App() {
         stageRef={stageRef}
       />
       <SceneList />
+      {/* La case garde la place ; la scène y prend les proportions de la sortie (bandes autour s'il le faut). */}
+      <div className={`stage-cell ${ratio ? 'stage-cell--framed' : ''}`} style={ratio ? ({ '--ar': ratio } as React.CSSProperties) : undefined}>
       <div
         className={`stage ${mirrorMode ? 'stage--mirror' : ''}`}
         ref={stageRef}
@@ -242,7 +251,8 @@ export function App() {
             {!outputMode && <SilhouetteOverlay stageRef={stageRef} />}
             <PoseOverlay stageRef={stageRef} visible={!outputMode} />
             <HandsOverlay stageRef={stageRef} visible={!outputMode} />
-            {!outputMode && <SenseMonitor />}
+            {/* Jamais sur le mur : ni en sortie, ni en plein écran de calage, où il cacherait les coins des zones. */}
+            {!outputMode && !fullscreen && <SenseMonitor />}
             {!outputMode && <MappingOverlay stageRef={stageRef} />}
             {!outputMode && <ObstaclesOverlay stageRef={stageRef} editing={true} selectedId={selectedObstacle} onSelect={setSelectedObstacle} />}
             {/* AIChat now renders OUTSIDE the stage as a docked side panel */}
@@ -273,8 +283,15 @@ export function App() {
               </div>
             )}
             {isOutput && !fullscreen && (
-              <div className="output-hint output-hint--stay" onClick={() => enterFullscreen(stageRef.current)}>
-                <Eye size={14} /> Clique ici pour passer en plein écran
+              <div className="output-hint output-hint--stay" onClick={() => enterFullscreen(stageRef.current.parentElement ?? stageRef.current)}>
+                <Eye size={14} /> Sortie autonome (aucun atelier relié) · clique ici pour le plein écran
+              </div>
+            )}
+            {out && outMode !== 'live' && !outputMode && (
+              <div className="tap-hint output-state" role="status" onClick={() => setProjector('live')}>
+                {outMode === 'black'
+                  ? <><MonitorOff size={12} /> Projecteur au noir · <kbd>B</kbd> ou clic pour rallumer</>
+                  : <><Pause size={12} /> Image du projecteur gelée · <kbd>G</kbd> ou clic pour reprendre</>}
               </div>
             )}
           </>
@@ -284,6 +301,7 @@ export function App() {
             <p>Initialisation...</p>
           </div>
         )}
+      </div>
       </div>
       <ParamPanel />
       {!outputMode && aiOpen && <AIChat open={aiOpen} />}
@@ -308,7 +326,7 @@ export function App() {
         muted
       />
       {renderNote && !outputMode && (
-        <div className="db-warning" role="status" style={{ bottom: 64, ...(renderNote.ok ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'rgba(0,255,163,0.1)' } : {}) }}>
+        <div className="db-warning" role="status" title="Cliquer pour fermer" onClick={() => setRenderNote(null)} style={{ bottom: 64, cursor: 'pointer', ...(renderNote.ok ? { borderColor: 'var(--accent)', color: 'var(--accent)', background: 'rgba(0,255,163,0.1)' } : {}) }}>
           <AlertTriangle size={14} />
           <div style={{ flex: 1, minWidth: 0 }}>{renderNote.message}</div>
         </div>

@@ -101,6 +101,9 @@ function loop() {
       ctx.drawImage(maskCanvas, 0, 0, CANVAS_W, CANVAS_H)
       ctx.filter = 'none'
       ctx.globalCompositeOperation = 'source-over'
+    } else {
+      // Pas encore de masque (détourage en cours de chargement, ou en échec) : rien, plutôt que toute la pièce.
+      ctx.clearRect(0, 0, CANVAS_W, CANVAS_H)
     }
 
     texture.needsUpdate = true

@@ -42,8 +42,17 @@ function disposeEntry(e: Entry) {
   }
 }
 
+// Une zone qui reste noire ou qui retombe sur l'organisme sans rien dire : on prévient l'opérateur, une fois par cause.
+const told = new Set<string>()
+function tell(key: string, message: string) {
+  if (told.has(key)) return
+  told.add(key)
+  window.dispatchEvent(new CustomEvent('anima:render-state', { detail: { message, ok: false } }))
+}
+
 function loadVideo(src: string): VideoEntry {
   const video = document.createElement('video')
+  video.onerror = () => tell(`err:${src}`, 'Une zone vidéo est illisible (format non pris en charge ou fichier disparu) : rechoisis la vidéo dans Projection.')
   video.crossOrigin = 'anonymous'
   video.loop = true
   video.muted = true
@@ -60,7 +69,7 @@ function loadVideo(src: string): VideoEntry {
 function loadImage(src: string): ImageEntry {
   const tex = new THREE.TextureLoader().load(src, () => {
     tex.needsUpdate = true
-  })
+  }, undefined, () => tell(`err:${src}`, 'Une zone image est illisible (fichier disparu ou format non pris en charge) : rechoisis l\'image dans Projection.'))
   tex.colorSpace = THREE.SRGBColorSpace
   tex.minFilter = THREE.LinearMipmapLinearFilter
   tex.magFilter = THREE.LinearFilter

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Camera, Mic, Sun, Maximize2, MessageCircle, Video, ImageDown, Monitor, MonitorPlay, Music, ScanFace, Glasses, Clock, Sparkles } from 'lucide-react'
+import { Camera, Mic, Sun, Maximize2, MessageCircle, Video, ImageDown, Monitor, MonitorPlay, MonitorOff, Pause, X, Music, ScanFace, Glasses, Clock, Sparkles } from 'lucide-react'
 import { AtelierMenu } from './ateliers'
 import { startMood, stopMood, isMoodActive, triggerMoodReflect } from '../engine/MoodEngine'
-import { listDisplays, openOutputWindow, type DisplayInfo } from '../lib/multiDisplay'
+import { listDisplays, openOutputWindow, useOutput, setOutputMode, setFormat, FORMATS, type DisplayInfo, type Format } from '../lib/multiDisplay'
 import { startMIDI, stopMIDI } from '../senses/MIDI'
 import { useSceneStore } from '../store/sceneStore'
 import { startHands, stopHands, createCameraStream } from '../senses/Hands'
@@ -73,6 +73,7 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null)
   const [displays, setDisplays] = useState<DisplayInfo[] | null>(null)
   const [showDisplayMenu, setShowDisplayMenu] = useState(false)
+  const { out, mode: outMode, format } = useOutput()
 
   const openDisplayMenu = async () => {
     if (showDisplayMenu) { setShowDisplayMenu(false); return }
@@ -90,7 +91,7 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
   const sendOutputTo = (d: DisplayInfo) => {
     setShowDisplayMenu(false)
     const w = openOutputWindow(d)
-    if (w) showToast(`Sortie ouverte sur ${d.label} : clique dedans une fois pour le plein écran`)
+    if (w) showToast(`Sortie ouverte sur ${d.label} : elle montre cette image même. Clique dedans une fois pour le plein écran`)
     else showToast('Popup bloquée — autorise les fenêtres pour ce site.', true)
   }
 
@@ -141,8 +142,20 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
         await startPose(videoRef.current).catch((e) => console.warn('Pose start failed', e))
         setHandsOn(true)
         showToast('Webcam + tracking main/corps actifs')
+        // Caméra débranchée en cours de route : on le dit et on remet l'atelier dans un état net.
+        const track = (videoRef.current.srcObject as MediaStream | null)?.getVideoTracks()[0]
+        if (track) track.onended = () => {
+          stopHands(); stopPose()
+          if (videoRef.current) videoRef.current.srcObject = null
+          setHandsOn(false)
+          showToast('Caméra débranchée : image et suivi arrêtés', true)
+        }
       } catch (e: any) {
         showToast('Webcam refusée: ' + (e?.message ?? e), true)
+        // Le flux a pu s'ouvrir avant l'échec (suivi des mains injoignable) : on ne laisse pas la caméra allumée.
+        const opened = videoRef.current?.srcObject as MediaStream | null
+        opened?.getTracks().forEach((t) => t.stop())
+        if (videoRef.current) videoRef.current.srcObject = null
         // Make sure we don't leave the system in an inconsistent state (cache lookup
         // would otherwise return stale binding to a closed MediaStream).
         try {
@@ -181,6 +194,8 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
     // Entering AR auto-starts the camera (and pose), because without webcam the mirror is just black.
     if (!mirrorMode && !handsOn) {
       await toggleHands()
+      // Caméra refusée ou occupée : pas de miroir, sinon la scène reste sur « Démarrage de la caméra… ».
+      if (!videoRef.current?.srcObject) return
     }
     onToggleMirror()
   }
@@ -223,7 +238,7 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
   }
 
   const toggleFs = () => {
-    if (stageRef.current) enterFullscreen(stageRef.current)
+    if (stageRef.current) enterFullscreen(stageRef.current.parentElement ?? stageRef.current)
   }
 
   const toggleRec = async () => {
@@ -348,11 +363,29 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
         <div className="topbar-sep" />
         {/* Ce qui sort : projecteur, sortie propre, plein écran */}
         <div className="topbar-tools" role="group" aria-label="Sortie" style={{ position: 'relative' }}>
-          <button onClick={openDisplayMenu} className={outputMode || showDisplayMenu ? 'primary' : ''} aria-haspopup="menu" aria-expanded={showDisplayMenu} title="Sortie : image propre, plein écran, projecteur">
-            <MonitorPlay size={15} /> <span className="lbl">Sortie</span>
+          <button onClick={openDisplayMenu} className={outputMode || showDisplayMenu || out ? 'primary' : ''} aria-haspopup="menu" aria-expanded={showDisplayMenu}
+            title={out ? `Projecteur relié (${out.w}×${out.h})${outMode === 'black' ? ' : au noir' : outMode === 'freeze' ? ' : image gelée' : ''}` : 'Sortie : image propre, plein écran, projecteur'}>
+            {outMode === 'black' ? <MonitorOff size={15} /> : outMode === 'freeze' ? <Pause size={15} /> : <MonitorPlay size={15} />} <span className="lbl">Sortie</span>
+            {out && <span className="out-dot" data-mode={outMode} aria-hidden="true" />}
           </button>
           {showDisplayMenu && (
             <div className="display-menu" role="menu">
+              {out && (
+                <>
+                  <div className="display-menu-title"><span className="out-dot" data-mode={outMode} /> Projecteur relié · {out.w}×{out.h}</div>
+                  <div className="out-actions">
+                    <button role="menuitemcheckbox" aria-checked={outMode === 'black'} className={outMode === 'black' ? 'primary' : ''} onClick={() => setOutputMode(outMode === 'black' ? 'live' : 'black')} title="Couper l'image du projecteur, sans rien arrêter">
+                      <MonitorOff size={13} /> Noir <kbd>B</kbd>
+                    </button>
+                    <button role="menuitemcheckbox" aria-checked={outMode === 'freeze'} className={outMode === 'freeze' ? 'primary' : ''} onClick={() => setOutputMode(outMode === 'freeze' ? 'live' : 'freeze')} title="Garder la dernière image sur le projecteur pendant que tu règles autre chose">
+                      <Pause size={13} /> Gel <kbd>G</kbd>
+                    </button>
+                    <button role="menuitem" onClick={() => { setOutputMode('close'); setShowDisplayMenu(false) }} title="Fermer la fenêtre du projecteur">
+                      <X size={13} /> Fermer
+                    </button>
+                  </div>
+                </>
+              )}
               <button role="menuitem" className="display-item" onClick={() => { setShowDisplayMenu(false); onToggleOutput() }}>
                 <span style={{ fontWeight: 500 }}><Monitor size={13} /> Image seule, ici <kbd>F</kbd></span>
                 <span style={{ fontSize: 10, color: 'var(--text-mute)' }}>Cache toute l'interface et passe en plein écran</span>
@@ -362,6 +395,12 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
                 <span style={{ fontSize: 10, color: 'var(--text-mute)' }}>Pour caler les zones directement sur le mur</span>
               </button>
               <div className="display-menu-title">Sur un autre écran ou un projecteur</div>
+              {/* Toujours là : ne dépend ni de la permission « Gestion des fenêtres » ni de la liste des écrans. */}
+              <button role="menuitem" className="display-item" onClick={() => sendOutputTo({ id: 'fenetre', label: 'une nouvelle fenêtre', width: 1280, height: 720, left: 80, top: 80, isPrimary: true, isInternal: true })}>
+                <span style={{ fontWeight: 500 }}><MonitorPlay size={13} /> Nouvelle fenêtre de sortie</span>
+                <span style={{ fontSize: 10, color: 'var(--text-mute)' }}>À glisser sur le projecteur, puis un clic dedans pour le plein écran</span>
+              </button>
+              {displays === null && <div className="display-menu-hint" style={{ border: 'none', marginTop: 0 }}>Recherche des écrans… (Chrome peut demander une permission)</div>}
               {(displays ?? []).map((d) => (
                 <button key={d.id} role="menuitem" onClick={() => sendOutputTo(d)} className="display-item">
                   <span style={{ fontWeight: 500 }}>{d.label}</span>
@@ -370,8 +409,17 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
                   </span>
                 </button>
               ))}
+              <div className="display-menu-title">Format de la scène</div>
+              <div className="out-actions" role="radiogroup" aria-label="Format de la scène">
+                {(Object.keys(FORMATS) as Format[]).map((f) => (
+                  <button key={f} role="radio" aria-checked={format === f} className={format === f ? 'primary' : ''} onClick={() => setFormat(f)}
+                    title={f === 'auto' ? 'Les proportions du projecteur relié ; sans projecteur, toute la place' : `Scène en ${f}, même sans projecteur branché`}>
+                    {f === 'auto' ? 'Auto' : f}
+                  </button>
+                ))}
+              </div>
               <div className="display-menu-hint">
-                La fenêtre ouverte suit cette fenêtre en direct (scène choisie et réglages). Chrome demande la permission « Gestion des fenêtres » pour voir les écrans externes.
+                Le projecteur montre l'image même de cette fenêtre : zones, contenus, caméra, organismes. La scène prend ses proportions, pour que ce que tu places ici tombe au même endroit sur le mur. Chrome demande la permission « Gestion des fenêtres » pour voir les écrans externes.
               </div>
             </div>
           )}

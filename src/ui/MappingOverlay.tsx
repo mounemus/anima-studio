@@ -82,9 +82,11 @@ export function MappingOverlay({ stageRef }: { stageRef: React.RefObject<HTMLDiv
     const onUp = () => { dragRef.current = null }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)   // doigt ou stylet interrompu : sinon le coin suit tout survol
     return () => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
     }
   }, [current, stageRef, update, updateShape])
 
