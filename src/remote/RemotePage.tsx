@@ -17,6 +17,13 @@ type Held = 'draw' | 'orbit' | 'steer' | 'erase'
 const TAP_MS = 300
 const SYM_NEXT = { none: 'mirror', mirror: 'radial', radial: 'none' } as const
 type Pt = { x: number; y: number }
+/** Ce que fait un doigt seul sur le cadre : dessiner, tourner la vue, ou rien (le stylet dessine, deux doigts manient la vue). */
+type Finger = 'draw' | 'orbit' | 'off'
+const FINGER: Record<Finger, { word: string; say: string; next: Finger }> = {
+  draw: { word: 'dessine', say: 'Un doigt dessine.', next: 'orbit' },
+  orbit: { word: 'tourne', say: 'Un doigt tourne la vue.', next: 'off' },
+  off: { word: 'repos', say: 'Un doigt seul ne fait rien : la paume posée ne bouge plus la vue. Le stylet dessine, deux doigts manient la vue.', next: 'draw' },
+}
 const MODES: { id: Mode; icon: string; label: string; short: string }[] = [
   { id: 'tablet', icon: '✍️', label: 'Tablette de dessin', short: 'Dessin' },
   { id: 'mouse', icon: '🖱️', label: 'Souris', short: 'Souris' },
@@ -33,7 +40,7 @@ export function RemotePage() {
   const [mode, setMode] = useState<Mode>('tablet')
   const [hello, setHello] = useState<Hello | null>(null)
   const [gyro, setGyro] = useState(false)
-  const [fingerDraws, setFingerDraws] = useState(true)   // un doigt dessine ; dès qu'un stylet est vu, un doigt tourne la vue
+  const [finger, setFinger] = useState<Finger>('draw')   // un doigt dessine ; dès qu'un stylet est vu, un doigt seul ne fait plus rien (paume)
   const [hold, setHold] = useState<Hold>('')
   const [box, setBox] = useState({ w: 0, h: 0 })
   const [view, setView] = useState('')                   // aperçu de la scène, envoyé par le PC
@@ -101,6 +108,7 @@ export function RemotePage() {
     clearTimeout(g.zTimer); g.zTimer = window.setTimeout(() => setZLocal(null), 800)
     if (!g.zBusy) g.zBusy = window.setTimeout(() => { g.zBusy = 0; cmd('depthto', g.zWant) }, 70)
   }
+  const nextFinger = () => { const f = FINGER[finger].next; setFinger(f); flash(FINGER[f].say, 4000) }
   /** Un mot qui s'affiche puis s'efface tout seul. */
   const flash = (text: string, ms = 2500) => { setNote(text); clearTimeout(g.noteTimer); g.noteTimer = window.setTimeout(() => setNote(''), ms) }
 
@@ -260,12 +268,13 @@ export function RemotePage() {
   const onDown = (e: React.PointerEvent) => {
     try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* pointeur déjà relâché */ }
     if (asFinger(e)) {
-      if (g.penDown) return                                   // la paume posée pendant qu'on dessine au stylet ne compte pas
+      // la paume : posée pendant qu'on dessine au stylet, ou juste après (le stylet vient de s'éloigner), elle ne compte pas
+      if (g.penDown || (e.pointerType === 'touch' && performance.now() - g.penAt < 600)) return
       g.touches.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: performance.now() })
       if (g.touches.size === 1) g.gest = { n: 1, t0: performance.now(), moved: false }; else g.gest.n = Math.max(g.gest.n, g.touches.size)
       if (g.touches.size === 1) {
         g.multi = false
-        if (mode === 'tablet') { if (fingerDraws) { g.drawing = true; ptr(where(e.clientX, e.clientY), true) } else g.orbit = true }
+        if (mode === 'tablet') { if (finger === 'draw') { g.drawing = true; ptr(where(e.clientX, e.clientY), true) } else if (finger === 'orbit') g.orbit = true }
       } else if (g.touches.size === 2) {
         // un deuxième doigt : ce n'était pas un trait, c'est un geste sur l'espace
         if (g.drawing) { g.drawing = false; ptr(where(e.clientX, e.clientY), false, -1, true) }
@@ -276,7 +285,7 @@ export function RemotePage() {
       return
     }
     const pen = e.pointerType === 'pen'
-    if (pen) { g.penDown = true; g.penAt = performance.now(); g.erasing = penRubber(e); g.tilt = { x: e.tiltX || 0, y: e.tiltY || 0 }; g.touches.clear(); g.two = null; if (fingerDraws) setFingerDraws(false) }   // le stylet dessine, les doigts manient l'espace
+    if (pen) { g.penDown = true; g.penAt = performance.now(); g.erasing = penRubber(e); g.tilt = { x: e.tiltX || 0, y: e.tiltY || 0 }; g.touches.clear(); g.two = null; if (g.orbit) { g.orbit = false; nav({ end: true }) } if (finger === 'draw') { setFinger('off'); flash('Stylet vu : un doigt seul ne fait plus rien (paume ignorée). Deux doigts manient la vue ; bouton ☝️ pour changer.', 5000) } }   // le stylet dessine, deux doigts manient l'espace
     g.drawing = true; ptr(where(e.clientX, e.clientY), true, pen ? e.pressure || 0.5 : -1)
   }
   const onMove = (e: React.PointerEvent) => {
@@ -373,7 +382,7 @@ export function RemotePage() {
   const rect = padRect(box.w, box.h, aspect)
   const room = box.h - rect.y - rect.h                       // place libre sous le cadre
   const tip = mode === 'tablet'
-    ? "Le cadre montre l'écran du PC. Le stylet dessine : appuyer épaissit le trait, effleurer l'affine ; bouton du stylet tenu, ou « 🧽 Tenir : gomme » : il efface. Deux doigts : déplacer, zoomer, pivoter. Deux doigts posés brièvement : annuler ; trois : refaire. Toucher bref : choisir un objet, le plan de dessin se pose dessus."
+    ? "Le cadre montre l'écran du PC. Le stylet dessine : appuyer épaissit le trait, effleurer l'affine ; bouton du stylet tenu, ou « 🧽 Tenir : gomme » : il efface. Deux doigts : déplacer, zoomer, pivoter. Deux doigts posés brièvement : annuler ; trois : refaire. Toucher bref : choisir un objet, le plan de dessin se pose dessus. Dès que le stylet sert, un doigt seul ne fait plus rien (la paume ne bouge pas la vue) ; le bouton ☝️ le change."
     : 'Glisse un doigt : le curseur bouge sur le PC. Toucher bref : choisir l\'objet sous le curseur. Deux doigts : déplacer, zoomer, pivoter. Deux doigts posés brièvement : annuler ; trois : refaire.'
   const small: React.CSSProperties = wide ? cell : { ...btn, minWidth: 44, padding: '8px 10px', fontSize: 17 }
   const lab = (icon: string, text: string) => wide ? <><span style={{ fontSize: 19, lineHeight: 1 }}>{icon}</span>{text}</> : icon
@@ -387,7 +396,7 @@ export function RemotePage() {
   )
   const settings = <>
     <button onClick={() => void toggleGyro()} aria-pressed={gyro} aria-label="Gyroscope en continu" title="La vue du PC suit l'inclinaison de cet appareil : à plat = dessus, debout = face" style={{ ...small, ...(gyro ? warm : null) }}>{lab('📱', 'Gyro')}</button>
-    {wide && mode === 'tablet' && <button onClick={() => setFingerDraws((v) => !v)} aria-pressed={!fingerDraws} aria-label={fingerDraws ? 'Un doigt dessine' : 'Un doigt tourne la vue'} style={small}>{lab('☝️', fingerDraws ? 'dessine' : 'tourne')}</button>}
+    {wide && mode === 'tablet' && <button onClick={nextFinger} aria-label={`Un doigt seul : ${FINGER[finger].word}`} title="Ce que fait un doigt seul sur le cadre : dessiner, tourner la vue, ou rien (paume ignorée)" style={{ ...small, ...(finger === 'orbit' ? warm : null) }}>{lab('☝️', FINGER[finger].word)}</button>}
     {canFull && <button onClick={toggleFull} aria-pressed={full} aria-label={full ? 'Quitter le plein écran' : 'Plein écran'} style={{ ...small, ...(full ? on : null) }}>{lab('⛶', 'Écran')}</button>}
     <button onClick={() => setHelp(true)} aria-label="Aide" style={small}>{lab('?', 'Aide')}</button>
     <button onClick={() => wire.current?.close()} aria-label="Quitter" style={small}>{lab('✕', 'Quitter')}</button>
@@ -482,7 +491,7 @@ export function RemotePage() {
       <button onClick={() => { cmd('onobj'); flash("Plan de dessin posé au centre de l'objet.") }} aria-label="Poser le plan de dessin au centre de l'objet" style={chip}>🎯 Plan au centre</button>
     </div>
   )
-  const fingerBtn = mode === 'tablet' && <button onClick={() => setFingerDraws((v) => !v)} aria-pressed={!fingerDraws} style={{ ...btn, minHeight: 56 }}>{fingerDraws ? '☝️ dessine' : '☝️ tourne'}</button>
+  const fingerBtn = mode === 'tablet' && <button onClick={nextFinger} aria-label={`Un doigt seul : ${FINGER[finger].word}`} style={{ ...btn, minHeight: 56, ...(finger === 'orbit' ? warm : null) }}>☝️ {FINGER[finger].word}</button>
 
   const surfaceEl = (
     <div ref={surface} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} aria-label={mode === 'tablet' ? "Surface de dessin : le cadre est l'écran du PC" : 'Pavé tactile'}

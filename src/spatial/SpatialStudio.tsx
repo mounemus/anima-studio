@@ -197,6 +197,7 @@ export function SpatialStudio() {
   const [remote, setRemote] = useState<{ state: LinkState; code?: string; note?: string }>({ state: 'off' })
   const remoteLink = useRef<RemoteLink | null>(null), remoteIn = useRef<(m: RemoteMsg | 'off') => void>(() => {})
   const remoteLive = useRef({ on: false, shot: '' })   // télécommande reliée, et dernier aperçu qui lui a été envoyé
+  const handsWere = useRef(false)                        // suivi des mains mis en pause par la liaison : à reprendre quand elle se ferme
   const remoteScene = useRef<MediaStream | null>(null)  // la scène filmée pour la télécommande (vidéo par la liaison directe ou le relais)
   const remoteHello = () => remoteLink.current?.send({ t: 'hello', aspect: window.innerWidth / window.innerHeight, tool: paramsRef.current.tool, tools: TOOLS.map(({ id, icon, label }) => ({ id, icon, label })), sym: paramsRef.current.sym, symN: paramsRef.current.symN, views: paramsRef.current.views.length,
     color: paramsRef.current.color, size: paramsRef.current.size, section: paramsRef.current.section, mat: paramsRef.current.mat, sections: SECTIONS, mats: MATS, swatches: SWATCHES, depth: paramsRef.current.depth, sel: paramsRef.current.selected })
@@ -213,8 +214,12 @@ export function SpatialStudio() {
         remoteLive.current = { on: state === 'on', shot: '' }
         if (state === 'off') stopScene()
         if (state === 'off') { remoteIn.current('off'); setRemote({ state, note }) } else setRemote((r) => ({ ...r, state }))
+        // La caméra du PC voit la main qui tient le stylet : un poing fermé y fait tourner la vue (et l'empêche de se
+        // poser sur le plan demandé), une pince y trace. Tant qu'une tablette pilote, le suivi des mains se tait.
+        if (state === 'on' && paramsRef.current.handsOn) { handsWere.current = true; setHandsOn(false) }
+        if (state === 'off' && handsWere.current) { handsWere.current = false; setHandsOn(true) }
         // liaison neuve ou reprise : image fixe d'abord, la tablette dira si la vidéo lui arrive
-        if (state === 'on') { remoteIn.current({ t: 'vid', on: false }); remoteHello(); setStatus('Tablette reliée : elle pilote le pointeur et la vue de cette page.') }
+        if (state === 'on') { remoteIn.current({ t: 'vid', on: false }); remoteHello(); setStatus('Tablette reliée : elle pilote le pointeur et la vue de cette page. Suivi des mains en pause (bouton « Mains » pour le reprendre).') }
       },
       onMsg: (raw) => { const m = parseRemote(raw); if (m) remoteIn.current(m) },
     }, remoteScene.current ?? undefined).then((l) => { remoteLink.current = l })
