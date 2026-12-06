@@ -31,6 +31,9 @@ const MODES: { id: Mode; icon: string; label: string; short: string }[] = [
 ]
 const PLANES: [string, string][] = [['front', 'Face'], ['top', 'Dessus'], ['side', 'Côté'], ['iso', '3/4']]
 const STEP = Math.PI / 12
+const WP_LABEL: Record<Hello['wp'], string> = { auto: 'Auto', floor: 'Sol', front: 'Face', side: 'Côté', screen: 'Écran' }
+const AX_LABEL = ['côté', 'sol', 'face', 'écran']   // plan en vigueur annoncé par le PC
+const ORB = 84                                      // côté du pavé d'orbite, en pixels
 const fmtZ = (z: number) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.abs(z).toFixed(2)}`
 
 export function RemotePage() {
@@ -47,6 +50,7 @@ export function RemotePage() {
   const [scene, setScene] = useState<MediaStream | null>(null)   // la même scène en vidéo, quand la liaison directe ou le relais passe
   const [videoOn, setVideoOn] = useState(false)          // des images de la vidéo arrivent vraiment
   const [steer, setSteer] = useState(false)              // bouton tenu : le gyroscope oriente le plan de dessin
+  const [padOn, setPadOn] = useState(false)              // pavé d'orbite tenu
   const [rub, setRub] = useState(false)                  // bouton tenu : le stylet ou le doigt efface au lieu de tracer
   const [zLocal, setZLocal] = useState<number | null>(null)   // profondeur du plan pendant qu'on tire le curseur (le PC confirme ensuite)
   const [latched, setLatched] = useState(false)          // bouton à tenir verrouillé : il reste enclenché jusqu'au prochain toucher
@@ -75,7 +79,7 @@ export function RemotePage() {
     two: null as null | { a: Pt; b: Pt; spread: number; twist: number; zooming: boolean; turning: boolean },
     drawing: false, orbit: false, multi: false, penDown: false, cur: { x: 0.5, y: 0.5 }, hold: '' as Hold,
     inkLast: null as Pt | null, inkTimer: 0, seen: false, tablet: true, erasing: false,
-    held: null as null | { id: number; what: Held; t0: number; latched: boolean }, noteTimer: 0, viewIdx: 0, tilt: { x: 0, y: 0 }, lastTap: { t: 0, x: 0, y: 0 }, frameAt: 0, videoOn: false, color: '#00f0ff', size: 8,
+    held: null as null | { id: number; what: Held; t0: number; latched: boolean }, noteTimer: 0, viewIdx: 0, pad: null as null | { id: number; x: number; y: number }, tilt: { x: 0, y: 0 }, lastTap: { t: 0, x: 0, y: 0 }, frameAt: 0, videoOn: false, color: '#00f0ff', size: 8,
     rub: false, penAt: 0, gest: { n: 0, t0: 0, moved: false }, zWant: 0, zBusy: 0, zTimer: 0,
   }).current
   g.tablet = mode === 'tablet'; g.color = hello?.color ?? '#00f0ff'; g.size = hello?.size ?? 8
@@ -406,11 +410,11 @@ export function RemotePage() {
   const z = zLocal ?? hello?.depth ?? 0
   const planeEl = <>
     <div role="group" aria-label="Profondeur du plan de dessin" style={{ display: 'flex', gap: 6 }}>
-      <button onClick={() => cmd('depth', -1)} aria-label="Reculer le plan de dessin" style={{ ...four, flex: '0 0 30px', padding: 0, color: '#ffd200', fontSize: 16 }}>◂</button>
-      <button onClick={() => setDepth(0)} aria-label={`Plan de dessin à ${fmtZ(z)} : le remettre au centre`} title="Profondeur du plan de dessin. Toucher : le remettre au centre." style={{ ...(wide ? { ...cell, flex: 1, minHeight: 44, fontSize: 12, gap: 1 } : four), color: z ? '#ffd200' : '#fff', fontVariantNumeric: 'tabular-nums' }}>{wide ? <><span style={{ fontSize: 9, opacity: 0.7, textTransform: 'uppercase', letterSpacing: 1 }}>Plan</span>{fmtZ(z)}</> : `Plan ${fmtZ(z)}`}</button>
-      <button onClick={() => cmd('depth', 1)} aria-label="Avancer le plan de dessin" style={{ ...four, flex: '0 0 30px', padding: 0, color: '#ffd200', fontSize: 16 }}>▸</button>
+      <button onClick={() => cmd('depth', -1)} aria-label="Reculer le plan de dessin" style={{ ...four, flex: '0 0 30px', padding: 0, color: '#ffd200', fontSize: 16, ...(wide ? { minHeight: 38 } : null) }}>◂</button>
+      <button onClick={() => setDepth(0)} aria-label={`Plan de dessin à ${fmtZ(z)} : le remettre au centre`} title="Profondeur du plan de dessin. Toucher : le remettre au centre." style={{ ...(wide ? { ...cell, flex: 1, minHeight: 38, fontSize: 13 } : four), color: z ? '#ffd200' : '#fff', fontVariantNumeric: 'tabular-nums' }}>{fmtZ(z)}</button>
+      <button onClick={() => cmd('depth', 1)} aria-label="Avancer le plan de dessin" style={{ ...four, flex: '0 0 30px', padding: 0, color: '#ffd200', fontSize: 16, ...(wide ? { minHeight: 38 } : null) }}>▸</button>
     </div>
-    {!(wide && short) && <input type="range" min={-3} max={3} step={0.05} value={z} onChange={(e) => setDepth(+e.target.value)} aria-label="Profondeur du plan de dessin : à gauche plus loin, à droite plus près" style={{ width: '100%', minWidth: 0, height: 32, margin: 0, accentColor: '#ffd200', touchAction: 'pan-y' }} />}
+    {!(wide && short) && <input type="range" min={-3} max={3} step={0.05} value={z} onChange={(e) => setDepth(+e.target.value)} aria-label="Profondeur du plan de dessin : à gauche plus loin, à droite plus près" style={{ width: '100%', minWidth: 0, height: 32, flexShrink: 0, margin: 0, accentColor: '#ffd200', touchAction: 'pan-y' }} />}
   </>
   const undoEl = (
     <div style={{ display: 'flex', gap: 6 }}>
@@ -471,6 +475,23 @@ export function RemotePage() {
   const paletteBtn = (
     <button onClick={() => setPalette(true)} aria-label="Réglages du trait" title="Couleur, épaisseur, section et matière du trait" style={wide ? cell : four}>{wide ? <><span style={{ width: 18, height: 18, borderRadius: 9, boxSizing: 'border-box', background: hello?.color ?? '#00f0ff', border: '2px solid rgba(255,255,255,0.85)' }} />Couleur</> : <><span style={{ display: 'inline-block', width: 12, height: 12, borderRadius: 6, background: hello?.color ?? '#00f0ff', marginRight: 5 }} />Couleur</>}</button>
   )
+  // plan de travail, là où tombe le trait : l'état vient du PC ; en « auto » il dit lequel des trois plans est en vigueur
+  const wp = hello?.wp ?? 'screen', wpText = wp === 'auto' ? `Auto · ${AX_LABEL[hello?.wax ?? 3]}` : WP_LABEL[wp]
+  const wpBtn = (
+    <button onClick={() => cmd('wplane', 'next')} aria-label={`Plan de travail : ${wpText}. Passer au suivant`} title="Plan de travail, là où tombe le trait : automatique (le plan droit du dessin qui regarde la vue), sol, face, côté, ou face à l'écran"
+      style={{ ...(wide ? { ...cell, gridColumn: 'span 2', flexDirection: 'row', gap: 6, fontSize: 12, minHeight: 38 } : four), borderColor: '#ffd200', color: '#ffd200' }}>▦ {wpText}</button>
+  )
+  // pavé d'orbite : glisser dessus tourne la vue du PC, sans passer par le cadre de dessin (ni par la paume qui s'y pose)
+  const padDown = (e: React.PointerEvent<HTMLDivElement>) => { e.stopPropagation(); if (g.pad || g.penDown) return; try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* pointeur déjà relâché */ } g.pad = { id: e.pointerId, x: e.clientX, y: e.clientY }; setPadOn(true) }
+  const padMove = (e: React.PointerEvent<HTMLDivElement>) => { e.stopPropagation(); const p = g.pad; if (!p || p.id !== e.pointerId || g.penDown) return; nav({ yaw: (e.clientX - p.x) * 0.006, pitch: (e.clientY - p.y) * 0.006 }); p.x = e.clientX; p.y = e.clientY }
+  const padUp = (e: React.PointerEvent<HTMLDivElement>) => { e.stopPropagation(); if (g.pad?.id !== e.pointerId) return; g.pad = null; setPadOn(false); nav({ end: true }) }   // en lâchant près d'une vue droite, le PC s'y pose
+  const orbEl = mode === 'tablet' && (
+    <div role="application" aria-label="Pavé d'orbite : glisser pour tourner la vue du PC" onPointerDown={padDown} onPointerMove={padMove} onPointerUp={padUp} onPointerCancel={padUp}
+      style={{ position: 'absolute', [flip ? 'right' : 'left']: 6, bottom: 6, width: ORB, height: ORB, borderRadius: ORB / 2, boxSizing: 'border-box', zIndex: 2, touchAction: 'none', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, fontSize: 10, fontWeight: 600,
+        border: `2px solid ${padOn ? '#ffaa3c' : 'rgba(0,240,255,0.7)'}`, background: padOn ? 'rgba(255,170,60,0.28)' : 'rgba(10,12,18,0.78)', color: padOn ? '#ffaa3c' : '#cfeff5' }}>
+      <span style={{ fontSize: 24, lineHeight: 1 }}>🔄</span>Tourner
+    </div>
+  )
   const viewBtns = <>
     <button onClick={memorize} aria-label="Mémoriser la vue" title="Mémoriser la vue en cours (orientation, position et zoom)" style={wide ? cell : four}>{wide ? lab('📌', 'Mémo') : '📌 Mémo'}</button>
     <button onClick={nextView} disabled={!nViews} aria-label="Vue mémorisée suivante" title="Passer à la vue mémorisée suivante" style={{ ...(wide ? cell : four), opacity: nViews ? 1 : 0.4 }}>{wide ? lab('👁', nViews ? `Vue ${(g.viewIdx + 1) % nViews + 1}/${nViews}` : 'Vue') : nViews ? `👁 Vue ${(g.viewIdx + 1) % nViews + 1}/${nViews}` : '👁 Vue'}</button>
@@ -484,11 +505,13 @@ export function RemotePage() {
   // un objet est choisi sur le PC : ce qu'on peut lui faire, au pied du cadre
   const chip: React.CSSProperties = { ...btn, minHeight: 40, padding: '6px 10px', fontSize: 12, background: 'rgba(10,12,18,0.9)', whiteSpace: 'nowrap' }
   const stop = (e: React.SyntheticEvent) => e.stopPropagation()
+  const tight = rect.w - ORB < 540                           // cadre étroit : libellés courts
   const selEl = hello?.sel && mode !== 'pad' && (
-    <div role="group" aria-label="Objet choisi" onPointerDown={stop} onPointerMove={stop} onPointerUp={stop} style={{ position: 'absolute', left: rect.x + rect.w / 2, top: Math.max(0, rect.y + rect.h - 50), transform: 'translateX(-50%)', display: 'flex', gap: 6, zIndex: 2, maxWidth: '100%' }}>
-      <button onClick={() => cmd('delete')} aria-label="Supprimer l'objet choisi" style={{ ...chip, color: '#ff8a8a' }}>🗑 Supprimer</button>
-      <button onClick={() => { cmd('apply'); flash("L'objet prend la couleur, la matière et l'épaisseur du trait.") }} aria-label="Donner à l'objet les réglages du trait" style={chip}>🎨 Lui donner le trait</button>
-      <button onClick={() => { cmd('onobj'); flash("Plan de dessin posé au centre de l'objet.") }} aria-label="Poser le plan de dessin au centre de l'objet" style={chip}>🎯 Plan au centre</button>
+    <div role="group" aria-label="Objet choisi" onPointerDown={stop} onPointerMove={stop} onPointerUp={stop} style={{ position: 'absolute', left: rect.x + rect.w / 2 + (mode === 'tablet' ? (flip ? -ORB : ORB) / 2 : 0), top: Math.max(0, rect.y + rect.h - 50), transform: 'translateX(-50%)', display: 'flex', gap: 6, zIndex: 2, maxWidth: '100%' }}>
+      <button onClick={() => { cmd('raise'); flash('Tracé élevé : sa copie est montée, reliée par des montants. Touche encore pour un étage de plus.', 3500) }} aria-label="Élever le trait choisi" title="Sa copie monte à la hauteur du plan horizontal, reliée par des montants aux bouts et aux coins" style={{ ...chip, borderColor: '#ffd200', color: '#ffd200' }}>⬆ Élever</button>
+      <button onClick={() => { cmd('onobj'); flash("Plan de travail posé au centre de l'objet.") }} aria-label="Poser le plan de dessin au centre de l'objet" style={chip}>🎯 {tight ? 'Plan' : 'Plan au centre'}</button>
+      <button onClick={() => { cmd('apply'); flash("L'objet prend la couleur, la matière et l'épaisseur du trait.") }} aria-label="Donner à l'objet les réglages du trait" style={chip}>🎨 {tight ? 'Trait' : 'Lui donner le trait'}</button>
+      <button onClick={() => cmd('delete')} aria-label="Supprimer l'objet choisi" style={{ ...chip, color: '#ff8a8a' }}>🗑{tight ? '' : ' Supprimer'}</button>
     </div>
   )
   const fingerBtn = mode === 'tablet' && <button onClick={nextFinger} aria-label={`Un doigt seul : ${FINGER[finger].word}`} style={{ ...btn, minHeight: 56, ...(finger === 'orbit' ? warm : null) }}>☝️ {FINGER[finger].word}</button>
@@ -501,8 +524,8 @@ export function RemotePage() {
       {mode === 'tablet' && <canvas ref={inkRef} width={Math.round(rect.w * 2)} height={Math.round(rect.h * 2)} style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, pointerEvents: 'none' }} />}
       {mode === 'tablet' && <div style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h, boxSizing: 'border-box', border: `1px solid ${steer ? '#ffd200' : 'rgba(0,240,255,0.6)'}`, borderRadius: 6, background: view ? 'transparent' : 'rgba(0,240,255,0.05)', pointerEvents: 'none' }} />}
       {/* le rappel ne s'affiche que s'il tient sous le cadre : il ne passe jamais par-dessus le dessin */}
-      {selEl}
-      {room >= 64 && <div style={{ position: 'absolute', left: 10, right: 10, top: rect.y + rect.h + 8, fontSize: 11, lineHeight: 1.4, color: '#8d8d99', pointerEvents: 'none', textAlign: 'center' }}>{tip}</div>}
+      {selEl}{orbEl}
+      {room >= 64 && <div style={{ position: 'absolute', left: ORB + 14, right: ORB + 14, top: rect.y + rect.h + 8, fontSize: 11, lineHeight: 1.4, color: '#8d8d99', pointerEvents: 'none', textAlign: 'center' }}>{tip}</div>}
     </div>
   )
   const padEl = (
@@ -516,7 +539,10 @@ export function RemotePage() {
         <button onClick={() => cmd('delete')} style={{ ...btn, ...key, color: '#ff8a8a' }}><span style={{ fontSize: 22 }}>🗑</span>Objet choisi</button>
       </Group>
       {strokeEl}
-      <Group label="Plan de dessin">
+      <Group label={`Plan de travail (où tombe le trait) — ${wpText}`}>
+        {(Object.keys(WP_LABEL) as Hello['wp'][]).map((id) => <button key={id} onClick={() => cmd('wplane', id)} aria-pressed={wp === id} style={{ ...btn, ...key, ...(wp === id ? on : null) }}>{WP_LABEL[id]}</button>)}
+      </Group>
+      <Group label="Vue et position du plan">
         {PLANES.map(([id, label]) => <button key={id} onClick={() => cmd('plane', id)} style={{ ...btn, ...key }}>{label}</button>)}
         <button onClick={() => cmd('depth', -1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>−</span>Reculer</button>
         <button onClick={() => cmd('depth', 1)} style={{ ...btn, ...key }}><span style={{ fontSize: 22 }}>+</span>Avancer</button>
@@ -566,7 +592,8 @@ export function RemotePage() {
           <p style={{ margin: '8px 0' }}><b>↶ ↷</b> annuler, refaire (ou deux doigts, trois doigts posés brièvement). <b>◂ Plan ▸</b> et son curseur : reculer ou avancer le plan de dessin ; toucher la valeur le remet au centre. Commencer un trait sur un trait déjà posé, ou le toucher : le plan vient s'y poser. <b>🧭 Tenir</b> : tant que le bouton est tenu, tourner ou pencher l'appareil oriente le plan ; relâcher le fixe. Un toucher bref le <b>verrouille</b> : il reste enclenché jusqu'au toucher suivant.</p>
           <p style={{ margin: '8px 0' }}><b>🪞 Symétrie</b> : aucune, miroir, puis radiale ; elle vaut pour les traits qui suivent. <b>📌 Mémo</b> garde la vue en cours, <b>👁 Vue</b> passe à la vue mémorisée suivante. Le détail (répétitions, oublier une vue) est dans « Commande ».</p>
           <p style={{ margin: '8px 0' }}><b>📱 Gyro</b> : la vue suit l'appareil en continu. <b>⛶</b> plein écran : l'affichage ne pivote plus. Téléphone couché : le cadre est plus grand.</p>
-          <p style={{ margin: '8px 0' }}><b>Couleur</b> : couleur, épaisseur, section et matière des traits suivants. Les <b>outils</b> du PC sont dans la colonne (ou la bande) des boutons. <b>🧽 Tenir : gomme</b> : tant qu'il est tenu, le stylet efface. Un objet touché affiche au pied du cadre <b>Supprimer</b>, <b>Lui donner le trait</b> et <b>Plan au centre</b>.</p>
+          <p style={{ margin: '8px 0' }}><b>Couleur</b> : couleur, épaisseur, section et matière des traits suivants. Les <b>outils</b> du PC sont dans la colonne (ou la bande) des boutons. <b>🧽 Tenir : gomme</b> : tant qu'il est tenu, le stylet efface. Un objet touché affiche au pied du cadre <b>⬆ Élever</b>, <b>Plan au centre</b>, <b>Lui donner le trait</b> et <b>Supprimer</b>.</p>
+          <p style={{ margin: '8px 0' }}><b>🔄 Tourner</b> (le rond au coin du cadre) : glisser dessus tourne la vue, la paume posée sur le cadre n'y change rien. <b>▦ Plan de travail</b> : là où tombe le trait. En <b>Auto</b>, c'est le plan droit du dessin (sol, face ou côté) qui regarde la vue : pas besoin de tourner pile, le trait reste droit. Pour monter : trace au sol vu de dessus, tourne vers la face, commence le trait sur un coin, il part à la verticale de ce coin. <b>⬆ Élever</b> fait monter d'un coup la copie d'un tracé, avec ses montants.</p>
           {wide && <button onClick={(e) => { e.stopPropagation(); swapSides() }} aria-pressed={flip} aria-label="Inverser les côtés : gaucher ou droitier" style={{ ...btn, marginTop: 6 }}>⇄ Échanger les deux colonnes de boutons</button>}
           <p style={{ margin: '12px 0 0', color: '#8d8d99', fontSize: 12 }}>Touche l'écran pour fermer.</p>
         </div>
@@ -579,12 +606,12 @@ export function RemotePage() {
       {/* d'un côté ce qui dessine (annuler, outils, trait, plan, boutons à tenir), de l'autre ce qui montre (usage, vues, réglages) */}
       {mode !== 'pad' && <div style={{ ...rail, overflowY: 'auto', scrollbarWidth: 'none', [flip ? 'borderLeft' : 'borderRight']: '1px solid rgba(255,255,255,0.12)' }}>
         {undoEl}{toolsEl}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>{paletteBtn}{symBtn}</div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>{paletteBtn}{symBtn}{!short && wpBtn}</div>
         {planeEl}{holds}
         {side ? <div style={{ display: 'flex', gap: 6, flex: 1 }}>{rubBtn}{steerBtn}</div> : <>{rubBtn}{steerBtn}</>}
       </div>}
       {mode === 'pad' ? padEl : surfaceEl}
-      <div style={{ ...rail, display: 'grid', gridTemplateColumns: '1fr 1fr', alignContent: 'start', overflowY: 'auto', scrollbarWidth: 'none', [flip ? 'borderRight' : 'borderLeft']: '1px solid rgba(255,255,255,0.12)' }}>{tabs}{mode !== 'pad' && <>{!short && planeBtns}{viewBtns}</>}{settings}</div>
+      <div style={{ ...rail, display: 'grid', gridTemplateColumns: '1fr 1fr', alignContent: 'start', overflowY: 'auto', scrollbarWidth: 'none', [flip ? 'borderRight' : 'borderLeft']: '1px solid rgba(255,255,255,0.12)' }}>{tabs}{mode !== 'pad' && <>{short && wpBtn}{!short && planeBtns}{viewBtns}</>}{settings}</div>
       {overlays}
     </div>
   )
@@ -598,7 +625,7 @@ export function RemotePage() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
           {toolsEl}
           <div style={{ display: 'flex', gap: 6 }}><div style={{ flex: 1, minWidth: 0 }}>{undoEl}</div><div style={{ flex: 2, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>{planeEl}</div></div>
-          <div style={{ display: 'flex', gap: 6 }}>{symBtn}{paletteBtn}{viewBtns}</div>
+          <div style={{ display: 'flex', gap: 6 }}>{wpBtn}{symBtn}{paletteBtn}{viewBtns}</div>
           <div style={{ display: 'flex', gap: 6 }}>{fingerBtn}{holds}{rubBtn}{steerBtn}</div>
         </div>
       </>}

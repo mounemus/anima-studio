@@ -87,7 +87,14 @@ describe('télécommande : messages reçus par le PC', () => {
     expect(parseHello({ t: 'hello' })).toBeNull(); expect(parseHello('pas du json')).toBeNull()
     // profondeur du plan et objet choisi : annoncés par le PC, bornés ici
     expect(parseHello({ t: 'hello', aspect: 1.6, depth: 0.45, sel: true })).toMatchObject({ depth: 0.45, sel: true })
-    expect(parseHello({ t: 'hello', aspect: 1.6, depth: 99, sel: 'oui' })).toMatchObject({ depth: 3, sel: false })
+    expect(parseHello({ t: 'hello', aspect: 1.6, depth: 99, sel: 'oui' })).toMatchObject({ depth: 12, sel: false })
+    // plan de travail : le choix et le plan en vigueur ; un PC d'avant ce réglage dessine face à l'écran
+    expect(parseHello({ t: 'hello', aspect: 1.6, wp: 'auto', wax: 1 })).toMatchObject({ wp: 'auto', wax: 1 })
+    expect(parseHello({ t: 'hello', aspect: 1.6, wp: 'ailleurs', wax: 9 })).toMatchObject({ wp: 'screen', wax: 3 })
+    expect(parse({ t: 'cmd', name: 'wplane', data: 'floor' })).toEqual({ t: 'cmd', name: 'wplane', data: 'floor' })
+    expect(parse({ t: 'cmd', name: 'wplane', data: 'next' })).toEqual({ t: 'cmd', name: 'wplane', data: 'next' })
+    expect(parse({ t: 'cmd', name: 'wplane', data: '__proto__' })).toBeNull()
+    expect(parse({ t: 'cmd', name: 'raise' })).toEqual({ t: 'cmd', name: 'raise' })
     expect(parseHello({ t: 'hello', aspect: 1.6 })).toMatchObject({ depth: 0, sel: false })
   })
   it('aperçu de la scène : seulement une petite image JPEG en URL de données', () => {

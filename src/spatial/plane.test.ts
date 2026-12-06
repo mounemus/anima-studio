@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { crossings, depthNear } from './plane'
+import { corners, crossings, depthNear, facingAxis } from './plane'
 
 describe('plan de dessin', () => {
   it('trouve où un trait traverse le plan', () => {
@@ -40,5 +40,30 @@ describe('plan de dessin', () => {
     // un seul point, puis aucun
     expect(depthNear([{ x: 3, y: 4, z: 7 }], { x: 0, y: 0 })).toEqual({ d: 5, z: 7 })
     expect(depthNear([], { x: 0, y: 0 }).d).toBe(Infinity)
+  })
+  it('choisit le plan droit qui regarde la caméra, sans basculer pour un rien', () => {
+    expect(facingAxis([0, 0, 1], 2)).toBe(2)                    // vue de face : plan de face
+    expect(facingAxis([0.1, 0.95, 0.3], 2)).toBe(1)             // vue de dessus : le sol
+    expect(facingAxis([0.9, 0.2, 0.4], 1)).toBe(0)              // vue de côté
+    expect(facingAxis([0.57, 0.6, 0.56], 2)).toBe(2)            // trois quarts : on garde le plan en cours
+    expect(facingAxis([0.57, 0.6, 0.56], 0)).toBe(0)
+    expect(facingAxis([0.4, 0.75, 0.52], 2)).toBe(1)            // nettement plus de dessus : il bascule
+  })
+
+  it("trouve les bouts et les coins d'un tracé à élever", () => {
+    const seg = (a: number[], b: number[], n = 20) => Array.from({ length: n }, (_, i) => a.map((v, c) => v + (b[c] - v) * i / n))
+    // un « L » ouvert sur le sol : deux bouts et un coin
+    const L = [...seg([0, 0, 0], [2, 0, 0]), ...seg([2, 0, 0], [2, 0, 1]), [2, 0, 1]]
+    expect(corners(L)).toEqual([0, 20, 40])
+    // un rectangle fermé : quatre coins, dont la jointure, comptée une fois
+    const R = [...seg([0, 0, 0], [2, 0, 0]), ...seg([2, 0, 0], [2, 0, 1]), ...seg([2, 0, 1], [0, 0, 1]), ...seg([0, 0, 1], [0, 0, 0]), [0, 0, 0]]
+    expect(corners(R)).toEqual([0, 20, 40, 60])
+    // un cercle fermé : pas de coin, trois montants répartis
+    const C = Array.from({ length: 73 }, (_, i) => [Math.cos(i * Math.PI / 36), 0, Math.sin(i * Math.PI / 36)])
+    const c3 = corners(C)
+    expect(c3.length).toBe(3); expect(c3[0]).toBe(0); expect(Math.abs(c3[1] - 24)).toBeLessThanOrEqual(1)
+    // une droite : ses deux bouts ; un seul point : rien
+    expect(corners(seg([0, 0, 0], [1, 0, 0]))).toEqual([0, 19])
+    expect(corners([[0, 0, 0]])).toEqual([])
   })
 })

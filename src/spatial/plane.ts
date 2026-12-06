@@ -36,3 +36,36 @@ export function depthNear(path: { x: number; y: number; z: number }[], at: { x: 
   }
   return best
 }
+
+/** Des trois plans droits du dessin (perpendiculaires à x, y, z), celui qui regarde le plus la caméra. `facing[i]` :
+ *  part de l'axe i tournée vers l'œil (0 = vu par la tranche, 1 = de face). On garde `current` tant qu'un autre ne
+ *  le dépasse pas de `margin` : une vue de trois quarts ne fait pas basculer le plan à chaque frémissement. */
+export function facingAxis(facing: number[], current: number, margin = 0.08): number {
+  const top = facing.indexOf(Math.max(...facing))
+  return facing[top] > facing[current] + margin ? top : current
+}
+
+/** Où planter des montants sous un tracé qu'on élève : ses deux bouts et ses coins (changement de direction de plus de
+ *  `deg` degrés, mesuré sur 4 % de sa longueur de part et d'autre). Un tracé fermé n'a qu'un montant à sa jointure ;
+ *  s'il est sans coin (cercle), deux autres au tiers et aux deux tiers. Rend des rangs de points, `max` au plus. */
+export function corners(pts: ArrayLike<number>[], deg = 40, max = 12): number[] {
+  const n = pts.length; if (n < 2) return []
+  const d = (a: ArrayLike<number>, b: ArrayLike<number>) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+  const cum = [0]; for (let i = 1; i < n; i++) cum.push(cum[i - 1] + d(pts[i - 1], pts[i]))
+  const total = cum[n - 1], span = total * 0.04, closed = total > 0 && d(pts[0], pts[n - 1]) < total * 0.02
+  const turn: number[] = new Array(n).fill(0)
+  for (let i = 1; i < n - 1; i++) {
+    if (cum[i] < span || total - cum[i] < span) continue          // trop près d'un bout pour juger
+    let a = i, b = i
+    while (a > 0 && cum[i] - cum[a] < span) a--
+    while (b < n - 1 && cum[b] - cum[i] < span) b++
+    const la = d(pts[i], pts[a]), lb = d(pts[b], pts[i]); if (!la || !lb) continue
+    const dot = [0, 1, 2].reduce((s, c) => s + (pts[i][c] - pts[a][c]) * (pts[b][c] - pts[i][c]), 0) / (la * lb)
+    turn[i] = Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI
+  }
+  const picks: number[] = closed ? [0] : [0, n - 1]
+  const sharp = turn.map((_, i) => i).filter((i) => turn[i] > deg).sort((i, j) => turn[j] - turn[i])
+  for (const i of sharp) if (picks.length < max && picks.every((j) => Math.abs(cum[i] - cum[j]) > span * 2)) picks.push(i)
+  if (closed && picks.length === 1) for (const part of [1 / 3, 2 / 3]) picks.push(cum.findIndex((c) => c >= total * part))
+  return picks.sort((i, j) => i - j)
+}

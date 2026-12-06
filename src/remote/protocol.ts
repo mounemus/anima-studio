@@ -18,8 +18,11 @@ export type Msg =
   /** pose de l'appareil : cap et inclinaison en radians (`on: false` : le gyroscope est coupé) */
   | { t: 'gyro'; on: boolean; h: number; tilt: number }
   /** `mem` : mémoriser la vue en cours ; `onobj` : faire passer le plan de dessin par l'objet choisi ;
-   *  `apply` : donner à l'objet choisi les réglages du trait (couleur, matière, section, épaisseur) */
-  | { t: 'cmd'; name: 'undo' | 'redo' | 'fit' | 'recenter' | 'delete' | 'mem' | 'onobj' | 'apply' }
+   *  `apply` : donner à l'objet choisi les réglages du trait (couleur, matière, section, épaisseur) ;
+   *  `raise` : élever le trait choisi (sa copie à la hauteur du plan horizontal, reliée par des montants) */
+  | { t: 'cmd'; name: 'undo' | 'redo' | 'fit' | 'recenter' | 'delete' | 'mem' | 'onobj' | 'apply' | 'raise' }
+  /** plan de travail, là où tombe le trait : automatique, sol, face, côté du dessin, ou face à l'écran ; `next` : le suivant */
+  | { t: 'cmd'; name: 'wplane'; data: typeof WPLANES[number] | 'next' }
   /** `section` et `mat` : section et matière du trait ; `color` : sa couleur (#rrggbb) */
   | { t: 'cmd'; name: 'plane' | 'tool' | 'section' | 'mat' | 'color'; data: string }
   /** épaisseur du trait, de 1 à 40 */
@@ -38,11 +41,13 @@ export type Msg =
 export interface Choice { id: string; label: string }
 /** Ce que le PC annonce à la télécommande : proportions de sa vue, outil en cours, liste des outils, symétrie du dessin,
  *  nombre de vues mémorisées, réglages du trait (couleur, épaisseur, section, matière) avec leurs choix,
- *  profondeur du plan de dessin (`depth`) et s'il y a un objet choisi (`sel`). */
+ *  position du plan de travail le long de sa normale (`depth`) et s'il y a un objet choisi (`sel`). */
 export interface Hello {
   t: 'hello'; aspect: number; tool: string; tools: { id: string; icon: string; label: string }[]; sym: 'none' | 'mirror' | 'radial'; symN: number; views: number
   color: string; size: number; section: string; mat: string; sections: Choice[]; mats: Choice[]; swatches: string[]
   depth: number; sel: boolean
+  /** plan de travail choisi, et plan en vigueur (0 côté, 1 sol, 2 face, 3 écran : en « auto » il suit la vue du PC) */
+  wp: typeof WPLANES[number]; wax: number
 }
 
 const clamp = (lo: number, hi: number, v: number) => Math.min(hi, Math.max(lo, v))
@@ -50,7 +55,8 @@ const num = (v: unknown, lo: number, hi: number): number | null => typeof v === 
 const or = (v: unknown, lo: number, hi: number, dflt: number) => num(v, lo, hi) ?? dflt
 const word = (v: unknown): string | null => typeof v === 'string' && /^[a-z0-9-]{1,16}$/.test(v) ? v : null
 const hex = (v: unknown): string | null => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null
-const SIMPLE = ['undo', 'redo', 'fit', 'recenter', 'delete', 'mem', 'onobj', 'apply'] as const
+const SIMPLE = ['undo', 'redo', 'fit', 'recenter', 'delete', 'mem', 'onobj', 'apply', 'raise'] as const
+export const WPLANES = ['auto', 'floor', 'front', 'side', 'screen'] as const
 export const SYMS = ['none', 'mirror', 'radial'] as const
 export const MAX_VIEWS = 12
 
@@ -80,6 +86,7 @@ export function parse(raw: unknown): Msg | null {
       if (m.name === 'color') { const data = hex(m.data); return data ? { t: 'cmd', name: 'color', data } : null }
       if (m.name === 'size') { const data = num(m.data, 1, 40); return data === null ? null : { t: 'cmd', name: 'size', data: Math.round(data) } }
       if (m.name === 'zoom') { const data = num(m.data, 0.5, 2); return data === null ? null : { t: 'cmd', name: 'zoom', data } }
+      if (m.name === 'wplane') return m.data === 'next' || (WPLANES as readonly string[]).includes(m.data) ? { t: 'cmd', name: 'wplane', data: m.data } : null
       if (m.name === 'sym') return (SYMS as readonly string[]).includes(m.data) ? { t: 'cmd', name: 'sym', data: m.data } : null
       if (m.name === 'symn') { const data = num(m.data, 2, 24); return data === null ? null : { t: 'cmd', name: 'symn', data: Math.round(data) } }
       if (m.name === 'view' || m.name === 'forget') { const data = num(m.data, 0, MAX_VIEWS - 1); return data === null ? null : { t: 'cmd', name: m.name, data: Math.round(data) } }
@@ -105,7 +112,8 @@ export function parseHello(raw: unknown): Hello | null {
     t: 'hello', aspect, tool: typeof m.tool === 'string' ? m.tool : '', tools, sym: (SYMS as readonly string[]).includes(m.sym) ? m.sym : 'none', symN: Math.round(or(m.symN, 2, 24, 6)), views: Math.round(or(m.views, 0, MAX_VIEWS, 0)),
     color: hex(m.color) ?? '#00f0ff', size: Math.round(or(m.size, 1, 40, 8)), section: word(m.section) ?? 'round', mat: word(m.mat) ?? 'matte', sections: choices(m.sections), mats: choices(m.mats),
     swatches: (Array.isArray(m.swatches) ? m.swatches : []).map(hex).filter((c: string | null): c is string => !!c).slice(0, 12),
-    depth: Math.round(or(m.depth, -3, 3, 0) * 100) / 100, sel: m.sel === true,
+    depth: Math.round(or(m.depth, -12, 12, 0) * 100) / 100, sel: m.sel === true,
+    wp: (WPLANES as readonly string[]).includes(m.wp) ? m.wp : 'screen', wax: Math.round(or(m.wax, 0, 3, 3)),   // un PC d'avant ce réglage dessine face à l'écran
   }
 }
 
