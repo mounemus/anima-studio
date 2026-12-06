@@ -31,6 +31,7 @@ import { Qr, pairUrl } from '../remote/Qr'
 import { LeapToggle } from '../ui/LeapToggle'
 import { buildGeometry, makeMaterial, symMatrices, objMatrix, simplify, relax, bakeForExport, type Obj, type P3, type Kind, type Section, type Prim, type Mat, type Sym } from './build'
 import { AtelierMenu } from '../ui/ateliers'
+import { crossings, depthNear } from './plane'
 
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm'
 const GESTURE_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task'
@@ -70,6 +71,7 @@ class Euro {
 const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
 
 type Tool = 'stroke' | 'revolve' | 'surface' | 'prim' | 'grab' | 'edit' | 'paint' | 'erase'
+const MAKES: Tool[] = ['stroke', 'revolve', 'surface', 'prim']   // les outils qui posent de la matière : eux seuls accrochent le plan de dessin
 type Bg = 'webcam' | 'dark' | 'studio'
 interface Layer { id: string; name: string; visible: boolean; locked: boolean }
 /** Vue mémorisée : pose du monde, zoom, et profondeur du plan de dessin (`z`, absente des vues d'avant le 2026-12-01). */
@@ -181,9 +183,11 @@ export function SpatialStudio() {
   const [smooth, setSmooth] = useState(0.6)     // lissage du tracé
   const [assist, setAssist] = useState<0 | 1 | 2>(1)   // assistant de tracé : éteint, léger, fort
   const [zoom, setZoom] = useState(1)
+  const [depth, setDepth] = useState(0)         // profondeur du plan de dessin (0 = au centre, + = vers soi)
+  const [planeSnap, setPlaneSnap] = useState(true)   // le plan de dessin vient se poser sur le trait que l'on touche
   const [handsOn, setHandsOn] = useState(true)   // suspendre le suivi : sinon des mains au clavier, vues par la caméra, dessinent
 
-  const P = { tool, section, straight, size, taper, color, mat, prim, sym, symN, sides, sweepDeg, snap, snapStep, duplicate, layers, activeLayer, bg, showGrid, showHands, depthGain, views, handsOn, flat, assist, planeView, gyro, fingerDraws, smooth }
+  const P = { tool, section, straight, size, taper, color, mat, prim, sym, symN, sides, sweepDeg, snap, snapStep, duplicate, layers, activeLayer, bg, showGrid, showHands, depthGain, views, handsOn, flat, assist, planeView, gyro, fingerDraws, smooth, planeSnap }
   const paramsRef = useRef(P); paramsRef.current = P
   const cmdRef = useRef<Cmd[]>([])
   const send = (type: string, data?: any) => { cmdRef.current.push({ type, data }) }
@@ -261,6 +265,11 @@ export function SpatialStudio() {
     const planeFrame = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-2.5, -2.5], [2.5, -2.5], [2.5, 2.5], [-2.5, 2.5]].map(([x, y]) => new THREE.Vector3(x, y, 0))), new THREE.LineBasicMaterial({ color: 0xffd200, transparent: true, opacity: 0.55, depthTest: false }))
     planeFrame.renderOrder = 8; scene.add(planeFrame)
     const planeFill = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffd200, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false })); planeFill.visible = false; scene.add(planeFill)
+    const fillMat = planeFill.material as THREE.MeshBasicMaterial
+    // là où le plan de dessin coupe les traits déjà posés : un anneau jaune par traversée, dans la vue et dans l'aperçu de côté
+    const dotTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 32; const g = c.getContext('2d')!; g.beginPath(); g.arc(16, 16, 10, 0, 7); g.lineWidth = 7; g.strokeStyle = '#fff'; g.stroke(); return new THREE.CanvasTexture(c) })()
+    const cutGeo = new THREE.BufferGeometry(); cutGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * 400), 3)); cutGeo.setDrawRange(0, 0)
+    const cutDots = new THREE.Points(cutGeo, new THREE.PointsMaterial({ color: 0xffd200, map: dotTex, size: 15, sizeAttenuation: false, transparent: true, depthTest: false })); cutDots.renderOrder = 9; cutDots.frustumCulled = false; scene.add(cutDots)
     const eyeLines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 8 }, () => new THREE.Vector3())), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4 })); eyeLines.visible = false; eyeLines.frustumCulled = false; scene.add(eyeLines)
     const sideCam = new THREE.PerspectiveCamera(42, 4 / 3, 0.1, 200); sideCam.position.set(8, 4.5, 7.5); sideCam.lookAt(0, 0, 2)
     const shadowRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 1, 28), new THREE.MeshBasicMaterial({ color: 0xffd200, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthTest: false })); shadowRing.renderOrder = 9; shadowRing.visible = false; scene.add(shadowRing)
@@ -331,6 +340,66 @@ export function SpatialStudio() {
     const pointAt = (ndc: THREE.Vector2, dz: number, out: THREE.Vector3) => {
       dirV.set(ndc.x, ndc.y, 0.5).unproject(camera).sub(camera.position).normalize()
       return out.copy(camera.position).addScaledVector(dirV, (dz - camera.position.z) / dirV.z)
+    }
+    // ───────── plan de dessin : sa profondeur, et ce qui la change ─────────
+    let planeAt = -1e9                          // instant du dernier changement : la feuille du plan se montre un moment dans la vue
+    let planeWas: number | null = null          // profondeur d'avant, quand le trait en cours a accroché le plan (rendue si le trait est jeté)
+    /** Pose le plan de dessin à la profondeur `z`. `say` : le message affiché ; `null` = en silence, sans montrer la feuille. */
+    const setPlane = (z: number, say?: string | null) => {
+      z = clamp(-3, 3, Math.round(z * 100) / 100)
+      if (z !== planeZ) { planeZ = z; setDepth(z); if (say !== null) planeAt = performance.now() }
+      if (say !== null) setStatus(say ?? `Plan de dessin ${planeZ > 0 ? 'avancé' : planeZ < 0 ? 'reculé' : 'au centre'} (${planeZ.toFixed(2)}).`)
+    }
+    const m4 = new THREE.Matrix4()
+    /** Profondeur, dans la scène, de ce qui est dessiné sous le pointeur : le trait le plus proche à l'écran (à 18 px près,
+     *  on vise sa ligne et pas sa peau), sinon la surface ou le volume que le rayon rencontre. `null` : rien dessous. */
+    const depthUnder = (s: Slot): number | null => {
+      const W = overlay.width, H = overlay.height
+      let best = 18, z: number | null = null
+      content.updateWorldMatrix(true, false)
+      for (const o of objs) {
+        if (!usable(o) || (o.kind !== 'stroke' && o.kind !== 'surface')) continue
+        const own = objMatrix(o)
+        for (const S of symMatrices(o.sym, o.symN)) {
+          m4.multiplyMatrices(content.matrixWorld, S).multiply(own)
+          for (const line of [o.pts, o.pts2 ?? []]) {
+            const hit = depthNear(line.map((pt) => { tmp.fromArray(pt).applyMatrix4(m4); const zz = tmp.z; tmp.project(camera); return { x: (tmp.x * 0.5 + 0.5) * W, y: (-tmp.y * 0.5 + 0.5) * H, z: zz } }), s.scr)
+            if (hit.d < best) { best = hit.d; z = hit.z }
+          }
+        }
+      }
+      if (z !== null) return z
+      ray.setFromCamera(s.ndc, camera)
+      for (const hit of ray.intersectObjects([...nodes.values()], true)) { const o = objs.find((x) => x.id === hit.object.userData.id); if (o && usable(o) && o.kind !== 'image') return hit.point.z }
+      return null
+    }
+    /** Le plan de dessin vient passer par ce qui est dessiné sous le pointeur. Rend faux s'il n'y a rien dessous. */
+    const planeToPointer = (s: Slot): boolean => {
+      const z = depthUnder(s); if (z === null) return false
+      if (Math.abs(z - planeZ) >= 0.02) setPlane(z, `Plan de dessin posé sur le trait touché (${clamp(-3, 3, z).toFixed(2)}) : ce que tu traces maintenant passe par là.`)
+      return true
+    }
+    let cutBuf = new Float32Array(3 * 256), cutZ = NaN, cutTick = 0
+    const cutM = new THREE.Matrix4(), cutOut = cutGeo.getAttribute('position').array as Float32Array
+    /** Recalcule les repères de coupe : chaque endroit où un trait (ou un bord de surface) traverse le plan de dessin. */
+    const markCuts = () => {
+      // ponytail: seuls les traits et les bords de surface sont coupés ; pour les volumes et les révolutions il faudrait couper leur maillage
+      let n = 0
+      content.updateWorldMatrix(true, false)
+      for (const o of objs) {
+        if ((o.kind !== 'stroke' && o.kind !== 'surface') || !layerOf(o.layer)?.visible) continue
+        const own = objMatrix(o)
+        for (const S of symMatrices(o.sym, o.symN)) {
+          m4.multiplyMatrices(content.matrixWorld, S).multiply(own)
+          for (const line of [o.pts, o.pts2 ?? []]) {
+            if (line.length < 2) continue
+            if (cutBuf.length < line.length * 3) cutBuf = new Float32Array(line.length * 3)
+            for (let i = 0; i < line.length; i++) { tmp.fromArray(line[i]).applyMatrix4(m4); cutBuf[i * 3] = tmp.x; cutBuf[i * 3 + 1] = tmp.y; cutBuf[i * 3 + 2] = tmp.z }
+            n = crossings(cutBuf, line.length, planeZ, 0.012, cutOut, n)
+          }
+        }
+      }
+      cutGeo.setDrawRange(0, n); cutGeo.getAttribute('position').needsUpdate = true
     }
     /** Jalon (0..1 dans l'image de la caméra) → pixel de l'écran. La vidéo est affichée en miroir et
      *  en « cover » : elle déborde en haut et en bas (ou sur les côtés) quand la fenêtre n'a pas ses proportions. */
@@ -445,9 +514,17 @@ export function SpatialStudio() {
     const startDraw = (e: { clientX: number; clientY: number }) => {
       lastPtr = { x: e.clientX, y: e.clientY }; ptrNdc(e); drag = 'draw'
       const s = slots[2]; s.scr = { x: e.clientX, y: e.clientY }
+      // commencer sur un trait déjà posé : le plan de dessin vient passer par ce point, le nouveau trait s'y attache
+      const pp = paramsRef.current, z0 = planeZ
+      planeWas = null
+      if (pp.planeSnap && MAKES.includes(pp.tool) && !(rem.down && rem.erase) && planeToPointer(s) && planeZ !== z0) planeWas = z0
       pointAt(s.ndc, planeZ, s.p); s.cur = s.scr; s.has = true; s.pinch = true
     }
-    const stopDraw = (drop: boolean) => { if (drop && act && act.slot === 2) dropStroke = true; drag = null; slots[2].pinch = false; slots[2].has = false }
+    const stopDraw = (drop: boolean) => {
+      if (drop && planeWas !== null) setPlane(planeWas, null)   // ce n'était pas un trait (deuxième doigt, toucher) : le plan revient où il était
+      planeWas = null
+      if (drop && act && act.slot === 2) dropStroke = true; drag = null; slots[2].pinch = false; slots[2].has = false
+    }
     const onDown = (e: PointerEvent) => {
       if (e.pointerType === 'touch') {
         if (pen.down) return                                   // la paume posée pendant qu'on dessine au stylet ne compte pas
@@ -513,7 +590,7 @@ export function SpatialStudio() {
         if (drag === 'draw') stopDraw(tap)
         else if (drag === 'orbit') { if (!tap) settle(dragPivot); drag = null }
         if (two && touches.size < 2) { if (two.turning) settle(two.pivot); two = null }
-        if (tap) { ptrNdc(e); slots[2].scr = { x: e.clientX, y: e.clientY }; const o = pick(slots[2]); select(o ? o.id : null); setStatus(o ? 'Objet choisi : ses points sont affichés, le panneau peut lui appliquer les réglages ou le supprimer.' : 'Rien sous le doigt.') }
+        if (tap) { ptrNdc(e); slots[2].scr = { x: e.clientX, y: e.clientY }; const o = pick(slots[2]); select(o ? o.id : null); setStatus(o ? 'Objet choisi : ses points sont affichés, le panneau peut lui appliquer les réglages ou le supprimer.' : 'Rien sous le doigt.'); if (paramsRef.current.planeSnap) planeToPointer(slots[2]) }
         return
       }
       if (e.pointerType === 'pen') pen.down = false
@@ -554,6 +631,7 @@ export function SpatialStudio() {
       else if (m.t === 'tap') {
         remPoint(m); const o = pick(slots[2]); select(o ? o.id : null)
         setStatus(o ? 'Objet choisi : ses points sont affichés, le panneau peut lui appliquer les réglages ou le supprimer.' : 'Rien sous le pointeur.')
+        if (paramsRef.current.planeSnap) planeToPointer(slots[2])
       } else if (m.t === 'nav') {
         const now = performance.now(); if (now - rem.navAt > 300) rem.pivot = pivotOf(); rem.navAt = now   // un pivot par geste
         const w = visW(); world.position.x += m.dx * w; world.position.y -= m.dy * w
@@ -578,7 +656,7 @@ export function SpatialStudio() {
     }
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
-      if (e.shiftKey) { planeZ = clamp(-3, 3, Math.round((planeZ - Math.sign(e.deltaY || e.deltaX) * 0.15) * 100) / 100); setStatus(`Plan de dessin ${planeZ > 0 ? 'avancé' : planeZ < 0 ? 'reculé' : 'au centre'} (${planeZ.toFixed(2)}).`); return }
+      if (e.shiftKey) { setPlane(planeZ - Math.sign(e.deltaY || e.deltaX) * 0.15); return }
       zoomAt(clamp(0.5, 2, Math.exp(-e.deltaY * 0.0012)), e.clientX, e.clientY); viewGoal = null   // autour du pointeur
     }
     const noMenu = (e: Event) => e.preventDefault()
@@ -874,10 +952,10 @@ export function SpatialStudio() {
           if (o.kind === 'revolve') { o.sides = p.sides; o.sweep = p.sweepDeg }
           refresh(o); showHandles(); autosave(); setStatus('Réglages appliqués à la sélection.'); break }
         case 'axis': axisO = [0, 0, 0]; setStatus('Axe de révolution remis au centre.'); break
-        case 'recenter': viewGoal = { id: '', pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1 }; planeZ = 0; planeIdx = 0; setStatus('Vue recentrée : plan de face, zoom ×1.'); break
-        case 'depth':   // télécommande : avancer ou reculer le plan de dessin, par pas de 0,15 comme Maj + molette
-          planeZ = clamp(-3, 3, Math.round((planeZ + c.data * 0.15) * 100) / 100)
-          setStatus(`Plan de dessin ${planeZ > 0 ? 'avancé' : planeZ < 0 ? 'reculé' : 'au centre'} (${planeZ.toFixed(2)}).`); break
+        case 'recenter': viewGoal = { id: '', pos: [0, 0, 0], quat: [0, 0, 0, 1], scale: 1 }; setPlane(0, null); planeIdx = 0; setStatus('Vue recentrée : plan de face, zoom ×1.'); break
+        case 'depth': setPlane(planeZ + c.data * 0.15); break   // avancer ou reculer le plan de dessin, par pas de 0,15 (boutons, clavier, télécommande)
+        case 'depth:set': setPlane(+c.data || 0); break          // le curseur de la barre « Plan »
+        case 'plane:under': if (!planeToPointer(slots[2])) setStatus('Aucun trait sous le pointeur : vise un trait, puis appuie sur P.'); break
         case 'plane': {   // amener un plan de dessin face à l'écran, sans toucher au zoom
           planeIdx = c.data === 'next' ? (planeIdx + 1) % PLANES.length : Math.max(0, PLANES.findIndex((x) => x.id === c.data))
           viewGoal = { id: '', pos: [0, 0, 0], quat: PLANES[planeIdx].quat, scale: world.scale.x }; setStatus(`Plan de dessin : ${PLANES[planeIdx].label}.`); break }
@@ -891,13 +969,13 @@ export function SpatialStudio() {
         case 'zoom': { const z = clamp(ZOOM_MIN, ZOOM_MAX, world.scale.x * c.data), kz = z / world.scale.x
           viewGoal = { id: '', pos: world.position.clone().multiplyScalar(kz).toArray() as P3, quat: world.quaternion.toArray() as View['quat'], scale: z }; break }
         case 'view:add': setViews((v) => [...v, { id: `v${Date.now()}`, pos: world.position.toArray() as P3, quat: world.quaternion.toArray() as View['quat'], scale: world.scale.x, z: planeZ }]); break
-        case 'view:go': { const v = p.views.find((x) => x.id === c.data) ?? null; viewGoal = v; if (v && typeof v.z === 'number') planeZ = v.z; break }   // la vue revient avec son plan de dessin
+        case 'view:go': { const v = p.views.find((x) => x.id === c.data) ?? null; viewGoal = v; if (v && typeof v.z === 'number') setPlane(v.z, null); break }   // la vue revient avec son plan de dessin
         case 'plane:obj': {   // le plan de dessin passe par le centre de l'objet choisi, sans changer la vue
           const o = objs.find((x) => x.id === selId), pts = o ? ctrlPts(o) : []
           if (!o || !pts.length) { setStatus("Choisis d'abord un objet (un toucher bref dessus), puis pose le plan dessus."); break }
           const own = objMatrix(o), box = new THREE.Box3().setFromPoints(pts.map((q) => new THREE.Vector3().fromArray(q).applyMatrix4(own)))
-          planeZ = clamp(-3, 3, Math.round(content.localToWorld(box.getCenter(new THREE.Vector3())).z * 100) / 100)
-          setStatus(`Plan de dessin posé sur l'objet choisi (${planeZ.toFixed(2)}) : les traits suivants passent par son centre.`); break }
+          const z = clamp(-3, 3, content.localToWorld(box.getCenter(new THREE.Vector3())).z)
+          setPlane(z, `Plan de dessin posé sur l'objet choisi (${z.toFixed(2)}) : les traits suivants passent par son centre.`); break }
         case 'image': { const lay = layerOf(p.activeLayer); if (!lay || lay.locked) { setStatus('Calque actif verrouillé.'); break }
           commit(newObj('image', { pts: [toLocal(tmp.set(0, 0, 0), false)], size: 1.2 * k, img: c.data.url, ratio: c.data.ratio, sym: 'none' })); setStatus('Image posée : outil Saisir pour la placer.'); break }
         case 'autosave': autosave(); break
@@ -1006,14 +1084,21 @@ export function SpatialStudio() {
       shadowRing.visible = depthLine.visible = !!off && Math.abs(off.z - planeZ) > 0.01
       if (off && shadowRing.visible) { shadowRing.position.set(off.x, off.y, planeZ); shadowRing.scale.setScalar(0.06); setLine(depthLine, off, tmp.set(off.x, off.y, planeZ)) }
 
+      // le plan de dessin dans la vue de face : des anneaux jaunes là où il coupe les traits, et la feuille du plan,
+      // qui se montre un moment quand il change de profondeur (ce qui est devant reste net, ce qui est derrière se voile)
+      const vh = 2 * (CAM_Z - planeZ) * Math.tan(FOV * Math.PI / 360), vw = vh * camera.aspect   // ce que l'écran couvre du plan
+      cutDots.visible = p.planeView
+      world.updateMatrix()
+      if (p.planeView && (cutTick++ % 10 === 0 || planeZ !== cutZ || !world.matrix.equals(cutM))) { cutZ = planeZ; cutM.copy(world.matrix); markCuts() }
+      const glow = clamp(0, 1, 1 - (now - planeAt - 900) / 900)   // pleine pendant 0,9 s, puis s'efface en 0,9 s
+      planeFill.visible = glow > 0; planeFill.position.z = planeZ; planeFill.scale.set(vw, vh, 1); fillMat.opacity = 0.2 * glow
       renderer.render(scene, camera)
       // aperçu du plan de dessin : la même scène vue de côté, dans le coin en bas à droite
       inset = null
       { const W = window.innerWidth, H = window.innerHeight
         if (p.planeView && W >= 700) {
           const iw = Math.round(Math.min(280, W * 0.2)), ih = Math.round(iw * 0.75), ix = W - iw - 16, iy = 96
-          const vh = 2 * (CAM_Z - planeZ) * Math.tan(FOV * Math.PI / 360), vw = vh * camera.aspect   // ce que l'écran couvre du plan
-          planeFill.visible = eyeLines.visible = true; planeFill.position.z = planeZ; planeFill.scale.set(vw, vh, 1)
+          planeFill.visible = eyeLines.visible = true; fillMat.opacity = 0.18
           const at = eyeLines.geometry.getAttribute('position') as THREE.BufferAttribute
           ;[[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([sx, sy], c) => { at.setXYZ(c * 2, 0, 0, CAM_Z); at.setXYZ(c * 2 + 1, sx * vw / 2, sy * vh / 2, planeZ) }); at.needsUpdate = true
           const sizes = cursors.map((c) => c.scale.x); cursors.forEach((c) => c.scale.setScalar(Math.max(c.scale.x, 0.09)))   // la main se voit de loin
@@ -1084,12 +1169,14 @@ export function SpatialStudio() {
       else if (z === 'f') send('plane', 'front'); else if (z === 'd') send('plane', 'top'); else if (z === 'c') send('plane', 'side')
       else if (e.key === '+' || e.key === '=') send('zoom', 1.25); else if (e.key === '-') send('zoom', 0.8); else if (e.key === '0') send('recenter')
       else if (z === 't') send('fit')
+      else if (e.key === 'PageUp' || e.key === 'PageDown') { e.preventDefault(); send('depth', (e.key === 'PageUp' ? 1 : -1) * (e.shiftKey ? 1 / 3 : 1)) }   // avancer ou reculer le plan de dessin (Maj : pas fin)
+      else if (z === 'p') send('plane:under')                  // le plan vient passer par le trait visé
       else if (e.key.startsWith('Arrow')) { e.preventDefault(); const st = Math.PI / 12; send('orbit', e.key === 'ArrowLeft' ? [-st, 0] : e.key === 'ArrowRight' ? [st, 0] : e.key === 'ArrowUp' ? [0, -st] : [0, st]) }
       else if (e.key === ' ' && !(t && t.tagName === 'BUTTON')) { e.preventDefault(); setHandsOn((v) => !v) }
     }
     window.addEventListener('keydown', onKey)
 
-    if (import.meta.env.DEV) (window as any).__spatial = { world, slots, devLog, get objs() { return objs } }   // pour les essais automatisés
+    if (import.meta.env.DEV) (window as any).__spatial = { world, slots, devLog, get objs() { return objs }, get planeZ() { return planeZ }, get cuts() { return cutGeo.drawRange.count } }   // pour les essais automatisés
     const init = async () => {
       syncAll(); loop()   // la scène tourne tout de suite : souris et Leap Motion n'attendent pas la caméra
       setStatus('Prêt à la souris. Caméra en cours de démarrage…')
@@ -1166,11 +1253,17 @@ export function SpatialStudio() {
       </div>
 
       {/* vue et plan de dessin : toujours à portée */}
-      <div role="group" aria-label="Vue et plan de dessin" style={{ position: 'absolute', top: 16, right: 16, zIndex: 10, display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: panelOpen ? 'min(560px, max(220px, calc(100vw - 348px)))' : 'min(560px, calc(100vw - 96px))',   // ne jamais passer sous le panneau
+      <div role="group" aria-label="Vue et plan de dessin" style={{ position: 'absolute', top: 16, right: 16, zIndex: 10, display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', maxWidth: panelOpen ? 'min(790px, max(220px, calc(100vw - 348px)))' : 'min(790px, calc(100vw - 96px))',   // ne jamais passer sous le panneau
           padding: 6, borderRadius: 12, background: 'rgba(10,12,18,0.82)', border: '1px solid rgba(255,255,255,0.15)', backdropFilter: 'blur(10px)', color: '#ddd', fontSize: 12 }}>
         <span style={{ color: '#00f0ff', fontSize: 10, textTransform: 'uppercase', letterSpacing: 1, padding: '0 2px' }}>Plan</span>
         {PLANES.map((pl) => <button key={pl.id} onClick={() => send('plane', pl.id)} title={pl.hint} style={hudBtn}>{pl.label}</button>)}
         <button onClick={() => setFlat((v) => !v)} aria-pressed={flat} title="À plat : le trait reste sur le plan de dessin (précis). Libre 3D : la profondeur suit la main." style={{ ...hudBtn, borderColor: flat ? '#ffd200' : 'rgba(255,255,255,0.2)', color: flat ? '#ffd200' : '#fff' }}>{flat ? 'À plat' : 'Libre 3D'}</button>
+        <span style={{ width: 1, alignSelf: 'stretch', background: 'rgba(255,255,255,0.2)' }} />
+        {/* profondeur du plan de dessin : boutons, curseur (au doigt aussi), Page préc. / Page suiv. */}
+        <button onClick={() => send('depth', -1)} aria-label="Reculer le plan de dessin" title="Reculer le plan de dessin (Page suiv. ; Maj : pas fin)" style={{ ...hudBtn, color: '#ffd200' }}>◂</button>
+        <input type="range" min={-3} max={3} step={0.05} value={depth} onChange={(e) => send('depth:set', +e.target.value)} onPointerUp={(e) => e.currentTarget.blur()} aria-label="Profondeur du plan de dessin" title="Profondeur du plan de dessin : à gauche plus loin, à droite plus près. Toucher un trait y pose aussi le plan (au clavier : P)." style={{ width: touchUi ? 130 : 92, height: touchUi ? 28 : undefined, accentColor: '#ffd200', cursor: 'pointer', margin: 0 }} />
+        <button onClick={() => send('depth', 1)} aria-label="Avancer le plan de dessin" title="Avancer le plan de dessin (Page préc. ; Maj : pas fin)" style={{ ...hudBtn, color: '#ffd200' }}>▸</button>
+        <button onClick={() => send('depth:set', 0)} aria-live="polite" aria-label={`Plan de dessin à ${depth.toFixed(2)} : le remettre au centre`} title="Profondeur du plan de dessin. Cliquer : le remettre au centre." style={{ ...hudBtn, minWidth: 52, color: depth ? '#ffd200' : '#fff', fontVariantNumeric: 'tabular-nums' }}>{depth > 0 ? '+' : depth < 0 ? '−' : ''}{Math.abs(depth).toFixed(2)}</button>
         <span style={{ width: 1, alignSelf: 'stretch', background: 'rgba(255,255,255,0.2)' }} />
         <button onClick={() => send('zoom', 0.8)} aria-label="Dézoomer" title="Dézoomer (−)" style={hudBtn}>−</button>
         <span aria-live="polite" style={{ minWidth: 46, textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>×{zoom.toFixed(2)}</span>
@@ -1205,7 +1298,7 @@ export function SpatialStudio() {
             <b>{TOOLS.find((t) => t.id === tool)?.label}</b> — {hint}<br />
             ✊ <b>Un poing</b> : tourner la vue (changer de plan de dessin). ✊✊ <b>Deux poings</b> : les écarter pour zoomer, les bouger ensemble pour déplacer.<br />
             🖐 <b>Paume ouverte</b> de l'autre main : palette. Pointe un bouton avec l'index et attends que l'anneau se remplisse.<br />
-            🖱️ Souris : glisser = pince · clic droit = tourner · molette = zoom · Maj + molette = avancer le plan.
+            🖱️ Souris : glisser = pince · clic droit = tourner · molette = zoom · Maj + molette ou Page préc. / suiv. = avancer ou reculer le plan · P = poser le plan sur le trait visé.
             {touchUi && <><br />✍️ <b>Tablette</b> : le stylet dessine (appuyer épaissit le trait). Un doigt tourne la vue, deux doigts zooment, déplacent et pivotent, un toucher bref choisit un objet. <b>📱 Gyro</b> : la tablette devient le plan de dessin.</>}
           </div>
 
@@ -1243,6 +1336,7 @@ export function SpatialStudio() {
           <Field label={`Lissage du tracé — ${Math.round(smooth * 100)} %`}><input type="range" min={0} max={1} step={0.05} value={smooth} onChange={(e) => setSmooth(+e.target.value)} style={rng} /></Field>
           <Field label="Assistant de tracé"><select aria-label="Assistant de tracé" value={assist} onChange={(e) => setAssist(+e.target.value as 0 | 1 | 2)} style={sel}><option value={0}>Éteint (trait brut)</option><option value={1}>Léger : droites, arcs, cercles, polygones nets</option><option value={2}>Fort : redresse davantage</option></select></Field>
           <label style={chk}><input type="checkbox" checked={flat} onChange={(e) => setFlat(e.target.checked)} /> Dessiner à plat sur le plan (plus précis)</label>
+          <label style={chk} title="Commencer un trait sur un trait déjà posé, ou toucher brièvement un trait : le plan de dessin vient passer par ce point"><input type="checkbox" checked={planeSnap} onChange={(e) => setPlaneSnap(e.target.checked)} /> Le plan se pose sur le trait touché</label>
           {!flat && <Field label={`Profondeur de la main — ×${depthGain.toFixed(1)}`}><input type="range" min={0} max={2.5} step={0.1} value={depthGain} onChange={(e) => setDepthGain(+e.target.value)} style={rng} /></Field>}
 
           <Title>Calques</Title>
@@ -1269,7 +1363,7 @@ export function SpatialStudio() {
           <Title>Affichage</Title>
           <Field label="Fond"><select value={bg} onChange={(e) => setBg(e.target.value as Bg)} style={sel}><option value="webcam">Caméra (réalité augmentée)</option><option value="dark">Noir</option><option value="studio">Studio clair</option></select></Field>
           <label style={chk}><input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} /> Sol quadrillé et fil d'aplomb</label>
-          <label style={chk}><input type="checkbox" checked={planeView} onChange={(e) => setPlaneView(e.target.checked)} /> Aperçu du plan de dessin (vue de côté)</label>
+          <label style={chk}><input type="checkbox" checked={planeView} onChange={(e) => setPlaneView(e.target.checked)} /> Aperçu du plan de dessin (coupes en jaune, vue de côté)</label>
           <label style={chk}><input type="checkbox" checked={showHands} onChange={(e) => setShowHands(e.target.checked)} /> Squelette des mains</label>
           <button onClick={() => imgRef.current?.click()} style={{ ...sel, margin: '6px 0 12px' }}>Poser une image de référence</button>
           <input ref={imgRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onImage} />
