@@ -27,7 +27,13 @@ Retourne UNIQUEMENT un objet JSON valide, sans texte autour :
 {
   "explain": "une ou deux phrases en français : ce que tu as retenu de la demande ou de l'image, et ce que le générateur ne sait pas reproduire",
   "params": {
-    "form": "ovoide" | "goutte" | "gourde" | "lyre" | "colonne" | "dome" | "tore" | "ruban" | "dalle" | "fleur" | "anneau" | "profil",   // "anneau" = bande ouverte aux deux bouts (bracelet, bague) ; "tore" = boudin fermé
+    "form": "ovoide" | "goutte" | "gourde" | "lyre" | "colonne" | "dome" | "tore" | "ruban" | "dalle" | "fleur" | "anneau" | "profil" | "selles" | "mobius" | "noeud" | "gyroide" | "schwarz" | "diamant" | "polyedre",   // "anneau" = bande ouverte aux deux bouts (bracelet, bague) ; "tore" = boudin fermé ; les sept dernières sont des FORMES MATHÉMATIQUES
+    "mathN": 1-12, "mathM": 1-9, "mathTwist": -8..8, "mathWidth": 0-1, "mathThick": 0-1,   // formes mathématiques seulement, cinq réglages lus ainsi :
+    //   "selles" (anneau de selles de Scherk-Collins, sculptures de Séquin) : mathN trous 2-12, mathM branches par selle 2-4, mathTwist torsion en crans (un cran = 180°/mathM, même parité que mathN ; parité impaire = une seule face), mathWidth largeur des ailes, mathThick épaisseur des voiles
+    //   "mobius" : mathM côtés de la section (2 = ruban, 3 triangle, 4 carré…), mathTwist torsions (ruban : demi-tours, 1 = Möbius), mathWidth largeur, mathThick épaisseur du ruban
+    //   "noeud" (nœud torique p,q) : mathN = p tours 1-5, mathM = q enroulements 1-9 (2,3 = trèfle ; 1,2 = boucle à deux ondes), mathWidth largeur, mathThick 1 = tube rond, 0.1 = ruban plat, mathTwist vrilles du ruban
+    //   "gyroide", "schwarz", "diamant" (surfaces minimales en nappe dans une sphère) : mathN mailles 1-4, mathThick épaisseur
+    //   "polyedre" : mathN 1 tétraèdre, 2 cube, 3 octaèdre, 4 dodécaèdre, 5 icosaèdre ; mathWidth 0 = plein, 0.3-1 = cage d'arêtes de plus en plus fines
     "profile": [r0, r1, r2, r3, r4, r5],  // form "profil" seulement : pièce tournée, six rayons (0.05-0.8) du pied au bord à hauteurs égales ; la hauteur totale vaut 1.72
     "foot": 0-0.12, "footSize": 0.3-1,    // pied annulaire sous la pièce (hauteur ; diamètre en part de la base) ; 0 = aucun
     "petals": 3-16, "curl": 0-1.5, "stamens": 0-40,   // form "fleur" seulement : pétales en ruban, enroulement (0 à plat, 1 en boucle), étamines
@@ -89,6 +95,7 @@ Repères :
 - damier, carreaux, pastilles, pois, cabochons en relief → relief "trame" (reliefSize 0.8 pastille plate, 0 pointe de diamant avec cellCorner 0 et cellRot 45). Les mêmes percés (lanterne, claustra, pochoir) → pore "trame", shell 0.03.
 - motif gravé, estampé, cannelures creusées → reliefSunk true.
 - relief ou perforation de surface (alveoles, resille, grille) : mirror false.
+- sculpture mathématique abstraite, ruban continu, selles, surface minimale, nœud, polyèdre → une forme mathématique, toujours avec pore "aucun", shell 0, mirror false, twist 0, res 130 : ces corps sont déjà des parois (seul "polyedre" plein, mathWidth 0, accepte coque et ajours). Ruban large qui s'enroule sur lui-même (sculpture orange mate) → "noeud" mathN 1, mathM 2, mathTwist 2, mathWidth 1, mathThick 0.12, ou "mobius". Anneau blanc à trous alternés → "selles" mathN 4, mathM 2, mathTwist 2. colorA = une face, colorC = l'autre face, colorB = la tranche.
 
 Si une image est jointe : lis d'abord la silhouette (corps), puis ce qui est ajouté ou retiré à la surface, la densité du motif, puis les couleurs. Choisis le réglage le plus proche et dis dans "explain" ce qui reste hors de portée (branches de corail, plis de tissu, texte, figuration).
 Si "RÉGLAGES ACTUELS" est fourni : c'est un affinage. Ne renvoie que les champs à changer, calculés par rapport à ces valeurs (« plus dense » = augmenter, pas repartir de zéro).

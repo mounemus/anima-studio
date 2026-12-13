@@ -24,11 +24,13 @@ import {
 import { flowerParts } from './flower'
 import { latticeRelief, isScattered, reliefCount, sampleSurface, plantElements, type OrgRelief } from './ornament'
 import { trame } from './trame'
+import { mathParts, isMathForm, MATH_FORMS, type MathForm } from './mathform'
+export { MATH_FORMS, isMathForm, mathIsWall, twistLabel, type MathForm } from './mathform'
 export { ORG_RELIEFS, reliefCount, isScattered, type OrgRelief } from './ornament'
 
 export const ORG_BOUND = 1.15
 
-export type OrgForm = 'ovoide' | 'colonne' | 'lyre' | 'tore' | 'ruban' | 'mesh' | 'goutte' | 'gourde' | 'dome' | 'dalle' | 'fleur' | 'anneau' | 'profil'
+export type OrgForm = 'ovoide' | 'colonne' | 'lyre' | 'tore' | 'ruban' | 'mesh' | 'goutte' | 'gourde' | 'dome' | 'dalle' | 'fleur' | 'anneau' | 'profil' | MathForm
 export type OrgPore = 'aucun' | 'pores' | 'boucles' | 'lattice' | 'cellules' | 'grille' | 'alveoles' | 'resille' | 'trame'
 
 export const ORG_FORMS: { kind: OrgForm; label: string }[] = [
@@ -45,6 +47,14 @@ export const ORG_FORMS: { kind: OrgForm; label: string }[] = [
   { kind: 'colonne', label: '🗼 Colonne' },
   { kind: 'tore', label: '⭕ Tore' },
   { kind: 'ruban', label: '🎗 Ruban (plat, à torsader)' },
+  // — formes mathématiques (mathform.ts) —
+  { kind: 'selles', label: '♾ Selles de Scherk-Collins (anneau de selles)' },
+  { kind: 'mobius', label: '➰ Ruban de Möbius / anneau torsadé' },
+  { kind: 'noeud', label: '🪢 Nœud torique (trèfle, boucles)' },
+  { kind: 'gyroide', label: '🌀 Gyroïde (surface minimale)' },
+  { kind: 'schwarz', label: '🔳 Surface P de Schwarz' },
+  { kind: 'diamant', label: '💠 Surface D (diamant)' },
+  { kind: 'polyedre', label: '🔶 Polyèdre de Platon (plein ou cage)' },
 ]
 export const ORG_PORES: { kind: OrgPore; label: string }[] = [
   { kind: 'alveoles', label: '🐝 Alvéoles de surface (nid d\'abeille ↔ veines)' },
@@ -101,6 +111,12 @@ export interface OrganicParams {
   cellGrade: number     // trame : -1..1, cases de plus en plus petites vers le pied (−) ou le haut (+)
   cellStagger: boolean  // trame : un rang sur deux décalé d'une demi-case
   reliefSunk: boolean   // relief en nappe gravé en creux au lieu d'être en saillie
+  // Formes mathématiques : cinq réglages partagés, lus différemment par chaque forme (MATH_FORMS).
+  mathN: number         // trous (selles), tours p (nœud), mailles (surfaces minimales), solide 1-5 (polyèdre)
+  mathM: number         // branches de selle, côtés de la section (Möbius), enroulements q (nœud)
+  mathTwist: number     // torsion en crans (selles), demi-tours (Möbius), vrilles du ruban (nœud)
+  mathWidth: number     // 0..1 : largeur des ailes / du ruban / du tube ; ouverture des faces (polyèdre)
+  mathThick: number     // 0..1 : épaisseur des voiles ; ruban plat ↔ tube rond (nœud)
 }
 
 export const ORG_DEFAULTS: OrganicParams = {
@@ -112,6 +128,7 @@ export const ORG_DEFAULTS: OrganicParams = {
   rim: 0, poreGrade: 0, layers: 1, layerTwist: 0.8, ruffle: 0, ruffleCount: 6,
   profile: [0.3, 0.5, 0.52, 0.34, 0.22, 0.28], foot: 0, footSize: 0.85,
   cellGutter: 0.24, cellCorner: 1, cellRot: 0, cellGrade: 0, cellStagger: false, reliefSunk: false,
+  mathN: 4, mathM: 2, mathTwist: 2, mathWidth: 0.6, mathThick: 0.3,
 }
 
 const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
@@ -162,13 +179,14 @@ export function formField(form: OrgForm, profile: number[] = ORG_DEFAULTS.profil
     // Une bande : le tube est fermé ici, organicParts l'évide et le coupe aux deux bouts.
     case 'anneau': return revolve(() => 0.66, 0.9)
     case 'fleur': return flowerParts({ petals: 9, curl: 0.85, stamens: 16, res: 96, bound: ORG_BOUND }).field
-    default: return opStretch(sdSphere(0.62), 0.88, 1.2, 0.88)
+    default: if (isMathForm(form)) return mathParts(form, { ...MATH_FORMS[form].init, res: 96 }, ORG_BOUND).field
+      return opStretch(sdSphere(0.62), 0.88, 1.2, 0.88)
   }
 }
 
 /** Highest and lowest point of each body — what the « open » cut is measured between. */
-const FORM_TOP: Record<OrgForm, number> = { lyre: 0.86, colonne: 0.85, ovoide: 0.744, tore: 0.28, ruban: 0.79, goutte: 0.9, gourde: 0.9, dome: 0.4, dalle: 0.9, mesh: 0.9, fleur: 0.9, anneau: 0.31, profil: 0.86 }
-const FORM_BASE: Record<OrgForm, number> = { lyre: -0.86, colonne: -0.85, ovoide: -0.744, tore: -0.28, ruban: -0.79, goutte: -0.9, gourde: -0.9, dome: -0.45, dalle: -0.9, mesh: -0.9, fleur: -0.9, anneau: -0.31, profil: -0.86 }
+const FORM_TOP: Record<OrgForm, number> = { lyre: 0.86, colonne: 0.85, ovoide: 0.744, tore: 0.28, ruban: 0.79, goutte: 0.9, gourde: 0.9, dome: 0.4, dalle: 0.9, mesh: 0.9, fleur: 0.9, anneau: 0.31, profil: 0.86, selles: 0.95, mobius: 0.95, noeud: 0.98, gyroide: 0.86, schwarz: 0.86, diamant: 0.86, polyedre: 0.85 }
+const FORM_BASE: Record<OrgForm, number> = { lyre: -0.86, colonne: -0.85, ovoide: -0.744, tore: -0.28, ruban: -0.79, goutte: -0.9, gourde: -0.9, dome: -0.45, dalle: -0.9, mesh: -0.9, fleur: -0.9, anneau: -0.31, profil: -0.86, selles: -0.95, mobius: -0.95, noeud: -0.98, gyroide: -0.86, schwarz: -0.86, diamant: -0.86, polyedre: -0.85 }
 
 /** Thickness of what is left between two surface openings, from the « taille des ouvertures »
  *  slider — bounded by the cell so that openings AND ligaments both always exist. */
@@ -423,12 +441,15 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): Organi
   // La fleur est faite de pièces : elle fournit aussi de quoi les colorer une par une.
   const flower = p.form === 'fleur' ? flowerParts({ petals: p.petals, curl: p.curl, stamens: p.stamens, res: p.res, bound: ORG_BOUND }) : null
   const band = p.form === 'anneau'
-  const bare = flower ? flower.field : p.form === 'mesh' ? (bodyField ?? formField('ovoide')) : formField(p.form, p.profile)
+  // Une forme mathématique apporte son champ, et dit si elle est déjà une paroi (ruban,
+  // voile, tube, cage) : dans ce cas ni coque ni ajour, il n'y a rien à évider ni à percer.
+  const math = isMathForm(p.form) ? mathParts(p.form, p, ORG_BOUND) : null
+  const bare = flower ? flower.field : math ? math.field : p.form === 'mesh' ? (bodyField ?? formField('ovoide')) : formField(p.form, p.profile)
   // Un anneau est une paroi : il a toujours une épaisseur.
-  const shell = band ? Math.max(0.025, p.shell) : p.shell > 0.001 ? p.shell : 0
+  const shell = math?.wall ? 0 : band ? Math.max(0.025, p.shell) : p.shell > 0.001 ? p.shell : 0
   const top = FORM_TOP[p.form] ?? 0.9, base = FORM_BASE[p.form] ?? -0.9
   const cutY = top - clamp(0, 0.9, p.open) * (top - base)
-  const body = p.ruffle > 0.001 && !flower ? ruffled(bare, p.ruffle, p.ruffleCount, cutY - 0.6 * (cutY - base), cutY, band) : bare
+  const body = p.ruffle > 0.001 && !flower && !math ? ruffled(bare, p.ruffle, p.ruffleCount, cutY - 0.6 * (cutY - base), cutY, band) : bare
   const relief = latticeRelief(p)
   // Côtes et écailles convergent aux pôles et y font des aiguilles : elles s'effacent près
   // du pied, et du sommet quand il n'est pas coupé. Une bande n'a pas de pôles.
@@ -452,7 +473,7 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): Organi
     return d - sg * relief(x - gx * k, fy, z - gz * k) * (polar ? fade(fy) : 1)
   } : polar ? (x, y, z) => body(x, y, z) - sg * relief(x, y, z) * fade(y) : (x, y, z) => body(x, y, z) - sg * relief(x, y, z)
   let f = shell ? fShell(outer, shell) : outer
-  let holes = poreField(p)
+  let holes = math?.wall ? null : poreField(p)
   // Deux parois ne tiennent ensemble que par leurs lisières : il leur en faut une.
   const two = p.layers >= 2 && shell > 0 && !!holes
   const rim = two ? Math.max(p.rim, 0.06) : Math.max(0, p.rim)
@@ -505,13 +526,16 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): Organi
   }
   f = warp(f)
 
+  // Un corps fait de pièces ou de faces donne lui-même ses couleurs — sauf s'il porte un
+  // relief, qui doit garder la sienne.
+  const tint = flower ? flower.part : math?.part && p.relief === 'aucun' ? math.part : null
   // Même chaîne de déformations que ci-dessus, dans l'ordre où le champ les traverse.
   const height: Field = (x, y, z) => {
     if (Math.abs(p.bend) > 0.001) { const c = Math.cos(p.bend * x), s = Math.sin(p.bend * x); const y2 = c * y - s * z; z = s * y + c * z; y = y2 }
     if (Math.abs(p.taper) > 0.001) { const s = clamp(0.05, 3, 1 - p.taper * (y * 0.5)); x /= s; z /= s }
     if (Math.abs(p.twist) > 0.001) { const c = Math.cos(p.twist * y), s = Math.sin(p.twist * y); const x2 = c * x - s * z; z = s * x + c * z; x = x2 }
     if (p.mirror) x = Math.abs(x)
-    return flower ? flower.part(x, y, z) : body(x, y, z) - shell
+    return tint ? tint(x, y, z) : body(x, y, z) - shell
   }
   const solid = (): Field => {
     let s: Field = shell ? (x, y, z) => outer(x, y, z) - shell : outer
@@ -538,12 +562,22 @@ export interface PresetLook { material: string; colorA: string; colorB: string; 
 const PLAIN = { rim: 0, poreGrade: 0, layers: 1, ruffle: 0, foot: 0, reliefSunk: false, cellGutter: 0.24, cellCorner: 1, cellRot: 0, cellGrade: 0, cellStagger: false } as const
 const BARE = { ...PLAIN, relief: 'aucun', open: 0, noiseAmp: 0, twist: 0, taper: 0, bend: 0 } as const
 const SOLID = { ...PLAIN, pore: 'aucun', shell: 0, mirror: false, open: 0, noiseAmp: 0, twist: 0, taper: 0, bend: 0 } as const
+const MATH = { ...PLAIN, pore: 'aucun', relief: 'aucun', shell: 0, mirror: false, open: 0, noiseAmp: 0, twist: 0, taper: 0, bend: 0 } as const
 
 /** Ready-made looks matching the reference imagery. Each one sets EVERY field that matters
  *  to it (through BARE / SOLID), so a preset never inherits leftovers from the previous form. */
 export const ORG_PRESETS: { name: string; desc: string; params: Partial<OrganicParams>; look: PresetLook }[] = [
   { name: '🪸 Récif émaillé', desc: 'Goutte couverte de rosettes cannelées — céramique à trois émaux.', params: { ...SOLID, form: 'goutte', relief: 'rosettes', reliefDensity: 0.4, reliefHeight: 0.05, reliefSize: 1, blend: 0.03, noiseAmp: 0.004, noiseFreq: 8, noiseType: 'worley', res: 128 }, look: { material: 'email', colorA: '#2f9c96', colorB: '#f08a3c', colorC: '#17555c' } },
   { name: '🌺 Fleur mécanique', desc: 'Pétales en rubans torsadés qui se referment en boucle, étamines à boules, roue dentée au cœur.', params: { ...SOLID, form: 'fleur', relief: 'aucun', petals: 9, curl: 0.85, stamens: 16, res: 120 }, look: { material: 'matte', colorA: '#d21f3c', colorB: '#c4c8cf', colorC: '#d88cc4' } },
+  { name: '♾ Selles de Scherk', desc: 'Quatre selles en anneau, torsion d\'un demi-tour — la sculpture de Séquin et Collins.', params: { ...MATH, form: 'selles', mathN: 4, mathM: 2, mathTwist: 2, mathWidth: 0.6, mathThick: 0.3, res: 132 }, look: { material: 'matte', colorA: '#f1eee8', colorB: '#f1eee8', colorC: '#c9ced6' } },
+  { name: '🐒 Selles de singe', desc: 'Cinq selles à trois branches, une seule face : la torsion impaire la referme comme un ruban de Möbius.', params: { ...MATH, form: 'selles', mathN: 5, mathM: 3, mathTwist: 3, mathWidth: 0.8, mathThick: 0.3, res: 140 }, look: { material: 'email', colorA: '#c8794a', colorB: '#e2a476', colorC: '#7a3f2c' } },
+  { name: '➰ Ruban de Möbius', desc: 'Une bande, un demi-tour, une seule face et un seul bord.', params: { ...MATH, form: 'mobius', mathN: 1, mathM: 2, mathTwist: 1, mathWidth: 0.75, mathThick: 0.2, res: 128 }, look: { material: 'matte', colorA: '#f07a1a', colorB: '#f39a45', colorC: '#b9530c' } },
+  { name: '🔺 Prisme torsadé', desc: 'Anneau de section triangulaire qui tourne d\'un tiers de tour : trois faces qui n\'en font qu\'une.', params: { ...MATH, form: 'mobius', mathN: 1, mathM: 3, mathTwist: 1, mathWidth: 0.7, mathThick: 0.3, res: 128 }, look: { material: 'chrome', colorA: '#d9dde2', colorB: '#eef0f3', colorC: '#7f8791' } },
+  { name: '🪢 Nœud de trèfle', desc: 'Nœud torique (2, 3) en tube rond.', params: { ...MATH, form: 'noeud', mathN: 2, mathM: 3, mathTwist: 0, mathWidth: 0.85, mathThick: 1, res: 128 }, look: { material: 'email', colorA: '#2c3f6e', colorB: '#3d5594', colorC: '#161f3a' } },
+  { name: '🎗 Ruban sans fin', desc: 'Large bande posée sur une boucle à deux ondes, vrillée d\'un tour : deux faces, deux tons.', params: { ...MATH, form: 'noeud', mathN: 1, mathM: 2, mathTwist: 2, mathWidth: 1, mathThick: 0.12, res: 132 }, look: { material: 'matte', colorA: '#f07a1a', colorB: '#f39a45', colorC: '#d9620f' } },
+  { name: '🌀 Gyroïde', desc: 'Surface minimale triplement périodique taillée dans une sphère, une couleur par face.', params: { ...MATH, form: 'gyroide', mathN: 2, mathM: 2, mathTwist: 0, mathWidth: 0.6, mathThick: 0.3, res: 132 }, look: { material: 'email', colorA: '#a9c9b4', colorB: '#dcebdc', colorC: '#4f7f6c' } },
+  { name: '🔳 Cellule de Schwarz', desc: 'Une maille de la surface P : une coque à six ouvertures rondes.', params: { ...MATH, form: 'schwarz', mathN: 1, mathM: 2, mathTwist: 0, mathWidth: 0.6, mathThick: 0.4, res: 120 }, look: { material: 'porcelaine', colorA: '#efe9df', colorB: '#fbf8f2', colorC: '#b3a592' } },
+  { name: '🔶 Cage dodécaèdre', desc: 'Les trente arêtes du dodécaèdre, en tubes.', params: { ...MATH, form: 'polyedre', mathN: 4, mathM: 2, mathTwist: 0, mathWidth: 0.6, mathThick: 0.3, res: 124 }, look: { material: 'chrome', colorA: '#d9dde2', colorB: '#eef0f3', colorC: '#7f8791' } },
   { name: '🦔 Oursin', desc: 'Corps plein hérissé d\'épines à bout rond.', params: { ...SOLID, form: 'goutte', relief: 'epines', reliefDensity: 0.52, reliefHeight: 0.2, reliefSize: 0.62, blend: 0.08, res: 124 }, look: { material: 'email', colorA: '#e9643a', colorB: '#f4e7c3', colorC: '#8f2f1a' } },
   { name: '🫧 Balanes', desc: 'Dôme creux couvert de tubes ouverts qui traversent la paroi.', params: { ...SOLID, form: 'dome', shell: 0.04, relief: 'polypes', reliefDensity: 0.42, reliefHeight: 0.13, reliefSize: 1, blend: 0.05, res: 124 }, look: { material: 'porcelaine', colorA: '#efe9df', colorB: '#fbf8f2', colorC: '#b3a592' } },
   { name: '🍃 Vase à pétales', desc: 'Écailles imbriquées entraînées par la torsion, haut ouvert.', params: { ...SOLID, form: 'colonne', shell: 0.035, open: 0.1, relief: 'ecailles', reliefDensity: 0.3, reliefHeight: 0.075, reliefSize: 1, twist: 0.9, res: 128 }, look: { material: 'matte', colorA: '#2c3f6e', colorB: '#3d5594', colorC: '#161f3a' } },

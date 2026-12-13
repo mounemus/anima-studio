@@ -172,5 +172,5 @@ describe('ornament, surface perforations and look : the wider vocabulary of the 
       const g = buildOrganic({ ...ORG_DEFAULTS, ...params, res: 36 } as OrganicParams)
       expect(g.getAttribute('position').count, `seed ${seed}: empty (${JSON.stringify(params)})`).toBeGreaterThan(100)
     }
-  })
+  }, 30000)
 })

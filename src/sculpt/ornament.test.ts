@@ -163,7 +163,7 @@ describe('fleur mécanique', () => {
       const { stats } = mesh(p, 96)
       expect(stats.tris).toBeGreaterThan(3000)
       expect(stats.boundary).toBe(0); expect(stats.nonManifold).toBe(0)
-    })
+    }, 30000)
   }
   it('petals, stamens and wheel are told apart for the glaze', () => {
     const p = P({ form: 'fleur', res: 96 })

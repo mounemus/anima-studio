@@ -14,7 +14,7 @@
  * the generator into an invalid state (empty mesh, 10-minute resolution, negative
  * thickness…) nor inject anything but a colour into the page.
  */
-import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, PROFILE_POINTS, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
+import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, PROFILE_POINTS, MATH_FORMS, isMathForm, type MathForm, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
 import type { NoiseType } from '../morpho/fields'
 
 const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
@@ -88,6 +88,11 @@ export function sanitiseOrganic(raw: Partial<OrganicParams> | null | undefined):
   const cd = num(o.cellGrade); if (cd !== undefined) out.cellGrade = clamp(-1, 1, cd)
   if (typeof o.cellStagger === 'boolean') out.cellStagger = o.cellStagger
   if (typeof o.reliefSunk === 'boolean') out.reliefSunk = o.reliefSunk
+  const mn = num(o.mathN); if (mn !== undefined) out.mathN = Math.round(clamp(1, 12, mn))
+  const mm = num(o.mathM); if (mm !== undefined) out.mathM = Math.round(clamp(1, 9, mm))
+  const mt = num(o.mathTwist); if (mt !== undefined) out.mathTwist = Math.round(clamp(-8, 8, mt))
+  const mw = num(o.mathWidth); if (mw !== undefined) out.mathWidth = clamp(0, 1, mw)
+  const mk = num(o.mathThick); if (mk !== undefined) out.mathThick = clamp(0, 1, mk)
   // Garde-fou de COMBINAISON : chaque valeur peut être dans ses bornes et l'ensemble
   // produire quand même du vide — des ouvertures plus larges que leur espacement se
   // rejoignent et sectionnent le corps entier. Le modèle ne peut pas anticiper cette
@@ -140,7 +145,22 @@ export function textToOrganic(prompt: string, seed = 0): { params: Partial<Organ
   const why: string[] = []
 
   // — corps — (fr + en, l'artiste ne doit pas deviner mon vocabulaire)
-  if (has('fleur', 'flower', 'pétales en ruban', 'étamine', 'etamine', 'engrenage', 'mécanique', 'mecanique', 'mechanical', 'orchidée', 'orchidee', 'lys')) { p.form = 'fleur'; p.pore = 'aucun'; p.shell = 0; p.mirror = false; p.curl = has('ouvert', 'plat', 'épanoui', 'epanoui') ? 0.35 : has('boucle', 'enroul', 'frisé', 'frise') ? 1.15 : 0.85; why.push('fleur à pétales en ruban') }
+  // Les formes mathématiques d'abord : « nœud », « ruban de Möbius », « anneau de selles » contiennent des mots des silhouettes.
+  const math = (f: MathForm, what: string, o: Partial<OrganicParams> = {}) => { Object.assign(p, { form: f, ...MATH_FORMS[f].init, pore: 'aucun', shell: 0, mirror: false }, o); why.push(what) }
+  if (has('scherk', 'séquin', 'sequin', 'collins', 'selle', 'saddle')) math('selles', 'anneau de selles de Scherk-Collins', has('singe', 'monkey') ? { mathM: 3, mathN: 5, mathTwist: 3 } : {})
+  else if (has('möbius', 'mobius', 'moebius')) math('mobius', 'ruban de Möbius')
+  else if (has('prisme torsad', 'anneau torsad', 'anneau prismatique', 'twisted prism')) math('mobius', 'anneau prismatique torsadé', { mathM: has('carré', 'carre', 'square') ? 4 : 3 })
+  else if (has('trèfle', 'trefle', 'trefoil', 'nœud', 'noeud', 'knot')) math('noeud', 'nœud torique', has('ruban', 'ribbon', 'bande') ? { mathThick: 0.15, mathTwist: 0 } : {})
+  else if (has('ruban sans fin', 'boucle infinie', 'balle de tennis', 'endless ribbon')) math('noeud', 'ruban sans fin', { mathN: 1, mathM: 2, mathTwist: 2, mathWidth: 1, mathThick: 0.12 })
+  else if (has('schwarz', 'surface p ')) math('schwarz', 'surface P de Schwarz')
+  else if (has('surface d ', 'surface diamant', 'diamond surface')) math('diamant', 'surface D (diamant)')
+  else if (has('surface minimale', 'minimal surface', 'triplement périodique', 'tpms', 'nappe gyroïde', 'nappe gyroide')) math('gyroide', 'gyroïde en nappe')
+  else if (has('polyèdre', 'polyedre', 'polyhedr', 'platon', 'tétraèdre', 'tetraedre', 'tetrahedr', 'cube', 'octaèdre', 'octaedre', 'octahedr', 'dodécaèdre', 'dodecaedre', 'dodecahedr', 'icosaèdre', 'icosaedre', 'icosahedr')) {
+    const k = has('tétra', 'tetra') ? 1 : has('cube') ? 2 : has('octa') ? 3 : has('icosa') ? 5 : 4
+    const cage = has('cage', 'filaire', 'wireframe', 'arête', 'arete', 'squelette')
+    math('polyedre', `${MATH_FORMS.polyedre.n!.names![k - 1]}${cage ? ' en cage' : ''}`, { mathN: k, mathWidth: cage ? 0.6 : 0 })
+  }
+  else if (has('fleur', 'flower', 'pétales en ruban', 'étamine', 'etamine', 'engrenage', 'mécanique', 'mecanique', 'mechanical', 'orchidée', 'orchidee', 'lys')) { p.form = 'fleur'; p.pore = 'aucun'; p.shell = 0; p.mirror = false; p.curl = has('ouvert', 'plat', 'épanoui', 'epanoui') ? 0.35 : has('boucle', 'enroul', 'frisé', 'frise') ? 1.15 : 0.85; why.push('fleur à pétales en ruban') }
   else if (has('goutte', 'larme', 'teardrop', 'drop', 'bourgeon fermé')) { p.form = 'goutte'; why.push('corps en goutte') }
   else if (has('gourde', 'calebasse', 'bouteille', 'bottle', 'gourd', 'poire', 'carafe')) { p.form = 'gourde'; why.push('gourde') }
   else if (has('dôme', 'dome', 'coupole', 'champignon', 'mushroom', 'demi-sph', 'balane', 'barnacle')) { p.form = 'dome'; why.push('dôme posé') }
@@ -240,9 +260,13 @@ export function textToOrganic(prompt: string, seed = 0): { params: Partial<Organ
     const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296 }
     const pick = <T,>(a: T[]) => a[Math.floor(rnd() * a.length)]
     p.form = pick(FORMS.filter((f) => f !== 'dalle' && f !== 'fleur'))
-    p.twist = (rnd() * 2 - 1) * 1.8; p.taper = (rnd() * 2 - 1) * 0.3
+    if (isMathForm(p.form)) Object.assign(p, MATH_FORMS[p.form].init)
+    p.twist = isMathForm(p.form) ? 0 : (rnd() * 2 - 1) * 1.8; p.taper = isMathForm(p.form) ? 0 : (rnd() * 2 - 1) * 0.3
     p.seed = Math.floor(rnd() * 9999)
-    if (rnd() < 0.5) {
+    if (isMathForm(p.form)) {
+      // une forme mathématique se suffit : pas d'ajour, pas de relief, pas de miroir
+      p.relief = 'aucun'; p.pore = 'aucun'; p.shell = 0; p.mirror = false
+    } else if (rnd() < 0.5) {
       // une pièce à relief : corps plein (ou coque pour les polypes), rien de percé
       p.relief = pick(RELIEFS.filter((r) => r !== 'aucun')); p.pore = 'aucun'; p.mirror = false
       const scattered = ['polypes', 'epines', 'rosettes', 'perles'].includes(p.relief)
@@ -273,4 +297,4 @@ export function textToOrganic(prompt: string, seed = 0): { params: Partial<Organ
 /** Vocabulary hint shown when nothing was recognised — so the box isn't a black one. */
 const isScatteredRelief = (r: OrgRelief) => r === 'polypes' || r === 'epines' || r === 'rosettes' || r === 'perles'
 
-export const ORG_AI_HINTS = 'fleur mécanique · goutte · gourde · dôme · panneau · vase · totem · polypes · épines · rosettes · perles · écailles · cannelures · méandres · nid d\'abeille · résille · dentelle · os · corail · bracelet · hyphes · double paroi · bord plein · volants · trame · damier · pastilles · pointe de diamant · gravé · sur pied · tulipe · sablier · gobelet · lampe · torsadé · effilé · dense · aéré · turquoise · porcelaine · bleu · lilas'
+export const ORG_AI_HINTS = 'selles de Scherk · Möbius · nœud de trèfle · ruban sans fin · surface minimale · Schwarz · dodécaèdre en cage · fleur mécanique · goutte · gourde · dôme · panneau · vase · totem · polypes · épines · rosettes · perles · écailles · cannelures · méandres · nid d\'abeille · résille · dentelle · os · corail · bracelet · hyphes · double paroi · bord plein · volants · trame · damier · pastilles · pointe de diamant · gravé · sur pied · tulipe · sablier · gobelet · lampe · torsadé · effilé · dense · aéré · turquoise · porcelaine · bleu · lilas'

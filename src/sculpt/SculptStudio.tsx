@@ -23,7 +23,7 @@ import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferG
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
-import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, ORG_PRESETS, reliefCount, isScattered, profileRadius, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
+import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, ORG_PRESETS, MATH_FORMS, isMathForm, mathIsWall, twistLabel, reliefCount, isScattered, profileRadius, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
 import { plasterMix, type MoldSpec, type Box } from './mold'
 import { textToOrganic, sanitiseOrganic, sanitiseLook, organicApiError, ORG_AI_HINTS, PALETTES, type OrgLook } from './organicAI'
 import { paletteColors } from './shade'
@@ -263,6 +263,8 @@ export function SculptStudio() {
   // Un scan envoyé par l'atelier Kinect (« Ouvrir dans Sculpture ») : on l'importe à l'ouverture, comme un fichier choisi.
   useEffect(() => { const f = takeScan(); if (f) void onImport(f) }, [])   // eslint-disable-line react-hooks/exhaustive-deps
   const setOrgP = <K extends keyof OrganicParams>(k: K, v: OrganicParams[K]) => setOrg((o) => ({ ...o, [k]: v }))
+  /** Une forme mathématique arrive avec ses réglages de départ : les cinq curseurs partagés n'ont pas le même sens d'une forme à l'autre. */
+  const pickForm = (f: OrgForm) => setOrg((o) => (isMathForm(f) ? { ...o, form: f, ...MATH_FORMS[f].init, mirror: false } : { ...o, form: f }))
   if (import.meta.env.DEV) (window as unknown as { __sculpt: unknown }).__sculpt = { org, setOrg, orgStats, orgTris, orgBusy }
 
   const applyLook = (l: OrgLook) => {
@@ -1133,7 +1135,18 @@ export function SculptStudio() {
           </>}
           {mode === 'organic' && tab === 'forme' && <>
             <details open style={sect}><summary style={sum}>Corps</summary>
-              <Field label="Forme"><select value={org.form} onChange={(e) => setOrgP('form', e.target.value as OrgForm)} style={selStyle}>{ORG_FORMS.map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</select></Field>
+              <Field label="Forme"><select value={org.form} onChange={(e) => pickForm(e.target.value as OrgForm)} style={selStyle}>
+                <optgroup label="Silhouettes">{ORG_FORMS.filter((f) => !isMathForm(f.kind)).map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</optgroup>
+                <optgroup label="Formes mathématiques">{ORG_FORMS.filter((f) => isMathForm(f.kind)).map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</optgroup>
+              </select></Field>
+              {isMathForm(org.form) && (() => { const sp = MATH_FORMS[org.form]; return <>
+                {sp.n && <Field label={`${sp.n.label} — ${sp.n.names ? sp.n.names[org.mathN - sp.n.min] ?? org.mathN : org.mathN}`}><input type="range" min={sp.n.min} max={sp.n.max} step={1} value={org.mathN} onChange={(e) => setOrgP('mathN', +e.target.value)} style={rngStyle} /></Field>}
+                {sp.m && <Field label={`${sp.m.label} — ${sp.m.names ? sp.m.names[org.mathM - sp.m.min] ?? org.mathM : org.mathM}`}><input type="range" min={sp.m.min} max={sp.m.max} step={1} value={org.mathM} onChange={(e) => setOrgP('mathM', +e.target.value)} style={rngStyle} /></Field>}
+                {sp.twist && <Field label={`${sp.twist.label} — ${twistLabel(org.form, org)}`}><input type="range" min={sp.twist.min} max={sp.twist.max} step={1} value={org.mathTwist} onChange={(e) => setOrgP('mathTwist', +e.target.value)} style={rngStyle} /></Field>}
+                {sp.width && <Field label={`${sp.width} — ${Math.round(org.mathWidth * 100)} %`}><input type="range" min={0} max={1} step={0.02} value={org.mathWidth} onChange={(e) => setOrgP('mathWidth', +e.target.value)} style={rngStyle} /></Field>}
+                {sp.thick && !(org.form === 'mobius' && org.mathM > 2) && <Field label={`${sp.thick} — ${Math.round(org.mathThick * 100)} %`}><input type="range" min={0} max={1} step={0.02} value={org.mathThick} onChange={(e) => setOrgP('mathThick', +e.target.value)} style={rngStyle} /></Field>}
+                <p style={hint}>{sp.hint}{mathIsWall(org.form, org) ? ' Les voiles sont fins : résolution 120 et plus pour des bords nets.' : ''}</p>
+              </> })()}
               {org.form === 'profil' && <>
                 <ProfileEditor value={org.profile} onChange={(v) => setOrgP('profile', v)} />
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, margin: '6px 0 4px' }}>{PROFILES.map((q) => <button key={q.name} onClick={() => setOrgP('profile', q.r)} style={{ ...selStyle, width: 'auto', fontSize: 11, padding: '5px 8px', fontWeight: 500 }}>{q.name}</button>)}</div>
@@ -1146,7 +1159,7 @@ export function SculptStudio() {
                 <p style={hint}>Couleurs : pétales = corps, étamines = relief, roue dentée = creux. Les rubans sont fins : monte la résolution (120 et plus) pour des bords nets.</p>
               </>}
               {org.form !== 'fleur' && <Field label={`Ouverture du haut — ${org.open === 0 ? 'fermé' : Math.round(org.open * 100) + ' %'}`}><input type="range" min={0} max={0.7} step={0.01} value={org.open} onChange={(e) => setOrgP('open', +e.target.value)} style={rngStyle} /></Field>}
-              {org.form !== 'fleur' && <>
+              {org.form !== 'fleur' && !isMathForm(org.form) && <>
                 <Field label={`Volants du bord — ${org.ruffle === 0 ? 'aucun' : org.ruffle.toFixed(3)}`}><input type="range" min={0} max={0.2} step={0.005} value={org.ruffle} onChange={(e) => setOrgP('ruffle', +e.target.value)} style={rngStyle} /></Field>
                 {org.ruffle > 0 && <>
                   <Field label={`Lobes — ${org.ruffleCount}`}><input type="range" min={3} max={16} step={1} value={org.ruffleCount} onChange={(e) => setOrgP('ruffleCount', +e.target.value)} style={rngStyle} /></Field>
@@ -1198,6 +1211,7 @@ export function SculptStudio() {
               </>}
             </details>
             <details open style={sect}><summary style={sum}>Perforation — ce qui s'enlève{org.pore !== 'aucun' ? ' ●' : ''}</summary>
+              {mathIsWall(org.form, org) && <p style={{ ...hint, color: '#ffcf9a' }}>Ce corps est déjà une paroi (voile, ruban, tube ou cage) : ni ajour ni coque ne s'y appliquent. Les reliefs, eux, s'y posent.</p>}
               <Field label="Ajour"><select value={org.pore} onChange={(e) => setOrgP('pore', e.target.value as OrgPore)} style={selStyle}>{ORG_PORES.map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</select></Field>
               {org.pore !== 'aucun' && org.pore !== 'lattice' && org.pore !== 'cellules' && <>
                 {(() => { const surf = org.pore === 'grille' || org.pore === 'alveoles' || org.pore === 'resille' || org.pore === 'trame'; return <>

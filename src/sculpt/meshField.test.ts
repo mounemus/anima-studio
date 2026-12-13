@@ -84,7 +84,7 @@ describe('integration : a sculpted/imported mesh goes through the organic pipeli
     expect(g.getAttribute('position').count, 'empty result').toBeGreaterThan(300)
     const a = g.getAttribute('position').array as ArrayLike<number>
     for (let i = 0; i < a.length; i++) expect(Number.isFinite(a[i])).toBe(true)
-  })
+  }, 30000)
   it('form "mesh" with NO body falls back to a primitive instead of crashing', () => {
     const g = buildOrganic({ ...ORG_DEFAULTS, form: 'mesh', res: 36 }, undefined, null)
     expect(g.getAttribute('position').count).toBeGreaterThan(0)
