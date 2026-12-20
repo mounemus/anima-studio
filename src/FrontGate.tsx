@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Lock } from 'lucide-react'
+import { Link, useLocation } from 'react-router-dom'
+import { House, Lock, LogOut } from 'lucide-react'
 import { AdminSetup } from './admin/AdminSetup'
+import { setAccess, getAccess } from './ui/ateliers'
+import { canOpen, ADMIN_ACCESS, cleanAteliers } from './lib/access'
+
+/** Fermer la session (compte utilisateur ou administrateur) et revenir à la page de connexion. */
+export async function logout() {
+  await fetch('/api/admin/logout', { method: 'POST' }).catch(() => null)
+  setAccess(null)
+  location.assign('/')
+}
 
 /**
  * Front-office access gate — no free access. Reuses the SAME account/session as
@@ -15,6 +25,7 @@ type GateState = 'loading' | 'setup' | 'login' | 'open'
 
 export function FrontGate({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<GateState>('loading')
+  const { pathname } = useLocation()
 
   const check = useCallback(() => {
     Promise.all([
@@ -26,6 +37,7 @@ export function FrontGate({ children }: { children: React.ReactNode }) {
       if (!status || !status.kv || !status.jwtSecret) { setState('open'); return }
       if (!status.setupComplete) { setState('setup'); return }
       if (!me || !me.authenticated) { setState('login'); return }
+      setAccess(me.role === 'user' ? { role: 'user', ateliers: cleanAteliers(me.ateliers), ai: !!me.ai } : ADMIN_ACCESS)
       setState('open')
     }).catch(() => setState('open'))
   }, [])
@@ -37,7 +49,27 @@ export function FrontGate({ children }: { children: React.ReactNode }) {
   }
   if (state === 'setup') return <AdminSetup onDone={check} />
   if (state === 'login') return <FrontLogin onDone={check} />
+  // Ce que le compte n'a pas le droit d'ouvrir n'est ni listé ni affiché (le code de l'atelier reste servi par le site :
+  // c'est l'interface qui ferme la porte ; les services payants, eux, sont refusés par le serveur).
+  if (!canOpen(pathname, getAccess())) return <NoAccess />
   return <>{children}</>
+}
+
+function NoAccess() {
+  return (
+    <div className="admin-shell">
+      <div className="admin-card">
+        <div className="admin-title"><Lock size={18} style={{ color: 'var(--accent)' }} /> Atelier non ouvert à ce compte</div>
+        <p style={{ color: 'var(--text-dim)', fontSize: 13, marginBottom: 16 }}>
+          Ton compte n'a pas accès à cet atelier. Demande-le à l'administrateur, ou choisis un autre atelier.
+        </p>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <Link to="/" className="primary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 12px', borderRadius: 6, textDecoration: 'none' }}><House size={14} /> Accueil</Link>
+          <button className="ghost" onClick={logout}><LogOut size={14} /> Changer de compte</button>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 function FrontLogin({ onDone }: { onDone: () => void }) {

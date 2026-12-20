@@ -1,6 +1,7 @@
 import { Link, Navigate } from 'react-router-dom'
-import { MonitorDown, Play } from 'lucide-react'
-import { AtelierGrid, lastAtelier } from './ui/ateliers'
+import { LogOut, MonitorDown, Play } from 'lucide-react'
+import { AtelierGrid, lastAtelier, getAccess } from './ui/ateliers'
+import { logout } from './FrontGate'
 import { useInstall } from './ui/install'
 import { isOutputWindow } from './lib/multiDisplay'
 
@@ -10,6 +11,7 @@ export function Home() {
   // Une fenêtre de sortie ouverte par une ancienne version visait « /?output=1 » : elle appartient au Mapping.
   if (isOutputWindow()) return <Navigate to={`/mapping${window.location.search}`} replace />
   const last = lastAtelier()
+  const user = getAccess()?.role === 'user'
   return (
     <div className="home">
       <header className="home-head">
@@ -22,10 +24,14 @@ export function Home() {
         </div>
         <div className="home-actions">
           {last && <Link to={last.path} className="home-resume"><Play size={14} /> Reprendre : {last.name}</Link>}
+          {user && <button onClick={logout} title="Fermer la session de ce compte"><LogOut size={14} /> Déconnexion</button>}
           {install && <button onClick={install} title="Installer DigiArt sur cet appareil (fenêtre à part, icône sur l'écran d'accueil)"><MonitorDown size={14} /> Installer</button>}
         </div>
       </header>
-      <main><AtelierGrid /></main>
+      <main>
+        <AtelierGrid />
+        {user && getAccess()!.ateliers!.length === 0 && <p style={{ color: 'var(--text-dim)', textAlign: 'center', marginTop: 40 }}>Aucun atelier n'est encore ouvert à ce compte. Demande l'accès à l'administrateur.</p>}
+      </main>
     </div>
   )
 }

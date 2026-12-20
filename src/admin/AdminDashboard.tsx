@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { LogOut, ArrowLeft, Save, Eye, EyeOff, Check, X, KeyRound } from 'lucide-react'
+import { AdminUsers } from './AdminUsers'
 
 interface KeyDef { key: string; label: string; placeholder: string; help: string }
 interface KeyState { key: string; hint: string; configured: boolean }
@@ -50,7 +51,7 @@ export function AdminDashboard({ email, onLogout }: { email: string; onLogout: (
   }
 
   return (
-    <div className="admin-shell" style={{ alignItems: 'flex-start', paddingTop: 40 }}>
+    <div className="admin-shell" style={{ flexDirection: 'column', justifyContent: 'flex-start', alignItems: 'center', gap: 20, paddingTop: 64, paddingBottom: 40 }}>
       <div style={{ position: 'absolute', top: 16, left: 16, display: 'flex', gap: 8 }}>
         <button className="ghost" onClick={() => nav('/')}><ArrowLeft size={14} /> Accueil</button>
       </div>
@@ -123,6 +124,7 @@ export function AdminDashboard({ email, onLogout }: { email: string; onLogout: (
           })}
         </div>
       </div>
+      <AdminUsers toast={showToast} />
       {toast && <div className={`toast ${toast.err ? 'error' : ''}`}>{toast.msg}</div>}
     </div>
   )

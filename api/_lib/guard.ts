@@ -1,7 +1,7 @@
 /**
  * Security guard for AI endpoints.
  *
- * Default policy: only an authenticated admin may call paid AI endpoints (Claude / FAL / OpenAI).
+ * Default policy: only the admin, or a user account given AI access, may call paid AI endpoints (Claude / FAL / OpenAI).
  * On top of that, a per-IP token bucket via Upstash KV protects against runaway loops or stolen cookies.
  *
  * Usage:
@@ -9,7 +9,7 @@
  *   if (gate instanceof Response) return gate
  *   // continue, gate is the AdminSession
  */
-import { requireAdmin, jsonResponse, type AdminSession } from './auth'
+import { requireSession, jsonResponse, type AdminSession } from './auth'
 import { kv, kvConfigured } from './kv'
 
 interface GuardOpts {
@@ -19,6 +19,8 @@ interface GuardOpts {
   perMin: number
   /** If true, skip admin requirement and only rate-limit by IP+Origin (for endpoints that need to be public eventually). Default false. */
   publicAllowed?: boolean
+  /** Service payant (IA) : un compte utilisateur doit en avoir l'accès. Par défaut vrai ; faux pour l'appairage de la télécommande. */
+  paid?: boolean
 }
 
 function clientIp(req: Request): string {
@@ -61,8 +63,11 @@ export async function guard(req: Request, opts: GuardOpts): Promise<AdminSession
   // 2) Authentication
   let session: AdminSession | null = null
   if (!opts.publicAllowed) {
-    const a = await requireAdmin(req)
+    const a = await requireSession(req)
     if (a instanceof Response) return a
+    if (a.role === 'user' && opts.paid !== false && !a.ai) {
+      return jsonResponse({ error: 'Ton compte n\'a pas accès aux services d\'IA. Demande-le à l\'administrateur.' }, { status: 403 })
+    }
     session = a
   }
 

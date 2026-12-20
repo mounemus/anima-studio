@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useLocation } from 'react-router-dom'
+import { canOpen, type Access } from '../lib/access'
 import { Aperture, Atom, Disc3, Flower2, Guitar, Hexagon, House, LayoutGrid, PenTool, Projector, Radar, Settings, Shapes, Smartphone, Workflow, X, type LucideIcon } from 'lucide-react'
 
 export interface Atelier { path: string; name: string; desc: string; icon: LucideIcon; color: string }
@@ -35,9 +36,16 @@ export const FAMILIES: { title: string; items: Atelier[] }[] = [
 
 export const ATELIERS = FAMILIES.flatMap((f) => f.items)
 
+/** Droits du compte connecté, posés par `FrontGate` avant d'afficher quoi que ce soit. `null` = tout ouvert. */
+let access: Access | null = null
+export const setAccess = (a: Access | null) => { access = a }
+export const getAccess = () => access
+/** Les familles réduites aux ateliers que le compte peut ouvrir. */
+const visibleFamilies = () => FAMILIES.map((f) => ({ ...f, items: f.items.filter((a) => canOpen(a.path, access)) })).filter((f) => f.items.length)
+
 const LAST = 'digiart:dernier-atelier'
 /** Le dernier atelier ouvert, pour le bouton « Reprendre » de l'accueil. */
-export const lastAtelier = () => { try { return ATELIERS.find((a) => a.path === localStorage.getItem(LAST) && a.path !== '/admin') } catch { return undefined } }
+export const lastAtelier = () => { try { return ATELIERS.find((a) => a.path === localStorage.getItem(LAST) && a.path !== '/admin' && canOpen(a.path, access)) } catch { return undefined } }
 
 /** À poser une fois sous le routeur : retient le dernier atelier ouvert. */
 export function RememberAtelier() {
@@ -51,7 +59,7 @@ export function AtelierGrid({ onPick, compact = false }: { onPick?: () => void; 
   const { pathname } = useLocation()
   return (
     <>
-      {FAMILIES.map((f) => (
+      {visibleFamilies().map((f) => (
         <section key={f.title} className="atelier-family">
           <h2>{f.title}</h2>
           <div className={`atelier-grid ${compact ? 'atelier-grid--compact' : ''}`}>

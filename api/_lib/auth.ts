@@ -1,5 +1,6 @@
 import { SignJWT, jwtVerify } from 'jose'
 import { kv, kvConfigured, K } from './kv'
+import { getUser } from './users'
 
 // PBKDF2-SHA256 password hashing (edge-compatible via WebCrypto)
 const PBKDF2_ITERS = 200_000
@@ -67,7 +68,10 @@ function randomJti(): string {
   return bytesToB64(buf).replace(/[+/=]/g, (c) => ({ '+': '-', '/': '_', '=': '' } as any)[c])
 }
 
-export interface AdminSession { sub: string; email: string; jti?: string }
+/** Session ouverte. `role` absent = jeton d'avant les comptes utilisateurs : c'était forcément l'administrateur.
+ *  Pour un utilisateur, `ateliers` et `ai` sont relus à chaque requête : un compte supprimé, suspendu ou dont
+ *  on change les droits l'est tout de suite. */
+export interface AdminSession { sub: string; email: string; jti?: string; role?: 'admin' | 'user'; ateliers?: string[]; ai?: boolean; name?: string }
 
 export async function signSession(s: AdminSession): Promise<string> {
   const jti = randomJti()
@@ -77,7 +81,7 @@ export async function signSession(s: AdminSession): Promise<string> {
     try { await kv().set(JTI_KEY(jti), { sub: s.sub, iat: Date.now() }, { ex: JTI_TTL_SEC }) }
     catch { /* swallow — token still issued */ }
   }
-  return await new SignJWT({ email: s.email, jti })
+  return await new SignJWT({ email: s.email, jti, role: s.role ?? 'admin' })
     .setProtectedHeader({ alg: ALG })
     .setSubject(s.sub)
     .setIssuedAt()
@@ -97,7 +101,15 @@ export async function verifySession(token: string): Promise<AdminSession | null>
         if (exists === null || exists === undefined) return null
       } catch { /* KV glitch — trust signature */ }
     }
-    return { sub: String(r.payload.sub), email: String(r.payload.email), jti }
+    const sub = String(r.payload.sub), email = String(r.payload.email)
+    if (r.payload.role === 'user') {
+      // Un utilisateur n'existe que dans le stockage : sans lui, pas de session (on ne laisse pas passer à l'aveugle).
+      if (!kvConfigured()) return null
+      const u = await getUser(sub)
+      if (!u || u.disabled) return null
+      return { sub, email: u.email, jti, role: 'user', ateliers: u.ateliers, ai: u.ai, name: u.name }
+    }
+    return { sub, email, jti, role: 'admin' }
   } catch {
     return null
   }
@@ -122,7 +134,15 @@ export function readCookie(req: Request): string | null {
   return m ? decodeURIComponent(m[1]) : null
 }
 
+/** L'administrateur seulement (clés, comptes). Un utilisateur connecté reçoit 403. */
 export async function requireAdmin(req: Request): Promise<AdminSession | Response> {
+  const s = await requireSession(req)
+  if (s instanceof Response || s.role !== 'user') return s
+  return new Response(JSON.stringify({ error: 'Réservé à l\'administrateur.' }), { status: 403, headers: { 'content-type': 'application/json' } })
+}
+
+/** N'importe quelle session valide : administrateur ou utilisateur. */
+export async function requireSession(req: Request): Promise<AdminSession | Response> {
   const tok = readCookie(req)
   if (!tok) return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } })
   const sess = await verifySession(tok)

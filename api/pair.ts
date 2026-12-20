@@ -65,7 +65,7 @@ export default async function handler(req: Request): Promise<Response> {
   // session ouverte sur les deux appareils ; le PC interroge toutes les 1,5 s en attendant la tablette
   // la liaison de secours envoie un paquet de messages plusieurs fois par seconde : compteur à part, plus large
   const relais = new URL(req.url).searchParams.has('relais')
-  const gate = await guard(req, relais ? { bucket: 'relais', perMin: 1200 } : { bucket: 'pair', perMin: 90 })
+  const gate = await guard(req, relais ? { bucket: 'relais', perMin: 1200, paid: false } : { bucket: 'pair', perMin: 90, paid: false })
   if (gate instanceof Response) return gate
   if (!kvConfigured()) return jsonResponse({ error: 'Stockage non configuré : appairage indisponible.' }, { status: 503 })
   const body = await readJsonCapped<{ op?: unknown; code?: unknown; sdp?: unknown; room?: unknown; to?: unknown; me?: unknown; data?: unknown }>(req, 24_000)

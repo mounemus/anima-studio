@@ -36,7 +36,7 @@ export default async function handler(req: Request): Promise<Response> {
   }
   await kv().set(K.admin, record)
 
-  const tok = await signSession({ sub: record.id, email: record.email })
+  const tok = await signSession({ sub: record.id, email: record.email, role: 'admin' })
   return jsonResponse({ ok: true, email: record.email }, {
     status: 200,
     headers: { 'set-cookie': cookieHeader(tok) },

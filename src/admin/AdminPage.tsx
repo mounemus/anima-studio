@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { AdminSetup } from './AdminSetup'
 import { AdminLogin } from './AdminLogin'
 import { AdminDashboard } from './AdminDashboard'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Lock, LogOut } from 'lucide-react'
+import { logout } from '../FrontGate'
 
 interface Status {
   kv: boolean
@@ -12,7 +13,7 @@ interface Status {
   setupComplete: boolean
 }
 
-interface Me { authenticated: boolean; email?: string }
+interface Me { authenticated: boolean; email?: string; role?: 'admin' | 'user' }
 
 export function AdminPage() {
   const [status, setStatus] = useState<Status | null>(null)
@@ -61,5 +62,17 @@ export function AdminPage() {
 
   if (!status.setupComplete) return <AdminSetup onDone={() => setRefreshTick((t) => t + 1)} />
   if (!me.authenticated) return <AdminLogin onDone={() => setRefreshTick((t) => t + 1)} />
+  if (me.role === 'user') return (
+    <div className="admin-shell">
+      <div className="admin-card">
+        <div className="admin-title"><Lock size={18} style={{ color: 'var(--accent)' }} /> Réservé à l'administrateur</div>
+        <p style={{ color: 'var(--text-dim)', fontSize: 13, marginBottom: 16 }}>Connecté avec le compte <strong>{me.email}</strong>, qui n'administre pas DigiArt.</p>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="ghost" onClick={() => nav('/')}><ArrowLeft size={14} /> Accueil</button>
+          <button className="ghost" onClick={logout}><LogOut size={14} /> Changer de compte</button>
+        </div>
+      </div>
+    </div>
+  )
   return <AdminDashboard email={me.email!} onLogout={() => setRefreshTick((t) => t + 1)} />
 }
