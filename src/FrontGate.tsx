@@ -102,11 +102,11 @@ function FrontLogin({ onDone }: { onDone: () => void }) {
         </p>
         <div className="form-row">
           <label>Email</label>
-          <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoFocus />
+          <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoFocus autoComplete="username" autoCapitalize="none" />
         </div>
         <div className="form-row">
           <label>Mot de passe</label>
-          <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+          <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
         </div>
         {error && <div className="form-error">{error}</div>}
         <button className="primary" type="submit" disabled={busy} style={{ width: '100%', justifyContent: 'center', marginTop: 10 }}>

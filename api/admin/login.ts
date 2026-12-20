@@ -27,23 +27,22 @@ export default async function handler(req: Request): Promise<Response> {
   if (req.method !== 'POST') return jsonResponse({ error: 'method' }, { status: 405 })
   if (!kvConfigured()) return jsonResponse({ error: 'Vercel KV non configurée.' }, { status: 500 })
 
-  // Throttle by IP: 5 attempts / 15 minutes. Defends against credential stuffing
-  // and brute force on the only auth surface.
-  const ip = clientIp(req)
-  const failKey = `anima:login:fail:${ip}`
-  const fails = Number(await kv().get(failKey) ?? 0)
-  if (fails >= MAX_ATTEMPTS) {
-    return jsonResponse(
-      { error: `Trop de tentatives. Réessaie dans ${LOCKOUT_WINDOW_SEC / 60} minutes.` },
-      { status: 429, headers: { 'retry-after': String(LOCKOUT_WINDOW_SEC) } },
-    )
-  }
-
   let body: { email?: string; password?: string }
   try { body = await req.json() } catch { return jsonResponse({ error: 'bad json' }, { status: 400 }) }
   const email = body.email?.toString().trim().toLowerCase()
   const password = body.password?.toString() ?? ''
   if (!email || !password) return jsonResponse({ error: 'Champs manquants.' }, { status: 400 })
+
+  // 5 essais ratés par compte et par adresse IP, puis 15 minutes d'attente. Compté par compte : les erreurs faites
+  // sur un compte (l'administrateur qui se trompe) ne bloquent pas un autre compte essayé depuis le même poste.
+  const failKey = `anima:login:fail:${clientIp(req)}:${email}`
+  const fails = Number(await kv().get(failKey) ?? 0)
+  if (fails >= MAX_ATTEMPTS) {
+    return jsonResponse(
+      { error: `Trop de tentatives pour ce compte. Réessaie dans ${LOCKOUT_WINDOW_SEC / 60} minutes.` },
+      { status: 429, headers: { 'retry-after': String(LOCKOUT_WINDOW_SEC) } },
+    )
+  }
 
   const admin = await kv().get<AdminRecord>(K.admin)
   // Même message pour « compte inconnu », « mauvais mot de passe » et « compte suspendu » : on ne dit pas qui existe.

@@ -24,7 +24,7 @@ export function Home() {
         </div>
         <div className="home-actions">
           {last && <Link to={last.path} className="home-resume"><Play size={14} /> Reprendre : {last.name}</Link>}
-          {user && <button onClick={logout} title="Fermer la session de ce compte"><LogOut size={14} /> Déconnexion</button>}
+          {getAccess() && <button onClick={logout} title="Fermer la session pour se connecter avec un autre compte"><LogOut size={14} /> {user ? 'Déconnexion' : 'Changer de compte'}</button>}
           {install && <button onClick={install} title="Installer DigiArt sur cet appareil (fenêtre à part, icône sur l'écran d'accueil)"><MonitorDown size={14} /> Installer</button>}
         </div>
       </header>

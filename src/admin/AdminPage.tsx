@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
 import { AdminSetup } from './AdminSetup'
 import { AdminLogin } from './AdminLogin'
 import { AdminDashboard } from './AdminDashboard'
-import { ArrowLeft, Lock, LogOut } from 'lucide-react'
-import { logout } from '../FrontGate'
+import { ArrowLeft } from 'lucide-react'
 
 interface Status {
   kv: boolean
@@ -62,17 +61,7 @@ export function AdminPage() {
 
   if (!status.setupComplete) return <AdminSetup onDone={() => setRefreshTick((t) => t + 1)} />
   if (!me.authenticated) return <AdminLogin onDone={() => setRefreshTick((t) => t + 1)} />
-  if (me.role === 'user') return (
-    <div className="admin-shell">
-      <div className="admin-card">
-        <div className="admin-title"><Lock size={18} style={{ color: 'var(--accent)' }} /> Réservé à l'administrateur</div>
-        <p style={{ color: 'var(--text-dim)', fontSize: 13, marginBottom: 16 }}>Connecté avec le compte <strong>{me.email}</strong>, qui n'administre pas DigiArt.</p>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="ghost" onClick={() => nav('/')}><ArrowLeft size={14} /> Accueil</button>
-          <button className="ghost" onClick={logout}><LogOut size={14} /> Changer de compte</button>
-        </div>
-      </div>
-    </div>
-  )
+  // Un compte utilisateur qui se connecte ici va à ses ateliers : l'administration ne le concerne pas.
+  if (me.role === 'user') return <Navigate to="/" replace />
   return <AdminDashboard email={me.email!} onLogout={() => setRefreshTick((t) => t + 1)} />
 }

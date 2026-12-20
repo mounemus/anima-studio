@@ -73,6 +73,10 @@ describe('comptes utilisateurs (serveur)', () => {
     expect(user).toMatchObject({ email: 'eleve@x.test', ateliers: ['/sculpt'], ai: false, disabled: false })
     expect(user.password_hash).toBeUndefined()
 
+    // Cinq erreurs sur le compte administrateur ne bloquent pas un autre compte depuis le même poste
+    for (let i = 0; i < 5; i++) await login(req('/api/admin/login', 'POST', { email: 'admin@x.test', password: 'erreur-' + i }))
+    expect((await login(req('/api/admin/login', 'POST', { email: 'admin@x.test', password: 'motdepasse-admin' }))).status).toBe(429)
+
     // Connexion de l'utilisateur
     expect((await login(req('/api/admin/login', 'POST', { email: 'eleve@x.test', password: 'faux-faux' }))).status).toBe(401)
     const u = cookieOf(await login(req('/api/admin/login', 'POST', { email: 'eleve@x.test', password: 'eleve-1234' })))
