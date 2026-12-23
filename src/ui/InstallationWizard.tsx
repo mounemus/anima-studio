@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { Sparkles, X, Loader, Play, ArrowLeft, Wand2 } from 'lucide-react'
-import { proposeLocal, sanitizeProposals, buildScenes, SUGGESTIONS, MECANIQUES, STATE_LABEL, type Proposal } from '../lib/installation'
+import { Sparkles, X, Loader, Play, ArrowLeft, Wand2, Image as ImageIcon } from 'lucide-react'
+import { proposeLocal, sanitizeProposals, buildScenes, previewPrompt, SUGGESTIONS, MECANIQUES, STATE_LABEL, type Proposal } from '../lib/installation'
 import { useSceneStore } from '../store/sceneStore'
 import { useConduite } from '../lib/conduite'
 
@@ -14,6 +14,9 @@ export function InstallationWizard({ open, onClose }: { open: boolean; onClose: 
   const [note, setNote] = useState('')
   const [props, setProps] = useState<Proposal[] | null>(null)
   const [pick, setPick] = useState(0)
+  const [provider, setProvider] = useState('')
+  // Aperçus générés, par proposition : adresse de l'image, ou message d'erreur.
+  const [shots, setShots] = useState<Record<number, { url?: string; err?: string; busy?: boolean }>>({})
   const add = useSceneStore((s) => s.add)
   if (!open) return null
 
@@ -24,16 +27,34 @@ export function InstallationWizard({ open, onClose }: { open: boolean; onClose: 
     let why = ''
     try {
       const res = await fetch('/api/installation', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt, lieu }) })
-      const body = await res.json().catch(() => null)
-      if (res.ok) found = sanitizeProposals(body?.answer)
-      else why = body?.error ?? (res.status === 401 ? 'session fermée' : res.status === 403 ? 'accès à l\'IA non ouvert à ce compte' : `erreur ${res.status}`)
-      if (res.ok && !found.length) why = 'réponse inutilisable'
+      // La réponse arrive en flux : des espaces pendant l'écriture, puis le JSON.
+      const text = (await res.text()).trim()
+      let body: any = null
+      try { body = JSON.parse(text) } catch { /* réponse coupée */ }
+      if (res.ok && body?.answer) { found = sanitizeProposals(body.answer); setProvider(body.provider ?? '') }
+      else why = body?.error ?? (res.status === 401 ? 'session fermée' : res.status === 403 ? 'accès à l\'IA non ouvert à ce compte' : res.ok ? 'réponse coupée' : `erreur ${res.status}`)
+      if (res.ok && body?.answer && !found.length) why = 'réponse inutilisable'
     } catch { why = 'modèle injoignable' }
     if (!found.length) {
       found = proposeLocal(prompt)
+      setProvider('')
       setNote(`Propositions composées sur place d'après les mots de ta description (${why}). Le modèle, lui, écrit un scénario sur mesure.`)
     }
-    setProps(found); setPick(0); setBusy(false)
+    setProps(found); setPick(0); setShots({}); setBusy(false)
+  }
+
+  // Aperçu réaliste de l'installation en salle, par le générateur d'images du coffre (fal.ai, payant : environ 0,003 $).
+  const preview = async () => {
+    const p = props?.[pick]
+    if (!p || shots[pick]?.busy) return
+    const i = pick
+    setShots((s) => ({ ...s, [i]: { busy: true } }))
+    try {
+      const r = await fetch('/api/fal/generate', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'include', body: JSON.stringify({ prompt: previewPrompt(p), size: 'landscape' }) })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok || !d.url) throw new Error(d.error || (r.status === 401 ? 'session fermée' : r.status === 403 ? 'accès à l\'IA non ouvert à ce compte' : `erreur ${r.status}`))
+      setShots((s) => ({ ...s, [i]: { url: d.url } }))
+    } catch (e) { setShots((s) => ({ ...s, [i]: { err: (e as Error).message } })) }
   }
 
   const create = async () => {
@@ -73,7 +94,7 @@ export function InstallationWizard({ open, onClose }: { open: boolean; onClose: 
             <div className="wiz-foot">
               <span className="wiz-hint">Tu recevras trois propositions : concept, scénario en actes, script, réglages et fiche technique.</span>
               <button className="primary" onClick={propose} disabled={!prompt.trim() || busy}>
-                {busy ? <><Loader size={14} className="spin" /> Écriture des scénarios…</> : <><Sparkles size={14} /> Proposer <kbd>Ctrl ↵</kbd></>}
+                {busy ? <><Loader size={14} className="spin" /> Écriture des scénarios (jusqu'à une minute)…</> : <><Sparkles size={14} /> Proposer <kbd>Ctrl ↵</kbd></>}
               </button>
             </div>
           </div>
@@ -90,7 +111,17 @@ export function InstallationWizard({ open, onClose }: { open: boolean; onClose: 
                 </button>
               ))}
             </div>
+            {provider && <div className="wiz-by">Scénarios écrits par {provider}</div>}
             <p className="wiz-concept">{p.concept}</p>
+            <div className="wiz-shot">
+              {shots[pick]?.url
+                ? <img src={shots[pick].url} alt={`Aperçu généré : ${p.title}`} />
+                : <button onClick={preview} disabled={shots[pick]?.busy} title="Une image générée par fal.ai d'après le concept : une vue d'artiste, pas une capture de l'atelier. Payant, environ 0,003 $ l'image.">
+                    {shots[pick]?.busy ? <><Loader size={14} className="spin" /> Génération de l'aperçu…</> : <><ImageIcon size={14} /> Voir un aperçu en salle (image IA, env. 0,003 $)</>}
+                  </button>}
+              {shots[pick]?.url && <small>Vue d'artiste générée par IA : elle donne l'ambiance, pas le rendu exact de l'atelier.</small>}
+              {shots[pick]?.err && <small className="err">Aperçu impossible : {shots[pick].err}</small>}
+            </div>
             <div className="wiz-label">Scénario et script · {clock(p.acts.reduce((n, a) => n + a.duration, 0))} par cycle</div>
             <ol className="wiz-acts">
               {p.acts.map((a, i) => (

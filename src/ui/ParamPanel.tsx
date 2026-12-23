@@ -2624,6 +2624,7 @@ function OrganismValues({ kind, v, patchValues }: { kind: OrganismKind; v: Recor
                 <Slider label="Vitesse battement ailes (Hz)" value={v.flapSpeed} min={1} max={30} step={0.5} onChange={(x) => patchValues({ flapSpeed: x })} format={(x) => x.toFixed(1)} />
                 <Slider label="Amplitude battement" value={v.flapAmplitude} min={0} max={1.2} step={0.02} onChange={(x) => patchValues({ flapAmplitude: x })} />
                 <Slider label="Réponse prédateur (main)" value={v.predatorResponse} min={0} max={3} step={0.05} onChange={(x) => patchValues({ predatorResponse: x })} />
+                <Slider label="Se poser sur la main immobile" value={(v as any).perch ?? 0} min={0} max={1} step={0.05} onChange={(x) => patchValues({ perch: x })} />
                 <Slider label="Profondeur (étalement Z)" value={v.depthSpread} min={0} max={1} step={0.05} onChange={(x) => patchValues({ depthSpread: x })} />
                 <Slider label="Traînée" value={v.trail} min={0.5} max={0.999} step={0.005} onChange={(x) => patchValues({ trail: x })} format={(x) => x.toFixed(3)} />
                 <div style={{ marginTop: 8 }}>

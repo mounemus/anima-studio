@@ -144,6 +144,7 @@ const SIM_FRAG = `
   uniform float uHandActive;
   uniform float uPredator;
   uniform float uDanger;
+  uniform float uPerch;      // 0..1 : la main est calme, les oiseaux viennent s'y poser
   uniform float uEdge;
   ${CURL}
   ${OBSTACLE_GLSL}
@@ -222,7 +223,12 @@ const SIM_FRAG = `
       if (hd2 < uDanger * uDanger && hd2 > 1e-5) {
         float d = sqrt(hd2);
         float fall = 1.0 - d / uDanger;
-        dir += (hd / d) * uPredator * fall * 6.0;
+        dir += (hd / d) * uPredator * (1.0 - uPerch) * fall * 6.0;
+      }
+      // Main immobile : elle attire de plus loin qu'elle ne fait fuir.
+      if (uPerch > 0.01 && hd2 > 1e-5) {
+        float d = sqrt(hd2);
+        dir -= (hd / d) * uPerch * (1.0 - smoothstep(0.0, uDanger * 2.5, d)) * 5.0;
       }
     }
 
@@ -252,7 +258,9 @@ const SIM_FRAG = `
       float cA = cos(maxStep);
       nd = vec2(cur.x * cA - cur.y * sA, cur.x * sA + cur.y * cA);
     }
-    vec2 nvel = nd * uSpeed * uPulseVelScale;   // pulseGate beat
+    // Posés : tout près d'une main calme, les oiseaux s'arrêtent presque.
+    float settle = uHandActive * uPerch * (1.0 - smoothstep(0.03, 0.22, length(pos - uHand)));
+    vec2 nvel = nd * uSpeed * uPulseVelScale * (1.0 - 0.93 * settle);   // pulseGate beat
     vec2 npos = pos + nvel * uDt;
     // Toroidal wrap in 'wrap' mode (uEdge==0); wall repulsion handled above; free = nothing.
     if (uEdge < 0.5) {
@@ -397,6 +405,7 @@ export class MurmurationGPUOrganism {
         uHandActive: { value: 0 },
         uPredator: { value: params.predatorResponse },
         uDanger: { value: 0.4 },
+        uPerch: { value: 0 },
         uEdge: { value: edgeCode(params.edges ?? 'wall') },
         ...makeObstacleUniforms(),
         ...makeModifierUniforms(),
@@ -554,6 +563,11 @@ export class MurmurationGPUOrganism {
     this.current = this.stateA
   }
 
+  private handX = 0
+  private handY = 0
+  private handSeen = false
+  private calm = 0
+
   update(dt: number) {
     if (!this.renderer) return
     if (!this._seeded) { this.seed(); this._seeded = true }
@@ -570,11 +584,20 @@ export class MurmurationGPUOrganism {
     this.simMat.uniforms.uMaxTurn.value = 4.5 * (1 + (audio.high ?? 0) * 1.2)
     // predator
     if (hand.detected) {
-      this.simMat.uniforms.uHand.value.set((hand.indexTip.x - 0.5) * 2 * this.aspect, -(hand.indexTip.y - 0.5) * 2)
+      const hx = (hand.indexTip.x - 0.5) * 2 * this.aspect, hy = -(hand.indexTip.y - 0.5) * 2
+      // Calme de la main : il monte en une seconde et demie d'immobilité et tombe au premier geste vif.
+      const speed = this.handSeen ? Math.hypot(hx - this.handX, hy - this.handY) / Math.max(1e-3, dt) : 9
+      const target = speed < 0.25 ? 1 : speed > 0.9 ? 0 : this.calm
+      this.calm += (target - this.calm) * Math.min(1, dt * (target > this.calm ? 0.7 : 9))
+      this.handX = hx; this.handY = hy; this.handSeen = true
+      const perch = Math.min(1, Math.max(0, Number((p as any).perch) || 0))
+      this.simMat.uniforms.uPerch.value = perch * this.calm
+      this.simMat.uniforms.uHand.value.set(hx, hy)
       this.simMat.uniforms.uHandActive.value = 1
       this.simMat.uniforms.uPredator.value = p.predatorResponse * (0.6 + (hand.pinch ?? 0) * 1.4)
     } else {
       this.simMat.uniforms.uHandActive.value = 0
+      this.handSeen = false; this.calm = 0
     }
 
     // 1) FIELD — scatter birds into the low-res velocity/density field (additive)

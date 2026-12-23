@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { proposeLocal, sanitizeProposals, buildScenes, nextAct, SUGGESTIONS, STATES } from './installation'
+import { proposeLocal, sanitizeProposals, buildScenes, nextAct, previewPrompt, SUGGESTIONS, STATES } from './installation'
 import { validateActions } from './aiActions'
 
 describe('assistant d\'installation, sans modèle', () => {
@@ -62,6 +62,32 @@ describe('réponse d\'un modèle', () => {
     expect(out[0].fiche.conseils).toEqual([])
     expect(sanitizeProposals(null)).toEqual([])
     expect(sanitizeProposals({ proposals: 'x' })).toEqual([])
+  })
+})
+
+describe('fidélité à l\'idée et format du modèle', () => {
+  it('« des oiseaux se posent sur la main et s\'envolent s\'il bouge » → la nuée qui se pose', () => {
+    const p = proposeLocal('des oiseaux vols et pause sur les mains de spectateur et s\'envole ci il bouge')[0]
+    expect(p.mecanique).toBe('pose')
+    const jeu = p.acts.find((a) => a.state === 'jeu')!
+    expect((jeu.organism.values as any).perch).toBe(1)
+    expect(jeu.obstacle).toBe('aucun')                    // un obstacle « corps » chasserait les oiseaux de la main
+    expect(jeu.image).toContain('se poser')
+    expect(validateActions({ organism: jeu.organism }).organism).toBeTruthy()
+  })
+  it('lit les réglages en paires nom / valeur et la variante', () => {
+    const base = { state: 'jeu', title: 'Envol', duration: 40, public: 'p', image: 'i', palette: { bg: '#000000', primary: '#ffffff', secondary: '#cccccc', glow: '#ffffff' }, feedback: 0.9, obstacle: 'aucun' }
+    const out = sanitizeProposals({ proposals: [{ title: 'T', concept: 'c', mecanique: 'pose', visuel: 'birds on a hand', fiche: {}, acts: [
+      { ...base, kind: 'murmuration', variante: '', values: [{ name: 'perch', value: 4 }, { name: 'count', value: 3000 }, { name: 'inconnu', value: 1 }, { name: 'speed', value: 'vite' }] },
+      { ...base, kind: 'reactiondiffusion', variante: 'mitosis', values: [{ name: 'contrast', value: 2 }] },
+    ] }] })
+    expect(out[0].visuel).toBe('birds on a hand')
+    const v = out[0].acts[0].organism.values as any
+    expect(v.perch).toBe(1)
+    expect(v.count).toBe(3000)
+    expect(v.inconnu).toBeUndefined()
+    expect((out[0].acts[1].organism.values as any).preset).toBe('mitosis')
+    expect(previewPrompt(out[0])).toContain('birds on a hand')
   })
 })
 

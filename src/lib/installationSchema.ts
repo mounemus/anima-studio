@@ -14,6 +14,7 @@ export const MECANIQUES: { id: string; nom: string; phrase: string }[] = [
   { id: 'signes', nom: 'Mur de signes', phrase: 'Une écriture de ronds et de pastilles se réécrit là où l\'on passe.' },
   { id: 'relief', nom: 'Relief qui sort', phrase: 'Des pavés sortent du mur autour de la main qui s\'en approche.' },
   { id: 'bulle', nom: 'Bulle d\'absence', phrase: 'La matière s\'efface autour du corps, comme une pluie qui s\'arrête.' },
+  { id: 'pose', nom: 'Oiseaux qui se posent', phrase: 'La nuée vient se poser sur une main immobile et s\'envole au premier geste.' },
   { id: 'fuite', nom: 'Nuée qui fuit', phrase: 'Une nuée s\'écarte du geste puis revient, curieuse.' },
   { id: 'aimant', nom: 'Essaim aimanté', phrase: 'Les éléments s\'agrègent à la main et la suivent.' },
   { id: 'empreinte', nom: 'Empreinte vivante', phrase: 'Le geste laisse une trace qui continue de pousser après lui.' },
@@ -21,36 +22,46 @@ export const MECANIQUES: { id: string; nom: string; phrase: string }[] = [
   { id: 'voix', nom: 'Voix en matière', phrase: 'Le son de la salle devient une forme que le corps déplace.' },
 ]
 
-const str = (max: number) => ({ type: 'string', maxLength: max })
+const str = { type: 'string' } as const
 
-/** Schéma de la réponse du modèle : trois propositions, chacune avec son scénario en actes. */
+/** Espèces que l'assistant peut choisir. */
+export const ESPECES = ['trame', 'murmuration', 'boids', 'particles', 'spores', 'reactiondiffusion', 'mandala', 'cells', 'tendrils', 'worms'] as const
+
+/**
+ * Schéma de la réponse du modèle : des propositions, chacune avec son scénario en actes.
+ * Rien que ce que les sorties structurées acceptent : pas de bornes de longueur ni de nombre, pas d'objet libre
+ * (les réglages d'une espèce sont donc une liste de paires nom / valeur). La page borne tout ensuite.
+ */
 export const INSTALLATION_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: ['proposals'],
   properties: {
     proposals: {
-      type: 'array', minItems: 1, maxItems: 3,
+      type: 'array',
       items: {
         type: 'object', additionalProperties: false,
-        required: ['title', 'concept', 'mecanique', 'acts', 'fiche'],
+        required: ['title', 'concept', 'mecanique', 'visuel', 'acts', 'fiche'],
         properties: {
-          title: str(60),
-          concept: str(400),
+          title: str,
+          concept: str,
           mecanique: { type: 'string', enum: MECANIQUES.map((m) => m.id) },
+          visuel: str,
           acts: {
-            type: 'array', minItems: 3, maxItems: 6,
+            type: 'array',
             items: {
               type: 'object', additionalProperties: false,
-              required: ['state', 'title', 'duration', 'public', 'image', 'organism', 'palette', 'feedback'],
+              required: ['state', 'title', 'duration', 'public', 'image', 'kind', 'variante', 'values', 'palette', 'feedback', 'obstacle'],
               properties: {
                 state: { type: 'string', enum: [...STATES] },
-                title: str(40),
+                title: str,
                 duration: { type: 'number' },
-                public: str(200),
-                image: str(200),
-                organism: { type: 'object', required: ['kind', 'values'], properties: { kind: { type: 'string' }, values: { type: 'object' } } },
-                palette: { type: 'object', additionalProperties: false, required: ['bg', 'primary', 'secondary', 'glow'], properties: { bg: str(7), primary: str(7), secondary: str(7), glow: str(7) } },
+                public: str,
+                image: str,
+                kind: { type: 'string', enum: [...ESPECES] },
+                variante: str,
+                values: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'value'], properties: { name: str, value: { type: 'number' } } } },
+                palette: { type: 'object', additionalProperties: false, required: ['bg', 'primary', 'secondary', 'glow'], properties: { bg: str, primary: str, secondary: str, glow: str } },
                 feedback: { type: 'number' },
                 obstacle: { type: 'string', enum: ['aucun', 'main-attire', 'main-repousse', 'corps-repousse'] },
               },
@@ -60,10 +71,10 @@ export const INSTALLATION_SCHEMA = {
             type: 'object', additionalProperties: false,
             required: ['capteurs', 'surface', 'lumiere', 'conseils'],
             properties: {
-              capteurs: { type: 'array', maxItems: 5, items: str(80) },
-              surface: str(200),
-              lumiere: str(200),
-              conseils: { type: 'array', maxItems: 5, items: str(200) },
+              capteurs: { type: 'array', items: str },
+              surface: str,
+              lumiere: str,
+              conseils: { type: 'array', items: str },
             },
           },
         },

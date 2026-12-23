@@ -1269,3 +1269,9 @@ button.small { padding: 3px 8px; font-size: 11px; }
 .conduite-acts li.now { color: var(--accent); background: var(--bg-elev-2); }
 .conduite-acts em { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--text-mute); white-space: nowrap; }
 .conduite-acts li i { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); }
+
+.wiz-by { font-size: 11px; color: var(--accent); }
+.wiz-shot { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.wiz-shot img { width: 100%; max-height: 300px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+.wiz-shot small { font-size: 11px; color: var(--text-mute); }
+.wiz-shot small.err { color: var(--warn); }
