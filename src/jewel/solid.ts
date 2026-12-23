@@ -203,6 +203,14 @@ export function build(plan: Plan, voxel: number, seuil = 0.8, progress?: (t: num
   const relief = (o: OpRelief) => {
     const W = o.w + 4, H = o.h + 4, on = new Uint8Array(W * H), off = new Uint8Array(W * H), z = new Float32Array(W * H)
     for (let y = 0; y < o.h; y++) for (let x = 0; x < o.w; x++) { const v = o.d[y * o.w + x], i = (y + 2) * W + x + 2; if (v) { on[i] = 1; z[i] = (v - 1) / 254 } }
+    // Ouverture : ce qui est plus fin que deux mailles et demie s'émietterait ; on le retire, et l'on ne garde qu'un bloc.
+    {
+      const r = Math.max(1, (1.25 * voxel) / o.px), d0 = distanceMap(on, W, H), coeur = new Uint8Array(W * H), id = new Int32Array(W * H).fill(-1), pile: number[] = []
+      for (let i = 0; i < coeur.length; i++) coeur[i] = d0[i] > r ? 1 : 0
+      let best = -1, bestA = 0, n = 0
+      for (let s0 = 0; s0 < coeur.length; s0++) { if (!coeur[s0] || id[s0] >= 0) continue; let a = 0; id[s0] = n; pile.push(s0); while (pile.length) { const q = pile.pop()!; a++; for (const t of [q - 1, q + 1, q - W, q + W]) if (coeur[t] && id[t] < 0) { id[t] = n; pile.push(t) } } if (a > bestA) { bestA = a; best = n } n++ }
+      if (best >= 0) { const loin = new Uint8Array(W * H); for (let i = 0; i < loin.length; i++) loin[i] = id[i] === best ? 0 : 1; const dc = distanceMap(loin, W, H); for (let i = 0; i < on.length; i++) if (on[i] && dc[i] > r + 0.75) { on[i] = 0; z[i] = 0 } }
+    }
     for (let i = 0; i < on.length; i++) off[i] = on[i] ? 0 : 1
     const din = distanceMap(on, W, H), dout = distanceMap(off, W, H), sd = new Float32Array(W * H)
     for (let i = 0; i < sd.length; i++) sd[i] = (on[i] ? 0.5 - din[i] : dout[i] - 0.5) * o.px

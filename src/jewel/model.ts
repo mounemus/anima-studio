@@ -118,7 +118,7 @@ export interface OpSiege { k: 'siege'; g: number; own: 2; o: V3; ax: V3; ay: V3;
 /** Charnière : charnons alternés autour d'un axe (ay), fente entre les deux moitiés, logement de goupille. */
 export interface OpCharniere { k: 'charniere'; g: number; own: 1; o: V3; ax: V3; ay: V3; az: V3; H: number; rc: number; pin: number; gap: number; n: number }
 /** Bas-relief : grille d'octets centrée sur l'origine (0 : vide ; 1 à 255 : hauteur), `px` mm par case. */
-export interface OpRelief { k: 'relief'; g: number; own: 1; w: number; h: number; d: Uint8Array; px: number; haut: number; base: number; bord: number }
+export interface OpRelief { k: 'relief'; g: number; own: 0; w: number; h: number; d: Uint8Array; px: number; haut: number; base: number; bord: number }
 export type Op = OpTrait | OpFil | OpBande | OpPlaque | OpSiege | OpCharniere | OpRelief
 export type V3 = [number, number, number]
 /** Surface porteuse. `rond` : ellipse intérieure de demi-axes a (largeur) et b (profondeur), périmètre C. */
@@ -297,7 +297,7 @@ export function planifier(pr: Projet, texte: Trait[], grave: Trait[] = []): Plan
       const R = m.relief, d = grille(R), pas2 = Math.max(1, Math.round(Math.max(R.w, R.h) / 48))
       let px = p.taille / Math.max(R.w, R.h)
       if (cadre) { let mx = 0; for (let y = 0; y < R.h; y += pas2) for (let x = 0; x < R.w; x += pas2) if (d[y * R.w + x]) mx = Math.max(mx, norm(x - R.w / 2, R.h / 2 - y, cadre.a, cadre.b, cadre.e)); px = mx ? p.remplissage / mx : px }
-      ops.push({ k: 'relief', g: g++, own: 1, w: R.w, h: R.h, d, px, haut: p.relief, base: p.epaisseur, bord: p.reliefBord })
+      ops.push({ k: 'relief', g: g++, own: 0, w: R.w, h: R.h, d, px, haut: p.relief, base: p.epaisseur, bord: p.reliefBord })
       const pts: number[] = []
       for (let y = 0; y < R.h; y += pas2) for (let x = 0; x < R.w; x += pas2) if (d[y * R.w + x]) pts.push((x + 0.5 - R.w / 2) * px, (R.h / 2 - y - 0.5) * px, 0, pas2 * px * 0.6, p.epaisseur / 2)
       if (pts.length) items.push({ pts, soude: false, fort: true })

@@ -418,15 +418,21 @@ export function JewelStudio() {
   // ── import, export ──
   // ── image → bas-relief : l'image reste en mémoire pour refaire le relief quand un réglage change ──
   const imgRef = useRef<File | null>(null)
-  const [rel, setRel] = useState<{ mode: ModeRelief; seuil: number; lisse: number; inverse: boolean; busy: boolean }>({ mode: 'ia', seuil: 0.3, lisse: 0.3, inverse: false, busy: false })
+  const [rel, setRel] = useState<{ mode: ModeRelief; seuil: number; lisse: number; detail: number; inverse: boolean; busy: boolean }>({ mode: 'ia', seuil: 0.3, lisse: 0.12, detail: 0.5, inverse: false, busy: false })
   const relever = (f: File | null, o = rel) => {
     if (!f) return
     imgRef.current = f; setRel({ ...o, busy: true }); setNote(o.mode === 'ia' ? 'Lecture de l’image… (le modèle de profondeur, 27 à 50 Mo, est téléchargé la première fois)' : 'Lecture de l’image…')
     lireImage(f, f.name, o.mode, o).then((r) => {
       if (!r) { setNote('Sujet introuvable : il faut un sujet net sur un fond uni (ou une image détourée). Régler le seuil de détourage, ou recadrer l’image.'); return }
-      changer({ p: sanitise({ source: 'image', ...(rond ? { bijou: 'pendentif' } : {}) }, p), m: { ...m, relief: r.relief, source: null, edits: {}, inverses: [] } })
+      changer({ p: sanitise({ source: 'image', ...(rond ? { bijou: 'pendentif' } : {}) }, p), m: { ...MAIN0, relief: r.relief } })
       setNote(`« ${f.name} » : silhouette de ${r.relief.w} × ${r.relief.h} cases, ${r.note}.`)
     }).catch((e) => setNote(`Image illisible : ${String(e?.message ?? e).slice(0, 120)}`)).finally(() => setRel((x) => ({ ...x, busy: false })))
+  }
+  /** Changer de dessin de départ : rien de l'ancien ne reste (retouches, traits au calame, pierres posées, composition). Ctrl+Z le rend. */
+  const changerSource = (v: Source) => {
+    const reste = m.libres.length + m.touches.length + m.pierres.length + Object.keys(m.edits).length + (m.source ? 1 : 0)
+    changer({ p: sanitise({ source: v, comp: 'ligne', chev: DEFAUTS.chev, etire: 1, repet: 1, contraste: 1, largeur: 1, paves: 0, points: v === 'texte', tresse: v === 'texte' || v === 'spirales' || v === 'ondes' ? 'tresse' : 'fusion', ...(v === 'image' && rond ? { bijou: 'pendentif' } : {}) }, p), m: { ...MAIN0, relief: m.relief } })
+    setSel(null); if (reste) setNote('Dessin changé : les retouches de l’ancien (calame, sculpture, pierres posées, lettres déplacées) sont retirées. Ctrl+Z pour les retrouver.')
   }
   const regler = (o: Partial<typeof rel>) => { const n = { ...rel, ...o }; setRel(n); if (imgRef.current) relever(imgRef.current, n) }
   const importer = (f: File | undefined) => {
@@ -527,7 +533,7 @@ export function JewelStudio() {
   const mini: React.CSSProperties = { ...btn, width: 'auto', padding: '6px 9px' }
   const polices: [string, string][] = [...POLICES.map((f) => [f.css, f.nom] as [string, string]), ...(POLICES.some((f) => f.css === p.police) ? [] : [[p.police, `${p.police} (ordinateur ou importée)`] as [string, string]])]
   const texteEtStyle = <>
-    <Choix label="Dessin de départ" value={p.source} options={SOURCES} onChange={(v: Source) => set(v === 'texte' ? { source: v } : { source: v, points: false, ...(p.source === 'texte' ? { tresse: v === 'spirales' || v === 'ondes' ? 'tresse' : 'fusion', contraste: 1, comp: 'ligne' } : {}) })} />
+    <Choix label="Dessin de départ" value={p.source} options={SOURCES} onChange={changerSource} />
     {p.source !== 'texte' && p.source !== 'image' && !m.source && <>
       <div style={{ display: 'flex', gap: 6, alignItems: 'flex-end' }}><div style={{ flex: 1 }}><Curseur label="Graine (un tirage par valeur)" value={p.graine} min={0} max={9999} onChange={(v) => set({ graine: v })} /></div><button style={{ ...mini, marginBottom: 6 }} title="Autre tirage" onClick={() => set({ graine: Math.floor(Math.random() * 10000) })}>🎲</button></div>
       <Curseur label="Densité du motif" value={p.densite} min={0} max={1} step={0.01} onChange={(v) => set({ densite: v })} />
@@ -538,6 +544,7 @@ export function JewelStudio() {
       <label style={{ ...btn, marginTop: 6, background: OR, color: OBS, fontWeight: 700, opacity: rel.busy ? 0.6 : 1 }} title="Photo d’un ornement, dessin, logo : PNG, JPEG ou WebP, sujet net sur fond uni">{rel.busy ? 'Lecture…' : m.relief ? `🖼 Changer d’image (${m.relief.nom.slice(0, 22)})` : '🖼 Importer une image'}<input type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => { relever(e.target.files?.[0] ?? null); e.target.value = '' }} /></label>
       <Choix label="Relief tiré de" value={rel.mode} options={RELIEFS} onChange={(v: ModeRelief) => regler({ mode: v })} />
       <Curseur label="Seuil de détourage (fond uni)" value={rel.seuil} min={0} max={1} step={0.01} onChange={(v) => regler({ seuil: v })} />
+      <Curseur label="Finesse des détails (mèches, nervures, arêtes)" value={rel.detail} min={0} max={1} step={0.01} onChange={(v) => regler({ detail: v })} />
       <Curseur label="Lissage du relief" value={rel.lisse} min={0} max={1} step={0.01} onChange={(v) => regler({ lisse: v })} />
       <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center', margin: '4px 0' }}><input type="checkbox" checked={rel.inverse} onChange={(e) => regler({ inverse: e.target.checked })} />Inverser le relief (creux ↔ bosses)</label>
       <Curseur label="Hauteur du relief" value={p.relief} min={0} max={8} step={0.1} unit=" mm" onChange={(v) => set({ relief: v })} />
@@ -561,7 +568,7 @@ export function JewelStudio() {
     {ai.msg && <p style={{ ...petit, color: IVOIRE }}>{ai.msg}</p>}{ai.conseil && <p style={{ ...petit, color: AMBRE }}>Conseil : {ai.conseil}</p>}
     <p style={petit}>L’assistant choisit des réglages ; la géométrie et les mesures sont calculées par l’atelier.</p>
   </Bloc>
-  const departs = <Bloc titre="Pièces de départ" open={niveau === 'express'}><div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }}>{DEPARTS.map(([nom, o]) => <button key={nom} onClick={() => changer({ p: sanitise(o, p), m: { ...m, inverses: [] } })} style={{ ...mini, fontSize: 11.5 }}>{nom}</button>)}</div></Bloc>
+  const departs = <Bloc titre="Pièces de départ" open={niveau === 'express'}><div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }}>{DEPARTS.map(([nom, o]) => <button key={nom} onClick={() => { changer({ p: sanitise(o, { ...DEFAUTS, texte: p.texte, police: p.police, graisse: p.graisse, metal: p.metal, fini: p.fini, gemme: p.gemme, doigt: p.doigt, poignet: p.poignet, graine: p.graine, relief: p.relief, reliefBord: p.reliefBord }), m: { ...MAIN0, relief: m.relief } }); setSel(null) }} style={{ ...mini, fontSize: 11.5 }}>{nom}</button>)}</div></Bloc>
   const tailleBijou = rond
     ? p.bijou === 'bague'
       ? <><Curseur label={`Doigt : Ø intérieur (taille ${fmt(tailles(p.doigt).eu, 0)} · US ${fmt(tailles(p.doigt).us)})`} value={p.doigt} min={14} max={23} step={0.1} unit=" mm" onChange={(v) => set({ doigt: v })} /></>

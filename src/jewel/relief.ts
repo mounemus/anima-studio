@@ -5,8 +5,8 @@
 export const RELIEFS = { ia: 'Profondeur estimée par IA', clarte: 'Clair = haut', bombe: 'Bombé simple (silhouette seule)' } as const
 export type ModeRelief = keyof typeof RELIEFS
 export interface Relief { nom: string; w: number; h: number; d: string }       // d : la grille en base64
-export interface ReliefO { seuil: number; lisse: number; inverse: boolean }    // seuil et lisse : 0 à 1
-export const COTE = 256
+export interface ReliefO { seuil: number; lisse: number; inverse: boolean; detail?: number }    // seuil, lisse, detail : 0 à 1
+export const COTE = 384
 
 const b64 = (u: Uint8Array) => { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s) }
 const vus = new Map<string, Uint8Array>()
@@ -43,8 +43,17 @@ export function silhouette(px: ArrayLike<number>, w: number, h: number, seuil: n
   return on
 }
 
-/** Silhouette et hauteurs (0 à 1, n'importe quelle échelle : elles sont étalées) → la grille, recadrée sur le sujet. */
-export function faireRelief(on: Uint8Array, haut: ArrayLike<number> | null, w: number, h: number, o: ReliefO): { w: number; h: number; g: Uint8Array } | null {
+/** Moyenne sur un carré de rayon `r`, bornée à la silhouette (images intégrales). */
+function flou(a: ArrayLike<number>, on: Uint8Array, w: number, h: number, r: number): Float32Array {
+  const W = w + 1, S = new Float64Array(W * (h + 1)), C = new Float64Array(W * (h + 1)), out = new Float32Array(w * h)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x, j = (y + 1) * W + x + 1, v = on[i] ? 1 : 0; S[j] = v * a[i] + S[j - 1] + S[j - W] - S[j - W - 1]; C[j] = v + C[j - 1] + C[j - W] - C[j - W - 1] }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { if (!on[y * w + x]) continue; const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1), y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1), q = (A: Float64Array) => A[y1 * W + x1] - A[y1 * W + x0] - A[y0 * W + x1] + A[y0 * W + x0]; out[y * w + x] = q(S) / (q(C) || 1) }
+  return out
+}
+
+/** Silhouette et hauteurs (0 à 1, n'importe quelle échelle : elles sont étalées) → la grille, recadrée sur le sujet.
+ *  `fin` (la clarté de l'image) rend les détails que la profondeur estimée arrondit : mèches, nervures, arêtes. */
+export function faireRelief(on: Uint8Array, haut: ArrayLike<number> | null, w: number, h: number, o: ReliefO, fin?: ArrayLike<number>): { w: number; h: number; g: Uint8Array } | null {
   let x0 = w, y0 = h, x1 = -1, y1 = -1, aire = 0
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (on[y * w + x]) { aire++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
   if (aire < 60 || aire > w * h * 0.985) return null
@@ -55,6 +64,20 @@ export function faireRelief(on: Uint8Array, haut: ArrayLike<number> | null, w: n
     for (let i = 0; i < z.length; i++) if (on[i]) { const t = Math.min(1, Math.max(0, (haut[i] - lo) / e)); z[i] = o.inverse ? 1 - t : t }
     // Lissage borné à la silhouette : le fond ne tire pas les bords vers le bas.
     for (let tour = Math.round(o.lisse * 6); tour > 0; tour--) { const q = new Float32Array(z.length); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = y * w + x; if (!on[i]) continue; let s = 0, c = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < w && Y < h && on[Y * w + X]) { s += z[Y * w + X]; c++ } } q[i] = s / c } z = q }
+  }
+  const det = o.detail ?? 0
+  if (haut && det > 0) {
+    const r = Math.max(2, Math.round(Math.max(x1 - x0, y1 - y0) * 0.02)), large = flou(z, on, w, h, r * 3)
+    for (let i = 0; i < z.length; i++) if (on[i]) z[i] += det * 0.9 * (z[i] - large[i])          // contraste local de la profondeur
+    if (fin) {
+      const base = flou(fin, on, w, h, r); let s2 = 0, c = 0
+      for (let i = 0; i < z.length; i++) if (on[i]) { const d = fin[i] - base[i]; s2 += d * d; c++ }
+      const sig = Math.sqrt(s2 / (c || 1)) || 1
+      for (let i = 0; i < z.length; i++) if (on[i]) z[i] += det * 0.07 * Math.max(-2.5, Math.min(2.5, (fin[i] - base[i]) / sig)) * (o.inverse ? -1 : 1)
+    }
+    const v: number[] = []; for (let i = 0; i < z.length; i++) if (on[i]) v.push(z[i])
+    v.sort((p, q) => p - q); const lo = v[Math.floor(v.length * 0.005)], e = v[Math.floor(v.length * 0.995)] - lo || 1
+    for (let i = 0; i < z.length; i++) if (on[i]) z[i] = Math.min(1, Math.max(0, (z[i] - lo) / e))
   }
   const W = x1 - x0 + 1, H = y1 - y0 + 1, g = new Uint8Array(W * H)
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y + y0) * w + x + x0; if (on[i]) g[y * W + x] = 1 + Math.round(z[i] * 254) }
@@ -68,16 +91,24 @@ export async function lireImage(f: Blob, nom: string, mode: ModeRelief, o: Relie
   const c = document.createElement('canvas'); c.width = w; c.height = h
   const ctx = c.getContext('2d', { willReadFrequently: true })!; ctx.drawImage(bmp, 0, 0, w, h); bmp.close()
   const px = ctx.getImageData(0, 0, w, h).data, on = silhouette(px, w, h, o.seuil)
-  let haut: Float32Array | null = null, note = 'silhouette bombée'
+  let haut: Float32Array | null = null, lum: Float32Array | null = null, note = 'silhouette bombée'
   if (mode !== 'bombe') {
-    haut = new Float32Array(w * h); note = 'relief d’après la clarté'
-    for (let i = 0; i < haut.length; i++) haut[i] = (0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2]) / 255
+    lum = new Float32Array(w * h); note = 'relief d’après la clarté'
+    for (let i = 0; i < lum.length; i++) lum[i] = (0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2]) / 255
+    haut = lum
     if (mode === 'ia') try {
-      const { depthOf, depthEngine } = await import('../kinect/depth'), m = await depthOf(f, { x0: 0, y0: 0, x1: 1, y1: 1 })
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const u = ((x + 0.5) / w - m.x0) / (m.x1 - m.x0), v = ((y + 0.5) / h - m.y0) / (m.y1 - m.y0); haut[y * w + x] = m.d[Math.min(m.h - 1, Math.max(0, Math.floor(v * m.h))) * m.w + Math.min(m.w - 1, Math.max(0, Math.floor(u * m.w)))] }
-      note = `profondeur estimée par IA (${await depthEngine()})`
+      // Le modèle regarde un carré serré sur le sujet : il lui reste plus de points pour les détails.
+      let x0 = w, y0 = h, x1 = 0, y1 = 0
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (on[y * w + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
+      const c2 = Math.max(x1 - x0, y1 - y0) * 0.56 + 2, cx = (x0 + x1 + 1) / 2, cy = (y0 + y1 + 1) / 2, box = { x0: (cx - c2) / w, y0: (cy - c2) / h, x1: (cx + c2) / w, y1: (cy + c2) / h }
+      const { depthOf, depthEngine } = await import('../kinect/depth'), m = await depthOf(f, box), d = new Float32Array(w * h)
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const u = Math.min(m.w - 1.001, Math.max(0, (((x + 0.5) / w - m.x0) / (m.x1 - m.x0)) * m.w - 0.5)), v = Math.min(m.h - 1.001, Math.max(0, (((y + 0.5) / h - m.y0) / (m.y1 - m.y0)) * m.h - 0.5)), i = Math.floor(v) * m.w + Math.floor(u), tx = u - Math.floor(u), ty = v - Math.floor(v)
+        d[y * w + x] = (m.d[i] * (1 - tx) + m.d[i + 1] * tx) * (1 - ty) + (m.d[i + m.w] * (1 - tx) + m.d[i + m.w + 1] * tx) * ty
+      }
+      haut = d; note = `profondeur estimée par IA (${await depthEngine()})`
     } catch (e) { note = `modèle de profondeur indisponible (${String((e as Error)?.message ?? e).slice(0, 60)}) : relief d’après la clarté` }
   }
-  const r = faireRelief(on, haut, w, h, o)
+  const r = faireRelief(on, haut, w, h, o, haut && haut !== lum && lum ? lum : undefined)
   return r ? { relief: emballer(nom, r), note } : null
 }
