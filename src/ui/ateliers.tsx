@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useLocation } from 'react-router-dom'
 import { canOpen, type Access } from '../lib/access'
-import { Aperture, Atom, Disc3, Flower2, Guitar, Hexagon, House, LayoutGrid, PenTool, Projector, Radar, Settings, Shapes, Smartphone, Workflow, X, type LucideIcon } from 'lucide-react'
+import { Aperture, Atom, Disc3, Flower2, Gem, Guitar, Hexagon, House, LayoutGrid, PenTool, Projector, Radar, Settings, Shapes, Smartphone, Workflow, X, type LucideIcon } from 'lucide-react'
 
 export interface Atelier { path: string; name: string; desc: string; icon: LucideIcon; color: string }
 
@@ -25,6 +25,7 @@ export const FAMILIES: { title: string; items: Atelier[] }[] = [
     { path: '/sculpt', name: 'Sculpture', icon: Atom, color: '#ff9d5c', desc: 'Formes génératives, reliefs, ajours, mesures et moules' },
     { path: '/pottery', name: 'Poterie', icon: Disc3, color: '#e0a070', desc: 'Tour de potier, argile tournée aux deux mains, émaux' },
     { path: '/islamic', name: 'Art islamique', icon: Hexagon, color: '#5ad1c8', desc: 'Motifs géométriques, arabesques, calligraphie et muqarnas' },
+    { path: '/jewel', name: 'UbJewel', icon: Gem, color: '#d6b477', desc: 'Bijoux calligraphiques : de l’écriture au métal, tressage, pierres, masse et fichiers de fabrication' },
     { path: '/kinetic', name: 'Sculptures cinétiques', icon: Flower2, color: '#c79bff', desc: 'Fleurs et vagues mécaniques à imprimer' },
     { path: '/morpho', name: 'Morphogenèse', icon: Workflow, color: '#8fb4ff', desc: 'Atelier nodal : champs, surfaces minimales, Voronoï' },
   ] },

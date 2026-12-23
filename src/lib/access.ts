@@ -5,7 +5,7 @@
  */
 
 /** Les ateliers qu'on peut donner à un compte (mêmes chemins que `FAMILIES` dans `src/ui/ateliers.tsx`, sans l'administration). */
-export const ATELIER_PATHS = ['/mapping', '/mandala', '/kinect', '/spatial', '/sketch', '/music', '/sculpt', '/pottery', '/islamic', '/kinetic', '/morpho', '/remote'] as const
+export const ATELIER_PATHS = ['/mapping', '/mandala', '/kinect', '/spatial', '/sketch', '/music', '/sculpt', '/pottery', '/islamic', '/jewel', '/kinetic', '/morpho', '/remote'] as const
 
 /** Pages qui dépendent d'un atelier : la prise de vue du téléphone appartient à l'Acquisition 3D. */
 const CHILD: Record<string, string> = { '/capture': '/kinect' }
