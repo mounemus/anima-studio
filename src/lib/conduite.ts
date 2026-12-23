@@ -6,6 +6,7 @@ import { create } from 'zustand'
 import { useSceneStore } from '../store/sceneStore'
 import { senseBus } from '../senses/SenseBus'
 import { nextAct, type Installation } from './installation'
+import { saveScene } from './persistence'
 
 const KEY = 'digiart:mapping:installations'
 
@@ -76,3 +77,25 @@ function tick() {
   if (next !== c.index) { useConduite.setState({ index: next, elapsed: 0, present }); show(inst, next) }
   else useConduite.setState({ elapsed, present })
 }
+
+// Une image donnée à un acte (onglet Image) vaut pour toute l'installation : les autres actes la reçoivent,
+// sinon l'oiseau redeviendrait un triangle à chaque changement d'acte.
+useSceneStore.subscribe((st, prev) => {
+  if (st.scenes === prev.scenes) return
+  const cur = st.scenes.find((x) => x.id === st.currentId)
+  const old = prev.scenes.find((x) => x.id === st.currentId)
+  if (!cur || !old || (cur.visual.texture?.url ?? null) === (old.visual.texture?.url ?? null)) return
+  const inst = useConduite.getState().list.find((i) => i.acts.some((a) => a.sceneId === cur.id))
+  if (!inst) return
+  const ids = new Set(inst.acts.map((a) => a.sceneId))
+  const tex = cur.visual.texture ?? null
+  const changed: string[] = []
+  const scenes = st.scenes.map((s) => {
+    if (!ids.has(s.id) || s.id === cur.id || (s.visual.texture?.url ?? null) === (tex?.url ?? null)) return s
+    changed.push(s.id)
+    return { ...s, visual: { ...s.visual, texture: tex }, updatedAt: Date.now() }
+  })
+  if (!changed.length) return
+  useSceneStore.setState({ scenes })
+  for (const s of scenes) if (changed.includes(s.id)) void saveScene(s)
+})

@@ -177,7 +177,7 @@ function safeOrganismValues(kind: OrganismKind, raw: any): Record<string, any> |
       count: [100, 8000], cohesion: [0, 2], separation: [0, 3], alignment: [0, 3],
       swirl: [0, 2], speed: [0.1, 3], vision: [0.05, 0.5], size: [0.005, 0.04],
       flapSpeed: [1, 30], flapAmplitude: [0, 1.2], predatorResponse: [0, 3],
-      depthSpread: [0, 1], trail: [0.5, 0.999], perch: [0, 1],
+      depthSpread: [0, 1], trail: [0.5, 0.999], perch: [0, 1], spriteRot: [0, 360],
     },
     trame: {
       mode: [0, 2], effect: [0, 2], cols: [8, 120], size: [0.2, 1], react: [0, 2],

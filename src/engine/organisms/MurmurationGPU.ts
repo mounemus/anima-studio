@@ -25,6 +25,7 @@
  */
 import * as THREE from 'three'
 import type { VisualParams, Obstacle } from '../../types/scene'
+import { cutoutCanvas } from '../../lib/cutout'
 import { senseBus } from '../../senses/SenseBus'
 import { OBSTACLE_GLSL, makeObstacleUniforms, packObstacles } from '../GPUObstacles'
 import { MODIFIER_GLSL, makeModifierUniforms, packModifiers } from '../GPUModifiers'
@@ -286,9 +287,13 @@ const RENDER_VERT = `
   uniform float uFlapAmplitude;
   uniform float uAudioBass;
   uniform float uDepthSpread;
+  uniform float uUseTex;      // 1 : chaque oiseau est dessiné avec l'image fournie
+  uniform float uSpriteRot;   // orientation de l'image (radians) : 0 = la tête vers le haut
   varying float vWing;
   varying float vDepth;
+  varying vec2 vUv;
   void main() {
+    vUv = uv;
     float u = (mod(aIndex, uTexDim) + 0.5) / uTexDim;
     float vv = (floor(aIndex / uTexDim) + 0.5) / uTexDim;
     vec4 st = texture2D(uState, vec2(u, vv));
@@ -311,8 +316,18 @@ const RENDER_VERT = `
       vWing = 0.0;
     }
     float sz = uSize * (1.0 + depth * 0.35);
-    p.xy *= sz;
     float a = heading - 1.5707963;
+    if (uUseTex > 0.5) {
+      // Image : le battement resserre l'envergure, l'oiseau est dessiné plus grand pour rester lisible.
+      float amp = uFlapAmplitude * (1.0 + uAudioBass * 0.5);
+      float flap = sin(uTime * uFlapSpeed + aIndex * 0.7);
+      float cr = cos(uSpriteRot), sr = sin(uSpriteRot);
+      p.xy = vec2(p.x * cr - p.y * sr, p.x * sr + p.y * cr);
+      p.x *= 1.0 - 0.45 * min(1.0, amp) * (0.5 + 0.5 * flap);
+      vWing = 0.0;
+      sz *= 2.6;
+    }
+    p.xy *= sz;
     float ca = cos(a), sa = sin(a);
     vec2 rp = vec2(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
     vec2 world = wpos + rp;
@@ -325,10 +340,20 @@ const RENDER_FRAG = `
   uniform vec3 uColorFar;
   uniform vec3 uColorGlow;
   uniform float uAlpha;
+  uniform float uUseTex;
+  uniform sampler2D uTex;
   varying float vWing;
   varying float vDepth;
+  varying vec2 vUv;
   void main() {
     float t = (vDepth + 1.0) * 0.5;
+    if (uUseTex > 0.5) {
+      // L'image arrive déjà détourée (voir setTexture).
+      vec4 c = texture2D(uTex, vUv);
+      if (c.a < 0.08) discard;
+      gl_FragColor = vec4(c.rgb * mix(0.7, 1.0, t), c.a * uAlpha);
+      return;
+    }
     vec3 col = mix(uColorFar, uColorNear, t);
     col = mix(col, uColorGlow, vWing * 0.45);
     gl_FragColor = vec4(col, uAlpha);
@@ -360,6 +385,30 @@ export class MurmurationGPUOrganism {
   private fieldScene = new THREE.Scene()
   private fieldPoints: THREE.Points
   private _seeded = false
+  private triGeo!: THREE.InstancedBufferGeometry
+  private sprite: THREE.CanvasTexture | null = null
+  private quadGeo!: THREE.InstancedBufferGeometry
+
+  /** Une image fournie (onglet Image) remplace le triangle : chaque oiseau est dessiné avec elle. */
+  setTexture(tex: THREE.Texture | null) {
+    const u = this.renderMat.uniforms
+    this.sprite?.dispose()
+    this.sprite = null
+    // Fond uni retiré une fois pour toutes, puis réduction propre (mipmaps) pour les oiseaux lointains.
+    const cut = tex?.image ? cutoutCanvas(tex.image as HTMLImageElement) : null
+    if (cut) {
+      this.sprite = new THREE.CanvasTexture(cut)
+      this.sprite.colorSpace = tex!.colorSpace
+      this.sprite.generateMipmaps = true
+      this.sprite.minFilter = THREE.LinearMipmapLinearFilter
+    }
+    u.uTex.value = this.sprite ?? tex
+    u.uUseTex.value = tex ? 1 : 0
+    this.mesh.geometry = tex ? this.quadGeo : this.triGeo
+    // Une image sombre disparaîtrait en mélange additif.
+    this.renderMat.blending = tex ? THREE.NormalBlending : THREE.AdditiveBlending
+    this.renderMat.needsUpdate = true
+  }
 
   constructor(params: MurmurationParams, visual: VisualParams) {
     this.params = params
@@ -451,6 +500,17 @@ export class MurmurationGPUOrganism {
     instGeo.attributes.aVertexType = triGeo.attributes.aVertexType
     instGeo.setAttribute('aIndex', new THREE.InstancedBufferAttribute(indices, 1))
     instGeo.instanceCount = this.count
+    this.triGeo = instGeo
+
+    // Le même oiseau en carré texturé, pour le dessiner avec une image (voir setTexture).
+    const quad = new THREE.InstancedBufferGeometry()
+    quad.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3))
+    quad.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2))
+    quad.setAttribute('aVertexType', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 0]), 1))
+    quad.setIndex([0, 1, 2, 0, 2, 3])
+    quad.setAttribute('aIndex', new THREE.InstancedBufferAttribute(indices, 1))
+    quad.instanceCount = this.count
+    this.quadGeo = quad
 
     this.renderMat = new THREE.ShaderMaterial({
       vertexShader: RENDER_VERT, fragmentShader: RENDER_FRAG,
@@ -467,6 +527,9 @@ export class MurmurationGPUOrganism {
         uColorFar: { value: new THREE.Color(visual.palette.secondary) },
         uColorGlow: { value: new THREE.Color(visual.palette.glow) },
         uAlpha: { value: 0.95 },
+        uUseTex: { value: 0 },
+        uTex: { value: null },
+        uSpriteRot: { value: 0 },
       },
       transparent: true, blending: THREE.AdditiveBlending,
       depthWrite: false, side: THREE.DoubleSide,
@@ -506,7 +569,9 @@ export class MurmurationGPUOrganism {
       this._seeded = false
     }
     this.count = newCount
-    ;(this.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount = newCount
+    this.triGeo.instanceCount = newCount
+    this.quadGeo.instanceCount = newCount
+    this.renderMat.uniforms.uSpriteRot.value = ((Number((p as any).spriteRot) || 0) * Math.PI) / 180
     this.params = p
     this.simMat.uniforms.uCount.value = newCount
     this.simMat.uniforms.uAlign.value = p.alignment
@@ -533,8 +598,7 @@ export class MurmurationGPUOrganism {
     fg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(slots * 3), 3))
     fg.setAttribute('aIndex', new THREE.BufferAttribute(indices, 1))
     // Render instances
-    const ig = this.mesh.geometry as THREE.InstancedBufferGeometry
-    ig.setAttribute('aIndex', new THREE.InstancedBufferAttribute(indices, 1))
+    for (const ig of [this.triGeo, this.quadGeo]) ig.setAttribute('aIndex', new THREE.InstancedBufferAttribute(indices, 1))
   }
 
   applyVisual(visual: VisualParams) {
@@ -633,6 +697,6 @@ export class MurmurationGPUOrganism {
     this.simMat.dispose(); this.fieldMat.dispose(); this.renderMat.dispose()
     this.fullQuad.geometry.dispose()
     this.fieldPoints.geometry.dispose()
-    this.mesh.geometry.dispose()
+    this.triGeo.dispose(); this.quadGeo.dispose(); this.sprite?.dispose()
   }
 }

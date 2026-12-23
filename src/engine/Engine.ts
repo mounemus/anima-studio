@@ -298,6 +298,8 @@ export class Engine {
     loadTimeline(s.timeline as any)
     // Same for the AI-generated melody, if any
     loadMelody((s as any).melody ?? null)
+    // L'organisme vient d'être recréé : son image lui est redonnée même si l'adresse n'a pas changé.
+    this.currentTextureUrl = null
     this.applyVisual(s.visual)
     this.mapping.apply(s.mapping)
     // Sync sonification voices to the scene's obstacles — without this the first

@@ -51,7 +51,7 @@ En anglais, une demi-phrase qui décrit ce qu'on verrait projeté sur le mur pen
 ## Fiche technique (champ "fiche")
 capteurs nécessaires, surface et placement du projecteur et de la caméra, lumière de salle, et 3 conseils d'exploitation propres à cette œuvre, tirés de ces règles : le public n'est pas guidé ; la caméra ne doit pas voir la projection (éclairer le public de côté) ; les effets restent locaux et cumulables à plusieurs ; si la caméra tombe, l'image continue de vivre.
 
-Écris en français, simplement. Pas de promesse que l'outil ne tient pas : ni son spatialisé, ni reconnaissance de visages, ni objets connectés, ni oiseaux dessinés en détail (ce sont de petits triangles qui battent des ailes). Réponds uniquement par l'objet JSON.`
+Écris en français, simplement. Pas de promesse que l'outil ne tient pas : ni son spatialisé, ni reconnaissance de visages, ni objets connectés, ni oiseaux dessinés en détail par défaut (ce sont de petits triangles qui battent des ailes ; l'artiste peut ensuite leur donner une image dans l'onglet Image, ce que tu peux lui conseiller dans la fiche). Réponds uniquement par l'objet JSON.`
 
 type Answer = { answer: unknown; provider: string } | { error: string }
 

@@ -1137,7 +1137,7 @@ function TextureGen() {
 
   // Only these organisms actually map a texture onto their material (others
   // are shader-based or line strips and ignore setTexture).
-  const TEXTURABLE = new Set(['boids', 'particles', 'cells'])
+  const TEXTURABLE = new Set(['boids', 'particles', 'cells', 'murmuration'])
   const organismSupportsTexture = TEXTURABLE.has(current.organism.kind)
 
   const tex = current.visual.texture
@@ -1146,7 +1146,7 @@ function TextureGen() {
       {!organismSupportsTexture && (
         <div style={{ fontSize: 11, color: 'var(--warn, #ffb347)', marginBottom: 8, lineHeight: 1.4, padding: 8, background: 'rgba(255,179,71,0.08)', border: '1px solid rgba(255,179,71,0.3)', borderRadius: 'var(--radius-sm)' }}>
           ⚠️ L'organisme <strong>{current.organism.kind}</strong> n'affiche pas de texture.
-          Les textures s'appliquent à : <strong>Boids, Particules, Cellules</strong>.
+          Les textures s'appliquent à : <strong>Boids, Particules, Cellules, Murmuration</strong>.
         </div>
       )}
       {tex && (
@@ -2624,6 +2624,7 @@ function OrganismValues({ kind, v, patchValues }: { kind: OrganismKind; v: Recor
                 <Slider label="Vitesse battement ailes (Hz)" value={v.flapSpeed} min={1} max={30} step={0.5} onChange={(x) => patchValues({ flapSpeed: x })} format={(x) => x.toFixed(1)} />
                 <Slider label="Amplitude battement" value={v.flapAmplitude} min={0} max={1.2} step={0.02} onChange={(x) => patchValues({ flapAmplitude: x })} />
                 <Slider label="Réponse prédateur (main)" value={v.predatorResponse} min={0} max={3} step={0.05} onChange={(x) => patchValues({ predatorResponse: x })} />
+                <Slider label="Orientation de l'image d'oiseau" value={(v as any).spriteRot ?? 0} min={0} max={360} step={5} onChange={(x) => patchValues({ spriteRot: x })} format={(x) => `${Math.round(x)}°`} />
                 <Slider label="Se poser sur la main immobile" value={(v as any).perch ?? 0} min={0} max={1} step={0.05} onChange={(x) => patchValues({ perch: x })} />
                 <Slider label="Profondeur (étalement Z)" value={v.depthSpread} min={0} max={1} step={0.05} onChange={(x) => patchValues({ depthSpread: x })} />
                 <Slider label="Traînée" value={v.trail} min={0.5} max={0.999} step={0.005} onChange={(x) => patchValues({ trail: x })} format={(x) => x.toFixed(3)} />
