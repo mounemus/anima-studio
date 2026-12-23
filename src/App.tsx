@@ -29,6 +29,23 @@ import { enterFullscreen } from './lib/recorder'
 import { isOutputWindow, serveOutput, setOutputMode as setProjector, stageRatio, useOutput } from './lib/multiDisplay'
 import { OutputMirror, useOutputLink, useWakeLock } from './ui/OutputMirror'
 import { pickColorAt, resetTracker, trackerStates } from './engine/ColorTracker'
+import { StatusBar } from './ui/StatusBar'
+import { NetworkView } from './ui/NetworkView'
+import { CommandPalette } from './ui/CommandPalette'
+import { useCommands } from './lib/commands'
+
+/** Disposition du pupitre, gardée par le navigateur : panneaux ouverts, largeurs, vue réseau. */
+const DESK_KEY = 'digiart:mapping:pupitre'
+interface Desk { left: boolean; right: boolean; net: boolean; lw: number | null; rw: number | null }
+const readDesk = (): Desk => {
+  const d: Desk = { left: true, right: true, net: false, lw: null, rw: null }
+  try {
+    const o = JSON.parse(localStorage.getItem(DESK_KEY) ?? '{}')
+    for (const k of ['left', 'right', 'net'] as const) if (typeof o[k] === 'boolean') d[k] = o[k]
+    for (const k of ['lw', 'rw'] as const) if (typeof o[k] === 'number' && o[k] >= 160 && o[k] <= 560) d[k] = o[k]
+  } catch { /* stockage fermé ou abîmé : disposition d'origine */ }
+  return d
+}
 
 /** La fenêtre du projecteur affiche l'image de l'atelier qui l'a ouverte ; partout ailleurs, l'atelier. */
 export function App() {
@@ -49,6 +66,11 @@ function Workshop() {
   const isOutput = useMemo(() => isOutputWindow(), [])
   const [outputMode, setOutputMode] = useState(isOutput)
   const [mirrorMode, setMirrorMode] = useState(false)
+  const [desk, setDesk] = useState(readDesk)
+  useEffect(() => { try { localStorage.setItem(DESK_KEY, JSON.stringify(desk)) } catch { /* stockage fermé */ } }, [desk])
+  const flip = (k: 'left' | 'right' | 'net') => setDesk((d) => ({ ...d, [k]: !d[k] }))
+  const [paused, setPaused] = useState(false)
+  const [cmdOpen, setCmdOpen] = useState(false)
   const [selectedObstacle, setSelectedObstacle] = useState<string | null>(null)
   const [pickingForObstacle, setPickingForObstacle] = useState<string | null>(null)
   const [pickFlash, setPickFlash] = useState<{ x: number; y: number; color: string } | null>(null)
@@ -101,6 +123,75 @@ function Workshop() {
   const fpsRef = useRef(0)
 
   useEffect(() => { load() }, [load])
+  useEffect(() => { engineRef.current?.setPaused(paused) }, [paused])
+
+  const stepScene = (dir: 1 | -1) => {
+    const st = useSceneStore.getState()
+    const i = st.scenes.findIndex((x) => x.id === st.currentId)
+    const next = st.scenes[(i + dir + st.scenes.length) % st.scenes.length]
+    if (next) st.select(next.id)
+  }
+
+  // Raccourcis du pupitre. Ctrl+K marche partout ; les touches seules, jamais pendant une saisie.
+  useEffect(() => {
+    if (isOutput) return
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement
+      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(el?.tagName) || el?.isContentEditable
+      const mod = e.ctrlKey || e.metaKey
+      const k = e.key.toLowerCase()
+      if (mod && k === 'k') { e.preventDefault(); setCmdOpen((x) => !x); return }
+      if (cmdOpen || outputMode) return
+      if (mod && !typing && (k === 'z' || k === 'y')) {
+        e.preventDefault()
+        const st = useSceneStore.getState()
+        if (k === 'y' || e.shiftKey) st.redo(); else st.undo()
+        return
+      }
+      if (typing || mod || e.altKey) return
+      // Tab ouvre la palette seulement quand rien n'a le focus : la navigation au clavier reste entière.
+      if (e.key === 'Tab' && document.activeElement === document.body) { e.preventDefault(); setCmdOpen(true) }
+      else if (e.key === ' ' && el?.tagName !== 'BUTTON') { e.preventDefault(); setPaused((x) => !x) }
+      else if (k === 'n') flip('net')
+      else if (e.key === '[') flip('left')
+      else if (e.key === ']') flip('right')
+      else if (e.key === 'PageDown') { e.preventDefault(); stepScene(1) }
+      else if (e.key === 'PageUp') { e.preventDefault(); stepScene(-1) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isOutput, cmdOpen, outputMode])
+
+  useCommands('pupitre', () => {
+    const st = useSceneStore.getState()
+    return [
+      { id: 'pause', group: 'Transport', label: paused ? 'Reprendre le moteur' : 'Mettre le moteur en pause', keys: 'Espace', on: paused, run: () => setPaused((x) => !x) },
+      { id: 'undo', group: 'Édition', label: 'Annuler', keys: 'Ctrl Z', run: st.undo },
+      { id: 'redo', group: 'Édition', label: 'Rétablir', keys: 'Ctrl Maj Z', run: st.redo },
+      { id: 'next', group: 'Scène', label: 'Scène suivante', keys: 'Page suiv.', run: () => stepScene(1) },
+      { id: 'prev', group: 'Scène', label: 'Scène précédente', keys: 'Page préc.', run: () => stepScene(-1) },
+      ...st.scenes.map((x) => ({ id: `scene:${x.id}`, group: 'Scène', label: `Ouvrir : ${x.name}`, on: x.id === st.currentId, run: () => st.select(x.id) })),
+      { id: 'net', group: 'Affichage', label: 'Réseau : le trajet du signal', keys: 'N', on: desk.net, run: () => flip('net') },
+      { id: 'left', group: 'Affichage', label: 'Panneau des scènes', keys: '[', on: desk.left, run: () => flip('left') },
+      { id: 'right', group: 'Affichage', label: 'Panneau des réglages', keys: ']', on: desk.right, run: () => flip('right') },
+      { id: 'desk', group: 'Affichage', label: 'Remettre la disposition d\'origine', run: () => setDesk({ left: true, right: true, net: false, lw: null, rw: null }) },
+    ]
+  })
+
+  // Poignées de largeur des panneaux.
+  const grip = (side: 'lw' | 'rw') => (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = e.currentTarget
+    el.setPointerCapture(e.pointerId)
+    const panel = document.querySelector<HTMLElement>(side === 'lw' ? '.left-panel' : '.right-panel')
+    const x0 = e.clientX, w0 = panel?.offsetWidth ?? 280
+    const move = (ev: PointerEvent) => setDesk((d) => ({ ...d, [side]: Math.round(Math.min(560, Math.max(160, w0 + (side === 'lw' ? ev.clientX - x0 : x0 - ev.clientX)))) }))
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up) }
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up)
+  }
+  const deskStyle = {
+    ...(desk.left ? (desk.lw ? { '--lw': `${desk.lw}px` } : {}) : { '--lw': '0px' }),
+    ...(desk.right ? (desk.rw ? { '--rw': `${desk.rw}px` } : {}) : { '--rw': '0px' }),
+  } as React.CSSProperties
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -220,7 +311,7 @@ function Workshop() {
   }
 
   return (
-    <div className={`app ${outputMode ? 'app--output' : ''} ${aiOpen && !outputMode ? 'app--ai' : ''} ${sheet ? `app--sheet-${sheet}` : ''}`}>
+    <div style={deskStyle} className={`app ${outputMode ? 'app--output' : ''} ${aiOpen && !outputMode ? 'app--ai' : ''} ${sheet ? `app--sheet-${sheet}` : ''} ${desk.left ? '' : 'app--no-left'} ${desk.right ? '' : 'app--no-right'}`}>
       <TopBar
         videoRef={videoRef}
         fpsRef={fpsRef}
@@ -247,7 +338,7 @@ function Workshop() {
           <>
             {/* Hide the full-screen mirror when mapping wants to clip AR to zones */}
             <MirrorVisibility mirrorMode={mirrorMode} videoRef={videoRef} />
-            <Stage onEngineReady={(e) => { engineRef.current = e; e.setTransparent(mirrorMode) }} />
+            <Stage onEngineReady={(e) => { engineRef.current = e; e.setTransparent(mirrorMode); e.setPaused(paused) }} />
             {!outputMode && <SilhouetteOverlay stageRef={stageRef} />}
             <PoseOverlay stageRef={stageRef} visible={!outputMode} />
             <HandsOverlay stageRef={stageRef} visible={!outputMode} />
@@ -304,6 +395,15 @@ function Workshop() {
       </div>
       </div>
       <ParamPanel />
+      {!outputMode && desk.net && <NetworkView />}
+      {!outputMode && (
+        <StatusBar engineRef={engineRef} paused={paused} onPause={() => setPaused((x) => !x)}
+          left={desk.left} right={desk.right} net={desk.net}
+          onLeft={() => flip('left')} onRight={() => flip('right')} onNet={() => flip('net')} onCommands={() => setCmdOpen(true)} />
+      )}
+      {!outputMode && desk.left && <div className="pane-grip pane-grip--left" onPointerDown={grip('lw')} onDoubleClick={() => setDesk((d) => ({ ...d, lw: null }))} title="Glisser : largeur du panneau · double-clic : largeur d'origine" />}
+      {!outputMode && desk.right && <div className="pane-grip pane-grip--right" onPointerDown={grip('rw')} onDoubleClick={() => setDesk((d) => ({ ...d, rw: null }))} title="Glisser : largeur du panneau · double-clic : largeur d'origine" />}
+      <CommandPalette open={cmdOpen && !outputMode} onClose={() => setCmdOpen(false)} />
       {!outputMode && aiOpen && <AIChat open={aiOpen} />}
       {!outputMode && <TimelinePanel open={timelineOpen} onClose={() => setTimelineOpen(false)} />}
       {!outputMode && (

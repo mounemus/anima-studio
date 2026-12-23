@@ -262,6 +262,7 @@ export class Engine {
   }
 
   loadScene(s: ArtScene) {
+    if (s.id !== this.currentScene?.id) this.clock = 0
     this.currentScene = s
     this.brokenZones.clear()
     // Un fichier choisi sur le disque ne survit pas au rechargement de la page : la zone retombe alors sur
@@ -487,9 +488,19 @@ export class Engine {
     this.lastRaf = performance.now()
     this.tick()
   }
+  /** Pause du moteur (pupitre) : la dernière image reste, capteurs et interface continuent. */
+  private paused = false
+  setPaused(p: boolean) { this.paused = p; this.lastT = performance.now() }
+  /** Coût de calcul des 120 dernières images, en millisecondes (côté processeur : la carte graphique n'y est pas). */
+  private cost = new Float32Array(120)
+  private costI = 0
+  private clock = 0
   private tick() {
+    if (this.paused) return
     try {
+      const t0 = performance.now()
       this.frame()
+      this.cost[this.costI = (this.costI + 1) % this.cost.length] = performance.now() - t0
       if (this.failures >= RELOAD_AFTER) this.tell('Le rendu a repris.', true)
       this.failures = 0
     } catch (e) {
@@ -509,6 +520,7 @@ export class Engine {
     const now = performance.now()
     const dt = Math.min(0.05, (now - this.lastT) / 1000)
     this.lastT = now
+    this.clock += dt
 
     // stats
     this.stats.frame++
@@ -881,7 +893,10 @@ export class Engine {
     return [minX, minY, maxX, maxY]
   }
 
-  getStats() { return { fps: this.stats.fps, sense: { ...senseBus.hands } } }
+  getStats() {
+    const c = this.renderer.domElement
+    return { fps: this.stats.fps, sense: { ...senseBus.hands }, ms: this.cost[this.costI], cost: this.cost, costAt: this.costI, time: this.clock, paused: this.paused, w: c.width, h: c.height }
+  }
 
   /** Apply timeline-driven patches to the live engine subsystems. Routes by path prefix
    *  so we don't waste cycles re-running expensive pipelines for unrelated keyframes. */

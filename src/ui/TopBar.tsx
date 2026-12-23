@@ -4,7 +4,6 @@ import { AtelierMenu } from './ateliers'
 import { startMood, stopMood, isMoodActive, triggerMoodReflect } from '../engine/MoodEngine'
 import { listDisplays, openOutputWindow, useOutput, setOutputMode, setFormat, FORMATS, type DisplayInfo, type Format } from '../lib/multiDisplay'
 import { startMIDI, stopMIDI } from '../senses/MIDI'
-import { useSceneStore } from '../store/sceneStore'
 import { startHands, stopHands, createCameraStream } from '../senses/Hands'
 import { LeapToggle } from './LeapToggle'
 import { KinectToggle } from '../kinect/KinectStudio'
@@ -15,6 +14,7 @@ import { enterFullscreen, startRecording, stopRecording, screenshot, recordingEl
 import { soundEngine } from '../engine/SoundEngine'
 import { isXRARSupported, startXR, endXR } from '../lib/webxr'
 import { MasterSound } from './MasterSound'
+import { useCommands } from '../lib/commands'
 
 interface Props {
   videoRef: React.RefObject<HTMLVideoElement>
@@ -31,7 +31,6 @@ interface Props {
 }
 
 export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMode, onToggleMirror, mirrorMode, onToggleTimeline, timelineOpen, canvasGetter, stageRef }: Props) {
-  const current = useSceneStore((s) => s.scenes.find((x) => x.id === s.currentId))
   const [handsOn, setHandsOn] = useState(false)
   const [audioOn, setAudioOn] = useState(false)
   const [lightOn, setLightOn] = useState(false)
@@ -69,7 +68,7 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
   const [recOn, setRecOn] = useState(false)
   const [recSecs, setRecSecs] = useState(0)
   const [moodOn, setMoodOn] = useState(isMoodActive())
-  const [fps, setFps] = useState(0)
+  const [, setFps] = useState(0)
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null)
   const [displays, setDisplays] = useState<DisplayInfo[] | null>(null)
   const [showDisplayMenu, setShowDisplayMenu] = useState(false)
@@ -274,7 +273,28 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
     }
   }
 
-  const fpsClass = fps >= 50 ? 'fps-good' : fps >= 30 ? 'fps-mid' : 'fps-bad'
+
+  useCommands('barre', () => [
+    { id: 'cam', group: 'Capteurs', label: 'Caméra : image, mains et corps', on: handsOn, run: toggleHands },
+    { id: 'mic', group: 'Capteurs', label: 'Micro', on: audioOn, run: toggleAudio },
+    { id: 'light', group: 'Capteurs', label: 'Lumière ambiante', on: lightOn, run: toggleLight },
+    { id: 'midi', group: 'Capteurs', label: 'Contrôleur MIDI', on: midiOn, run: toggleMIDI },
+    { id: 'ar', group: 'Capteurs', label: 'Miroir AR : la caméra en fond', on: mirrorMode, run: toggleAR },
+    { id: 'mood', group: 'Scène', label: 'Humeur : l\'IA fait évoluer la scène', on: moodOn, run: toggleMood },
+    { id: 'ai', group: 'Scène', label: 'Compagnon IA', run: onToggleAI },
+    { id: 'timeline', group: 'Scène', label: 'Ligne de temps et images clés', on: timelineOpen, run: onToggleTimeline },
+    { id: 'shot', group: 'Capture', label: 'Capturer une image PNG', run: shot },
+    { id: 'rec', group: 'Capture', label: recOn ? 'Arrêter l\'enregistrement vidéo' : 'Enregistrer une vidéo', on: recOn, run: toggleRec },
+    { id: 'out-here', group: 'Sortie', label: 'Image seule, ici (plein écran)', keys: 'F', run: onToggleOutput },
+    { id: 'out-fs', group: 'Sortie', label: 'Plein écran avec les poignées', run: toggleFs },
+    { id: 'out-win', group: 'Sortie', label: 'Nouvelle fenêtre de sortie (projecteur)', run: () => sendOutputTo({ id: 'fenetre', label: 'une nouvelle fenêtre', width: 1280, height: 720, left: 80, top: 80, isPrimary: true, isInternal: true }) },
+    ...(out ? [
+      { id: 'out-black', group: 'Sortie', label: 'Projecteur au noir', keys: 'B', on: outMode === 'black', run: () => setOutputMode(outMode === 'black' ? 'live' : 'black') },
+      { id: 'out-freeze', group: 'Sortie', label: 'Geler l\'image du projecteur', keys: 'G', on: outMode === 'freeze', run: () => setOutputMode(outMode === 'freeze' ? 'live' : 'freeze') },
+      { id: 'out-close', group: 'Sortie', label: 'Fermer la fenêtre du projecteur', run: () => setOutputMode('close') },
+    ] : []),
+    ...(Object.keys(FORMATS) as Format[]).map((f) => ({ id: `fmt:${f}`, group: 'Sortie', label: `Format de la scène : ${f === 'auto' ? 'automatique' : f}`, on: format === f, run: () => setFormat(f) })),
+  ])
 
   return (
     <>
@@ -326,13 +346,6 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
         </div>
 
         <div className="spacer" />
-
-        <span className="stats">
-          <span className={fpsClass}>{fps} fps</span>
-          {' · '}
-          {current?.organism.kind ?? '—'}
-          {current?.organism.values && 'count' in current.organism.values ? ` · ${(current.organism.values as any).count} agents` : ''}
-        </span>
 
         {/* Ce qui accompagne la scène : son, IA, animation */}
         <div className="topbar-tools" role="group" aria-label="Scène">

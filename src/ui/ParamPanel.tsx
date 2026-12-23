@@ -13,6 +13,7 @@ import { SHAPE_TEMPLATES } from '../lib/shapeTemplates'
 import { MidiMonitor } from './MidiMonitor'
 import { VirtualMidi } from './VirtualMidi'
 import { oscEngine } from '../engine/OscEngine'
+import { useCommands, openTab, type PanelTab } from '../lib/commands'
 
 function hsvToCss(h: number, s: number, v: number): string {
   // HSV → HSL: l = v - vs/2, s_hsl = (v - l) / min(l, 1 - l)
@@ -32,19 +33,47 @@ interface SliderProps {
   format?: (v: number) => string
 }
 
+/** Réglage sur une ligne, à la façon d'un pupitre : libellé, curseur, valeur.
+ *  La valeur se tire à la souris (Maj : dix fois plus fin, Ctrl : dix fois plus gros) et se tape au double-clic. */
 function Slider({ label, value, min, max, step = 0.01, onChange, format }: SliderProps) {
+  const [typing, setTyping] = useState<string | null>(null)
+  const drag = useRef<{ x: number; v: number } | null>(null)
+  const clamp = (x: number) => Math.min(max, Math.max(min, x))
+  const snap = (x: number) => parseFloat((Math.round(clamp(x) / step) * step).toFixed(6))
+  const commit = () => {
+    const x = parseFloat((typing ?? '').replace(',', '.'))
+    if (Number.isFinite(x)) onChange(clamp(x))
+    setTyping(null)
+  }
   return (
-    <div className="field">
-      <label>{label}</label>
-      <span className="val">{(format ?? ((v: number) => v.toFixed(2)))(value)}</span>
+    <div className="field field--row">
+      <label title={label}>{label}</label>
       <input
         type="range"
         min={min}
         max={max}
         step={step}
         value={value}
+        aria-label={label}
         onChange={(e) => onChange(parseFloat(e.target.value))}
       />
+      {typing !== null ? (
+        <input className="val-edit" autoFocus value={typing} inputMode="decimal" aria-label={`${label} : valeur`}
+          onFocus={(e) => e.target.select()}
+          onChange={(e) => setTyping(e.target.value)} onBlur={commit}
+          onKeyDown={(e) => { if (e.key === 'Enter') commit(); else if (e.key === 'Escape') setTyping(null) }} />
+      ) : (
+        <span className="val" title="Glisser pour régler (Maj : fin, Ctrl : gros) · double-clic pour taper la valeur"
+          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, v: value } }}
+          onPointerMove={(e) => {
+            const d = drag.current
+            if (!d || Math.abs(e.clientX - d.x) < 3) return
+            onChange(snap(d.v + (e.clientX - d.x) * step * (e.shiftKey ? 0.1 : e.ctrlKey ? 10 : 1)))
+          }}
+          onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }}
+          onDoubleClick={() => setTyping(String(value))}
+        >{(format ?? ((v: number) => v.toFixed(2)))(value)}</span>
+      )}
     </div>
   )
 }
@@ -79,7 +108,30 @@ export function ParamPanel() {
   const updatePalette = useSceneStore((s) => s.updatePalette)
   const rename = useSceneStore((s) => s.rename)
   const setNotes = useSceneStore((s) => s.setNotes)
-  const [tab, setTab] = useState<'organism' | 'visual' | 'senses' | 'obstacles' | 'mapping' | 'notes'>('organism')
+  const [tab, setTab] = useState<PanelTab>('organism')
+  useEffect(() => {
+    const on = (e: Event) => setTab((e as CustomEvent<PanelTab>).detail)
+    window.addEventListener('anima:open-tab', on)
+    return () => window.removeEventListener('anima:open-tab', on)
+  }, [])
+  useCommands('reglages', () => {
+    const st = useSceneStore.getState()
+    const sc = st.current()
+    const tabs: [PanelTab, string][] = [['organism', 'Vie'], ['visual', 'Image'], ['senses', 'Capteurs'], ['obstacles', 'Obstacles'], ['mapping', 'Projection'], ['notes', 'Notes']]
+    const mires: [TestPattern, string][] = [['none', 'aucune'], ['grid', 'grille'], ['crosshair', 'croix'], ['colorbars', 'barres de couleur'], ['gradient', 'dégradé'], ['white', 'blanc'], ['black', 'noir']]
+    const mods = ['vortex', 'gravityWell', 'colorCycle', 'pulseGate', 'magneticBands', 'zoneWalls'] as const
+    return [
+      ...tabs.map(([t, name]) => ({ id: `tab:${t}`, group: 'Réglages', label: `Onglet ${name}`, on: tab === t, run: () => openTab(t) })),
+      { id: 'map-on', group: 'Projection', label: 'Zones de projection', on: !!sc?.mapping.enabled, run: () => { st.updateMapping({ enabled: !sc?.mapping.enabled }); openTab('mapping') } },
+      { id: 'zone-quad', group: 'Projection', label: 'Ajouter une zone à quatre coins', run: () => { st.addMappingShape('quad'); openTab('mapping') } },
+      { id: 'zone-poly', group: 'Projection', label: 'Ajouter une zone polygone', run: () => { st.addMappingShape('polygon'); openTab('mapping') } },
+      ...mires.map(([m, name]) => ({ id: `mire:${m}`, group: 'Projection', label: `Mire : ${name}`, on: (sc?.mapping.testPattern ?? 'none') === m, run: () => st.setTestPattern(m) })),
+      { id: 'obst-circle', group: 'Obstacles', label: 'Ajouter un obstacle rond', run: () => { st.addObstacle('circle'); openTab('obstacles') } },
+      { id: 'obst-hand', group: 'Obstacles', label: 'Ajouter un obstacle main', run: () => { st.addObstacle('hand'); openTab('obstacles') } },
+      { id: 'obst-body', group: 'Obstacles', label: 'Ajouter un obstacle silhouette', run: () => { st.addObstacle('silhouette'); openTab('obstacles') } },
+      ...mods.map((m) => ({ id: `mod:${m}`, group: 'Vie', label: `Ajouter le modificateur ${m}`, run: () => { st.addModifier(m); openTab('organism') } })),
+    ]
+  })
 
   if (!current) return <div className="right-panel"><div className="ai-empty">Aucune scène sélectionnée</div></div>
 

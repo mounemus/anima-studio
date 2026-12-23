@@ -3,6 +3,7 @@ import { useSceneStore } from '../store/sceneStore'
 import { exportSceneJSON, importSceneJSON } from '../lib/persistence'
 import { defaultMapping, type Scene } from '../types/scene'
 import { useRef } from 'react'
+import { useCommands } from '../lib/commands'
 
 export function SceneList() {
   const scenes = useSceneStore((s) => s.scenes)
@@ -55,6 +56,13 @@ export function SceneList() {
     e.target.value = ''
   }
 
+  useCommands('scenes', () => [
+    { id: 'scene-new', group: 'Scène', label: 'Nouvelle scène', run: createNew },
+    { id: 'scene-dup', group: 'Scène', label: 'Dupliquer la scène', run: () => { if (currentId) void duplicate(currentId) } },
+    { id: 'scene-export', group: 'Scène', label: 'Exporter la scène (JSON)', run: () => { if (current) exportSceneJSON(current) } },
+    { id: 'scene-import', group: 'Scène', label: 'Importer une scène (JSON)', run: () => fileRef.current?.click() },
+  ])
+
   return (
     <div className="left-panel">
       <h3>Scènes</h3>
@@ -67,9 +75,11 @@ export function SceneList() {
           return (
             <div
               key={s.id}
+              title={s.organism.kind}
               className={`scene-item ${s.id === currentId ? 'active' : ''}`}
               onClick={() => select(s.id)}
             >
+              <span className="scene-num">{scenes.indexOf(s) + 1}</span>
               <span className="scene-color-swatch" style={{ background: gradient }} />
               <span className="scene-name">{s.name}</span>
               <span className="kind">{s.organism.kind}</span>

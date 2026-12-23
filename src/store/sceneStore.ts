@@ -50,7 +50,21 @@ interface SceneStoreState {
   setOrganismMask: (patch: Partial<{ mode: 'all' | 'body' | 'background'; feather: number }> | null) => void
 
   persistCurrent: () => Promise<void>
+
+  /** Annuler / rétablir les réglages d'une scène (pas sa création ni sa suppression). */
+  undoDepth: number
+  redoDepth: number
+  undo: () => void
+  redo: () => void
 }
+
+// Historique : l'état d'une scène AVANT chaque geste. Un geste = des changements à moins de 500 ms l'un de l'autre
+// (un curseur qu'on tire ne fait qu'une étape).
+const past: Scene[] = []
+const future: Scene[] = []
+let lastEdit = 0
+let replaying = false
+const HISTORY = 100
 
 /** Dans la fenêtre de sortie : demande sa scène à la fenêtre de travail (posé plus bas, sans effet ailleurs). */
 let askLive = () => {}
@@ -475,7 +489,43 @@ export const useSceneStore = create<SceneStoreState>((set, get) => ({
     const s = get().current()
     if (s) await saveScene(s)
   },
+
+  undoDepth: 0,
+  redoDepth: 0,
+  undo: () => step(past, future),
+  redo: () => step(future, past),
 }))
+
+/** Remet la scène du dessus de `from` à sa place et range celle qu'elle remplace dans `to`. */
+function step(from: Scene[], to: Scene[]) {
+  const st = useSceneStore.getState()
+  let back = from.pop()
+  while (back && !st.scenes.some((x) => x.id === back!.id)) back = from.pop()   // scène supprimée depuis
+  if (!back) { useSceneStore.setState({ undoDepth: past.length, redoDepth: future.length }); return }
+  const id = back.id
+  flushPersist()
+  to.push(st.scenes.find((x) => x.id === id)!)
+  replaying = true
+  useSceneStore.setState({ scenes: st.scenes.map((x) => (x.id === id ? { ...back!, updatedAt: Date.now() } : x)), currentId: id, undoDepth: past.length, redoDepth: future.length })
+  replaying = false
+  lastEdit = 0
+  void useSceneStore.getState().persistCurrent()
+}
+
+useSceneStore.subscribe((st, prev) => {
+  if (replaying || st.scenes === prev.scenes || st.currentId !== prev.currentId) return
+  const before = prev.scenes.find((x) => x.id === prev.currentId)
+  const after = st.scenes.find((x) => x.id === st.currentId)
+  if (!before || !after || before === after || st.scenes.length !== prev.scenes.length) return
+  const now = Date.now()
+  if (now - lastEdit > 500 || past[past.length - 1]?.id !== before.id) {
+    past.push(before)
+    if (past.length > HISTORY) past.shift()
+  }
+  lastEdit = now
+  future.length = 0
+  if (st.undoDepth !== past.length || st.redoDepth) useSceneStore.setState({ undoDepth: past.length, redoDepth: 0 })
+})
 
 // Surface storage write failures (quota full / private mode) into dbError so
 // the user is warned their change wasn't saved instead of losing it silently.
