@@ -11,6 +11,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { skeleton, inkOf, type Trait } from './strokes'
 import { SOURCES, type Source } from './motifs'
+import { RELIEFS, lireImage, type ModeRelief } from './relief'
 import { BELIERES, BIJOUX, CADRES, COMPOS, COUTS0, DEFAUTS, FERMOIRS, FINIS, FONDS, MAIN0, METAUX, PONTS, SECTIONS, SERTIS, SUPPORTS, TRESSES, calame, masse, parseProjet, planifier, prix, sanitise, tailles, type Couts, type Main, type Params, type Plan, type Projet, type Touche } from './model'
 import { GEMMES, TAILLES, carats, gemMesh } from './gems'
 import type { Built } from './solid'
@@ -342,7 +343,7 @@ export function JewelStudio() {
   useEffect(() => { let vivant = true; if (!p.gravure.trim()) { setGrave([]); return } chargerPolice(p.police).then(() => { if (vivant) setGrave(ecrire(p.gravure, p.police, 0)) }); return () => { vivant = false } }, [p.gravure, p.police])
 
   const plan = useMemo(() => { try { return planifier(pr, src, grave) } catch (e) { console.error(e); return planifier({ p: DEFAUTS, m: MAIN0 }, [], []) } }, [pr, src, grave])
-  const nomPiece = m.source ? m.source.nom : p.source === 'texte' ? p.texte : SOURCES[p.source]
+  const nomPiece = m.source ? m.source.nom : p.source === 'texte' ? p.texte : p.source === 'image' && m.relief ? m.relief.nom : SOURCES[p.source]
   const elements = useMemo(() => [...new Set((m.source?.traits ?? src).map((t) => t.el))].sort((a, b) => a - b), [src, m.source])
 
   // ── le métal ──
@@ -415,6 +416,19 @@ export function JewelStudio() {
   const ed = sel !== null ? (m.edits[sel] ?? { dx: 0, dy: 0, rot: 0, s: 1 }) : null
 
   // ── import, export ──
+  // ── image → bas-relief : l'image reste en mémoire pour refaire le relief quand un réglage change ──
+  const imgRef = useRef<File | null>(null)
+  const [rel, setRel] = useState<{ mode: ModeRelief; seuil: number; lisse: number; inverse: boolean; busy: boolean }>({ mode: 'ia', seuil: 0.3, lisse: 0.3, inverse: false, busy: false })
+  const relever = (f: File | null, o = rel) => {
+    if (!f) return
+    imgRef.current = f; setRel({ ...o, busy: true }); setNote(o.mode === 'ia' ? 'Lecture de l’image… (le modèle de profondeur, 27 à 50 Mo, est téléchargé la première fois)' : 'Lecture de l’image…')
+    lireImage(f, f.name, o.mode, o).then((r) => {
+      if (!r) { setNote('Sujet introuvable : il faut un sujet net sur un fond uni (ou une image détourée). Régler le seuil de détourage, ou recadrer l’image.'); return }
+      changer({ p: sanitise({ source: 'image', ...(rond ? { bijou: 'pendentif' } : {}) }, p), m: { ...m, relief: r.relief, source: null, edits: {}, inverses: [] } })
+      setNote(`« ${f.name} » : silhouette de ${r.relief.w} × ${r.relief.h} cases, ${r.note}.`)
+    }).catch((e) => setNote(`Image illisible : ${String(e?.message ?? e).slice(0, 120)}`)).finally(() => setRel((x) => ({ ...x, busy: false })))
+  }
+  const regler = (o: Partial<typeof rel>) => { const n = { ...rel, ...o }; setRel(n); if (imgRef.current) relever(imgRef.current, n) }
   const importer = (f: File | undefined) => {
     if (!f) return
     if (/\.(nur|json)$/i.test(f.name)) { f.text().then((t) => { const q = parseProjet(JSON.parse(t)); if (q) { changer(q); setNote(`Projet « ${f.name} » ouvert.`) } else setNote('Ce fichier n’est pas un projet UbJewel (.nur).') }).catch(() => setNote('Fichier illisible.')); return }
@@ -514,11 +528,21 @@ export function JewelStudio() {
   const polices: [string, string][] = [...POLICES.map((f) => [f.css, f.nom] as [string, string]), ...(POLICES.some((f) => f.css === p.police) ? [] : [[p.police, `${p.police} (ordinateur ou importée)`] as [string, string]])]
   const texteEtStyle = <>
     <Choix label="Dessin de départ" value={p.source} options={SOURCES} onChange={(v: Source) => set(v === 'texte' ? { source: v } : { source: v, points: false, ...(p.source === 'texte' ? { tresse: v === 'spirales' || v === 'ondes' ? 'tresse' : 'fusion', contraste: 1, comp: 'ligne' } : {}) })} />
-    {p.source !== 'texte' && !m.source && <>
+    {p.source !== 'texte' && p.source !== 'image' && !m.source && <>
       <div style={{ display: 'flex', gap: 6, alignItems: 'flex-end' }}><div style={{ flex: 1 }}><Curseur label="Graine (un tirage par valeur)" value={p.graine} min={0} max={9999} onChange={(v) => set({ graine: v })} /></div><button style={{ ...mini, marginBottom: 6 }} title="Autre tirage" onClick={() => set({ graine: Math.floor(Math.random() * 10000) })}>🎲</button></div>
       <Curseur label="Densité du motif" value={p.densite} min={0} max={1} step={0.01} onChange={(v) => set({ densite: v })} />
       <Curseur label={p.source === 'spirales' ? 'Enroulement' : p.source === 'ondes' ? 'Amplitude des lobes' : 'Désordre'} value={p.desordre} min={0} max={1} step={0.01} onChange={(v) => set({ desordre: v })} />
       <p style={petit}>Motif calculé à partir de la graine : même graine, même pièce. Largeur des brins, épaisseur, cadre, pierres et monture se règlent comme pour une écriture.</p>
+    </>}
+    {p.source === 'image' && <>
+      <label style={{ ...btn, marginTop: 6, background: OR, color: OBS, fontWeight: 700, opacity: rel.busy ? 0.6 : 1 }} title="Photo d’un ornement, dessin, logo : PNG, JPEG ou WebP, sujet net sur fond uni">{rel.busy ? 'Lecture…' : m.relief ? `🖼 Changer d’image (${m.relief.nom.slice(0, 22)})` : '🖼 Importer une image'}<input type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => { relever(e.target.files?.[0] ?? null); e.target.value = '' }} /></label>
+      <Choix label="Relief tiré de" value={rel.mode} options={RELIEFS} onChange={(v: ModeRelief) => regler({ mode: v })} />
+      <Curseur label="Seuil de détourage (fond uni)" value={rel.seuil} min={0} max={1} step={0.01} onChange={(v) => regler({ seuil: v })} />
+      <Curseur label="Lissage du relief" value={rel.lisse} min={0} max={1} step={0.01} onChange={(v) => regler({ lisse: v })} />
+      <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center', margin: '4px 0' }}><input type="checkbox" checked={rel.inverse} onChange={(e) => regler({ inverse: e.target.checked })} />Inverser le relief (creux ↔ bosses)</label>
+      <Curseur label="Hauteur du relief" value={p.relief} min={0} max={8} step={0.1} unit=" mm" onChange={(v) => set({ relief: v })} />
+      <Curseur label="Arrondi du bord" value={p.reliefBord} min={0} max={3} step={0.05} unit=" mm" onChange={(v) => set({ reliefBord: v })} />
+      <p style={petit}>{!imgRef.current && m.relief ? 'Pour changer détourage, lissage ou source du relief, réimporter l’image (elle n’est pas gardée dans le projet). ' : ''}Le dos est plat ; son épaisseur est celle de l’onglet Volume. La profondeur par IA est une estimation calculée sur cet appareil : l’image n’est envoyée nulle part.</p>
     </>}
     {p.source === 'texte' && <>
     <label style={{ fontSize: 11, color: GRIS, display: 'block' }}>Texte (arabe, ou tout autre alphabet)

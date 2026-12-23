@@ -8,6 +8,7 @@ import { alternate, bounds, compose, crossings, editElements, relax, resample, t
 import { CULASSE, GEMMES, TAILLES, outline, type Taille } from './gems'
 import { girih, TILINGS, classicAngle } from '../islamic/girih'
 import { motif, RESEAUX, SOURCES, type Source } from './motifs'
+import { grille, type Relief } from './relief'
 
 export const BIJOUX = { pendentif: 'Pendentif', collier: 'Collier', boucles: "Boucles d'oreilles", bague: 'Bague', bracelet: 'Bracelet', cles: 'Porte-clés', broche: 'Broche', manchettes: 'Boutons de manchette', peigne: 'Peigne à cheveux' } as const
 export type Bijou = keyof typeof BIJOUX
@@ -33,7 +34,7 @@ export const METAUX: Record<string, { nom: string; densite: number; couleur: str
 export const FINIS = { poli: 'Poli miroir', satine: 'Satiné', brosse: 'Brossé', sable: 'Sablé' } as const
 
 export interface Params {
-  source: Source; graine: number; densite: number; desordre: number
+  source: Source; graine: number; densite: number; desordre: number; relief: number; reliefBord: number
   texte: string; police: string; graisse: number; comp: Compo; n: number; chev: number; arc: number; etire: number
   taille: number; largeur: number; contraste: number; epaisseur: number; modele: number; section: Section; plancher: number; torsion: number; galbe: number; adouci: number
   tresse: keyof typeof TRESSES; leve: number; trans: number; pont: keyof typeof PONTS; pontD: number
@@ -44,7 +45,7 @@ export interface Params {
   metal: string; metal2: string; fini: keyof typeof FINIS; fermoir: keyof typeof FERMOIRS
 }
 export const DEFAUTS: Params = {
-  source: 'texte', graine: 7, densite: 0.45, desordre: 0.3,
+  source: 'texte', graine: 7, densite: 0.45, desordre: 0.3, relief: 2.2, reliefBord: 0.8,
   texte: 'نور', police: 'Amiri', graisse: 0, comp: 'ligne', n: 6, chev: 0.25, arc: 150, etire: 1,
   taille: 34, largeur: 1, contraste: 1, epaisseur: 1.8, modele: 0.35, section: 'bombe', plancher: 0.9, torsion: 0, galbe: 0, adouci: 0.35,
   tresse: 'tresse', leve: 0.8, trans: 3, pont: 'organique', pontD: 1,
@@ -55,7 +56,7 @@ export const DEFAUTS: Params = {
   metal: 'or18', metal2: '', fini: 'poli', fermoir: 'aucun',
 }
 const NUM: Partial<Record<keyof Params, [number, number]>> = {
-  graine: [0, 9999], densite: [0, 1], desordre: [0, 1], graisse: [0, 0.06], n: [1, 16], chev: [0, 0.9], arc: [30, 330], etire: [0.5, 2], taille: [8, 120], largeur: [0.4, 2], contraste: [0, 1.6], epaisseur: [0.6, 6], modele: [0, 1], plancher: [0.4, 2], torsion: [-90, 90], galbe: [0, 8], adouci: [0, 1],
+  graine: [0, 9999], densite: [0, 1], desordre: [0, 1], relief: [0, 8], reliefBord: [0, 3], graisse: [0, 0.06], n: [1, 16], chev: [0, 0.9], arc: [30, 330], etire: [0.5, 2], taille: [8, 120], largeur: [0.4, 2], contraste: [0, 1.6], epaisseur: [0.6, 6], modele: [0, 1], plancher: [0.4, 2], torsion: [-90, 90], galbe: [0, 8], adouci: [0, 1],
   leve: [0, 3], trans: [1, 10], pontD: [0.5, 3], cadreL: [0.8, 5], cadreRatio: [0.5, 2], remplissage: [0.5, 1.15], fondE: [0.5, 3], module: [3, 30], bande: [0.5, 3], belD: [1.2, 12], belF: [0.7, 3], belX: [-1, 1],
   doigt: [12, 26], poignet: [120, 240], ovale: [0.7, 1], corpsL: [2, 40], corpsE: [0.8, 5], couvre: [30, 340], repet: [1, 12], ouverture: [0, 60], pierreD: [0, 12], paves: [0, 40], paveD: [0.8, 4],
 }
@@ -81,7 +82,7 @@ export function sanitise(raw: unknown, d: Params = DEFAUTS): Params {
 
 export type Touche = { op: 'gonfler' | 'pincer' | 'aplatir' | 'tordre' | 'soulever' | 'tirer'; x: number; y: number; r: number; f: number; dx?: number; dy?: number }
 /** Ce que la main ajoute aux réglages : tout reste modifiable et annulable. */
-export interface Main { edits: Record<number, Edit>; inverses: number[]; libres: Trait[]; touches: Touche[]; pierres: { x: number; y: number }[]; source: { nom: string; traits: Trait[] } | null }
+export interface Main { edits: Record<number, Edit>; inverses: number[]; libres: Trait[]; touches: Touche[]; pierres: { x: number; y: number }[]; source: { nom: string; traits: Trait[] } | null; relief?: Relief | null }
 export const MAIN0: Main = { edits: {}, inverses: [], libres: [], touches: [], pierres: [], source: null }
 export interface Projet { p: Params; m: Main }
 
@@ -102,7 +103,8 @@ export function parseProjet(raw: unknown): Projet | null {
     edits, inverses: (Array.isArray(m.inverses) ? m.inverses : []).filter((i): i is number => Number.isInteger(i) && i >= 0).slice(0, 500), libres: traits(m.libres),
     touches: (Array.isArray(m.touches) ? m.touches : []).slice(0, 200).map(obj).filter((t) => ops.includes(t.op as string)).map((t) => ({ op: t.op as Touche['op'], x: num(t.x, -300, 300), y: num(t.y, -300, 300), r: num(t.r, 0.5, 60, 4), f: num(t.f, -3, 3), dx: num(t.dx, -60, 60), dy: num(t.dy, -60, 60) })),
     pierres: (Array.isArray(m.pierres) ? m.pierres : []).slice(0, 100).map(obj).map((q) => ({ x: num(q.x, -400, 400), y: num(q.y, -100, 100) })),
-    source: src.traits ? { nom: String(src.nom ?? 'dessin').slice(0, 80), traits: traits(src.traits) } : null } }
+    source: src.traits ? { nom: String(src.nom ?? 'dessin').slice(0, 80), traits: traits(src.traits) } : null,
+    relief: (() => { const r = obj(m.relief), w = num(r.w, 0, 512), h = num(r.h, 0, 512); return Number.isInteger(w) && Number.isInteger(h) && w >= 4 && h >= 4 && typeof r.d === 'string' && r.d.length < 4e5 && /^[A-Za-z0-9+/=]+$/.test(r.d) ? { nom: String(r.nom ?? 'image').slice(0, 80), w, h, d: r.d } : null })() } }
 }
 
 // ───────────── plan de pièce ─────────────
@@ -115,7 +117,9 @@ export interface OpPlaque { k: 'plaque'; g: number; own: 1; a: number; b: number
 export interface OpSiege { k: 'siege'; g: number; own: 2; o: V3; ax: V3; ay: V3; az: V3; d: number; c: number[]; serti: keyof typeof SERTIS; jeu: number; paroi: number; bas: number; pas?: number }
 /** Charnière : charnons alternés autour d'un axe (ay), fente entre les deux moitiés, logement de goupille. */
 export interface OpCharniere { k: 'charniere'; g: number; own: 1; o: V3; ax: V3; ay: V3; az: V3; H: number; rc: number; pin: number; gap: number; n: number }
-export type Op = OpTrait | OpFil | OpBande | OpPlaque | OpSiege | OpCharniere
+/** Bas-relief : grille d'octets centrée sur l'origine (0 : vide ; 1 à 255 : hauteur), `px` mm par case. */
+export interface OpRelief { k: 'relief'; g: number; own: 1; w: number; h: number; d: Uint8Array; px: number; haut: number; base: number; bord: number }
+export type Op = OpTrait | OpFil | OpBande | OpPlaque | OpSiege | OpCharniere | OpRelief
 export type V3 = [number, number, number]
 /** Surface porteuse. `rond` : ellipse intérieure de demi-axes a (largeur) et b (profondeur), périmètre C. */
 export interface Surf { rond: boolean; a: number; b: number; C: number; galbe: number; R: number }
@@ -286,6 +290,19 @@ export function planifier(pr: Projet, texte: Trait[], grave: Trait[] = []): Plan
     if (posees < p.paves) alertes.push(`${posees} pierres posées sur ${p.paves} : la place manque pour les autres.`)
   }
 
+  // Bas-relief d'après une image : une seule pièce pleine, à plat.
+  if (p.source === 'image' && m.relief) {
+    if (rond) alertes.push('Le bas-relief d’après image se monte à plat (pendentif, broche, boucles, boutons de manchette) : choisir un de ces bijoux.')
+    else {
+      const R = m.relief, d = grille(R), pas2 = Math.max(1, Math.round(Math.max(R.w, R.h) / 48))
+      let px = p.taille / Math.max(R.w, R.h)
+      if (cadre) { let mx = 0; for (let y = 0; y < R.h; y += pas2) for (let x = 0; x < R.w; x += pas2) if (d[y * R.w + x]) mx = Math.max(mx, norm(x - R.w / 2, R.h / 2 - y, cadre.a, cadre.b, cadre.e)); px = mx ? p.remplissage / mx : px }
+      ops.push({ k: 'relief', g: g++, own: 1, w: R.w, h: R.h, d, px, haut: p.relief, base: p.epaisseur, bord: p.reliefBord })
+      const pts: number[] = []
+      for (let y = 0; y < R.h; y += pas2) for (let x = 0; x < R.w; x += pas2) if (d[y * R.w + x]) pts.push((x + 0.5 - R.w / 2) * px, (R.h / 2 - y - 0.5) * px, 0, pas2 * px * 0.6, p.epaisseur / 2)
+      if (pts.length) items.push({ pts, soude: false, fort: true })
+    }
+  }
   // 6. Supports : cadre, fond, corps de bague
   const hl = p.epaisseur / 2
   if (!rond) {

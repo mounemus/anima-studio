@@ -4,6 +4,7 @@ import { DEFAUTS, planifier, sanitise, parseProjet, MAIN0, masse, prix, COUTS0, 
 import { build, maille, section } from './solid'
 import { outline, gemMesh, carats, TAILLES, type Taille } from './gems'
 import { motif } from './motifs'
+import { silhouette, faireRelief, emballer } from './relief'
 
 /** Image d'essai : des traits épais (capsules) et des disques. */
 function ink(w: number, h: number, caps: [number, number, number, number, number][], discs: [number, number, number][] = []) {
@@ -267,5 +268,28 @@ describe('motifs génératifs et accessoires', () => {
       expect(plan.copies).toBe(bijou === 'manchettes' ? 2 : 1)
       expect(build(plan, 0.35, 0).stats.pieces).toBe(1)
     }
+  }, 60000)
+})
+
+describe('bas-relief d’après image', () => {
+  // Un disque clair sur fond sombre, plus clair au centre : la silhouette, puis un dôme.
+  const w = 96, h = 80, px = new Uint8ClampedArray(w * h * 4)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const r = Math.hypot(x - 48, y - 40), i = (y * w + x) * 4, v = r < 30 ? 255 - r * 5 : 12; px[i] = px[i + 1] = px[i + 2] = v; px[i + 3] = 255 }
+  px.fill(12, (40 * w + 46) * 4, (40 * w + 49) * 4); for (let x = 46; x < 49; x++) px[(40 * w + x) * 4 + 3] = 255   // un reflet sombre au centre : rebouché
+  const on = silhouette(px, w, h, 0.3), lum = Float32Array.from({ length: w * h }, (_, i) => px[i * 4] / 255), r = faireRelief(on, lum, w, h, { seuil: 0.3, lisse: 0.3, inverse: false })!
+  it('silhouette recadrée, trous rebouchés, hauteurs étalées', () => {
+    expect([r.w, r.h]).toEqual([59, 59])
+    expect(r.g[29 * 59 + 29]).toBeGreaterThan(150)
+    expect(r.g[0]).toBe(0)
+    expect(faireRelief(new Uint8Array(w * h), null, w, h, { seuil: 0.3, lisse: 0, inverse: false })).toBeNull()
+  })
+  it('pendentif en relief : une pièce, haute du dos plus le relief, bélière posée', () => {
+    const m = { ...MAIN0, relief: emballer('disque', r) }, plan = planifier({ p: sanitise({ source: 'image', taille: 30, epaisseur: 1.2, relief: 2, reliefBord: 0.6 }), m }, []), b = build(plan, 0.3, 0)
+    expect(b.stats.pieces).toBe(1)
+    expect(plan.bel.length).toBe(1)
+    let z1 = -9; for (let i = 2; i < b.pos.length; i += 3) z1 = Math.max(z1, b.pos[i])
+    expect(z1).toBeGreaterThan(2.0); expect(z1).toBeLessThan(2.75)
+    expect(parseProjet(JSON.parse(JSON.stringify({ format: 'nur', p: DEFAUTS, m })))!.m.relief!.w).toBe(59)
+    expect(parseProjet({ format: 'nur', p: DEFAUTS, m: { relief: { w: 9999, h: 4, d: '<x>' } } })!.m.relief).toBeNull()
   }, 60000)
 })

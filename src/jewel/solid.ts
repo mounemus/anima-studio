@@ -6,7 +6,8 @@
  * Mesures faites sur le résultat : volume, pièces séparées, épaisseur traversée en chaque point.
  */
 import { EDGE_TABLE, TRI_TABLE, EDGE_CORNER, CORNER } from '../morpho/marching'
-import { place, ell, CULASSE, type Plan, type Op, type OpTrait, type OpSiege, type OpCharniere, type Section, type Surf, type V3 } from './model'
+import { distanceMap } from './strokes'
+import { place, ell, CULASSE, type Plan, type Op, type OpTrait, type OpSiege, type OpCharniere, type OpRelief, type Section, type Surf, type V3 } from './model'
 
 export interface Stats { volume: number; parts: [number, number, number]; pieces: number; tris: number; box: [number, number, number]; voxel: number; ms: number; mince: number; sousSeuil: number; fermes: boolean }
 export interface Built { pos: Float32Array; nrm: Float32Array; idx: Uint32Array; own: Uint8Array; ep: Float32Array; piece: Uint8Array; stats: Stats }
@@ -94,6 +95,7 @@ function boite(plan: Plan, pad: number): number[] {
     else if (o.k === 'bande') { const t = bande(S, o.H, o.E, o.demi); for (let i = 0; i < t.p.length; i += 6) add(place(S, t.p[i], t.p[i + 1], t.p[i + 2]).o, Math.max(o.H / 2, o.E)) }
     else if (o.k === 'plaque') { add([-o.a, -o.b, o.z - S.galbe], o.h); add([o.a, o.b, o.z], o.h) }
     else if (o.k === 'charniere') add(o.o, o.H / 2 + o.rc + 1)
+    else if (o.k === 'relief') { add([-(o.w * o.px) / 2, -(o.h * o.px) / 2, -o.base / 2], 0); add([(o.w * o.px) / 2, (o.h * o.px) / 2, o.base / 2 + o.haut], 0) }
     else add(o.o, o.d * 0.9 + o.paroi + o.bas * 0.5)
   }
   if (b[0] === Infinity) return [-1, -1, -1, 1, 1, 1]
@@ -197,6 +199,24 @@ export function build(plan: Plan, voxel: number, seuil = 0.8, progress?: (t: num
     if (b >= 1 && b <= o.n - 1) cav = Math.min(cav, Math.max(Math.abs(t - b) * (o.H / o.n) - gp / 2, rho - o.rc - gp))
     if (-cav > main[q]) main[q] = -cav
   }) }
+  /** Bas-relief : la silhouette (distance signée dans le plan), un dos plat, un dessus qui suit la carte de hauteurs. */
+  const relief = (o: OpRelief) => {
+    const W = o.w + 4, H = o.h + 4, on = new Uint8Array(W * H), off = new Uint8Array(W * H), z = new Float32Array(W * H)
+    for (let y = 0; y < o.h; y++) for (let x = 0; x < o.w; x++) { const v = o.d[y * o.w + x], i = (y + 2) * W + x + 2; if (v) { on[i] = 1; z[i] = (v - 1) / 254 } }
+    for (let i = 0; i < on.length; i++) off[i] = on[i] ? 0 : 1
+    const din = distanceMap(on, W, H), dout = distanceMap(off, W, H), sd = new Float32Array(W * H)
+    for (let i = 0; i < sd.length; i++) sd[i] = (on[i] ? 0.5 - din[i] : dout[i] - 0.5) * o.px
+    // Deux passes de flou sur la distance : le contour d'une grille de cases cesse d'être en marches d'escalier.
+    for (let tour = 0; tour < 2; tour++) { const c = sd.slice(); for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; sd[i] = (c[i] * 4 + (c[i - 1] + c[i + 1] + c[i - W] + c[i + W]) * 2 + c[i - W - 1] + c[i - W + 1] + c[i + W - 1] + c[i + W + 1]) / 16 } }
+    const bil = (a: Float32Array, u: number, v: number) => { const x = Math.min(W - 2, Math.max(0, Math.floor(u))), y = Math.min(H - 2, Math.max(0, Math.floor(v))), tx = Math.min(1, Math.max(0, u - x)), ty = Math.min(1, Math.max(0, v - y)), i = y * W + x; return (a[i] * (1 - tx) + a[i + 1] * tx) * (1 - ty) + (a[i + W] * (1 - tx) + a[i + W + 1] * tx) * ty }
+    const r = range([-(o.w * o.px) / 2 - pad, -(o.h * o.px) / 2 - pad, -o.base / 2 - pad], [(o.w * o.px) / 2 + pad, (o.h * o.px) / 2 + pad, o.base / 2 + o.haut + pad])
+    for (let j = r[1]; j <= r[4]; j++) for (let i = r[0]; i <= r[3]; i++) {
+      const u = (x0 + i * voxel) / o.px + o.w / 2 + 1.5, v = o.h / 2 - (y0 + j * voxel) / o.px + 1.5, s = bil(sd, u, v)
+      if (s > pad) continue
+      const e = Math.max(0, -s), t = o.bord > 0 ? Math.min(1, e / o.bord) : 1, rond = Math.sqrt(1 - (1 - t) * (1 - t)), top = -o.base / 2 + o.base * rond + o.haut * bil(z, u, v) * t
+      for (let kz = r[2]; kz <= r[5]; kz++) { const q = kz * nxy + j * nx + i, zz = z0 + kz * voxel, d = Math.max(s, zz - top, -o.base / 2 - zz); if (d < cur[q]) cur[q] = d }
+    }
+  }
   const merge = (own: number, creuse: boolean) => {
     if (g0[3] < 0) return
     for (let kz = g0[2]; kz <= g0[5]; kz++) for (let j = g0[1]; j <= g0[4]; j++) { let q = kz * nxy + j * nx + g0[0]; for (let i = g0[0]; i <= g0[3]; i++, q++) {
@@ -214,7 +234,7 @@ export function build(plan: Plan, voxel: number, seuil = 0.8, progress?: (t: num
   const pose = (ops: Op[], t1: number, t2: number) => {
     for (let i = 0; i < ops.length; i++) {
       const o = ops[i]
-      if (o.k === 'trait') trait(o); else if (o.k === 'fil') fil(o.p, !!o.monde); else if (o.k === 'bande') trait(bande(S, o.H, o.E, o.demi)); else if (o.k === 'siege') collier(o); else if (o.k === 'charniere') charnon(o)
+      if (o.k === 'trait') trait(o); else if (o.k === 'fil') fil(o.p, !!o.monde); else if (o.k === 'bande') trait(bande(S, o.H, o.E, o.demi)); else if (o.k === 'siege') collier(o); else if (o.k === 'charniere') charnon(o); else if (o.k === 'relief') relief(o)
       else {
         const kg = S.galbe / (S.R * S.R), r = range([-o.a - pad, -o.b - pad, o.z - o.h - S.galbe - pad], [o.a + pad, o.b + pad, o.z + o.h + pad]), mn = Math.min(o.a, o.b)
         for (let kz = r[2]; kz <= r[5]; kz++) for (let j = r[1]; j <= r[4]; j++) { let q = kz * nxy + j * nx + r[0]; for (let ii = r[0]; ii <= r[3]; ii++, q++) {

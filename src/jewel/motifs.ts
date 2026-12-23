@@ -8,7 +8,7 @@ import { skeleton, type Trait } from './strokes'
 
 export const SOURCES = {
   texte: 'Écriture', cellules: 'Cellules', veines: 'Nervures de feuille', corail: 'Corail ramifié',
-  labyrinthe: 'Labyrinthe (réaction-diffusion)', spirales: 'Spirales croisées', ondes: 'Ondes',
+  labyrinthe: 'Labyrinthe (réaction-diffusion)', spirales: 'Spirales croisées', ondes: 'Ondes', image: 'Image → bas-relief',
 } as const
 export type Source = keyof typeof SOURCES
 /** Réseaux dont les brins se rejoignent bout à bout : rien à tresser. */
@@ -128,7 +128,7 @@ function ondes(o: MotifO, R: () => number): Trait[] {
 
 const cache = new Map<string, Trait[]>()
 export function motif(source: Source, o: MotifO): Trait[] {
-  if (source === 'texte') return []
+  if (source === 'texte' || source === 'image') return []
   const oo = { ...o, aspect: o.rond ? Math.min(12, Math.max(1, Math.round(o.aspect * 4) / 4)) : 1 }, key = `${source}|${oo.graine}|${oo.densite.toFixed(3)}|${oo.desordre.toFixed(3)}|${oo.aspect}|${oo.rond}`
   let t = cache.get(key)
   if (!t) {
