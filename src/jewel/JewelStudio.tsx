@@ -10,6 +10,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { skeleton, inkOf, type Trait } from './strokes'
+import { SOURCES, type Source } from './motifs'
 import { BELIERES, BIJOUX, CADRES, COMPOS, COUTS0, DEFAUTS, FERMOIRS, FINIS, FONDS, MAIN0, METAUX, PONTS, SECTIONS, SERTIS, SUPPORTS, TRESSES, calame, masse, parseProjet, planifier, prix, sanitise, tailles, type Couts, type Main, type Params, type Plan, type Projet, type Touche } from './model'
 import { GEMMES, TAILLES, carats, gemMesh } from './gems'
 import type { Built } from './solid'
@@ -59,18 +60,29 @@ const Bloc = ({ titre, children, open = true }: { titre: string; children: React
   <details open={open} style={{ borderTop: '1px solid rgba(214,180,119,0.16)', padding: '9px 0' }}><summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 600, color: OR, letterSpacing: 0.3 }}>{titre}</summary>{children}</details>
 )
 
+const MOTIF: Partial<Params> = { tresse: 'fusion', cadre: 'aucun', fond: 'ouvert', comp: 'ligne', section: 'ovale', contraste: 1, largeur: 1, etire: 1, chev: 0.25, points: false, paves: 0, fermoir: 'aucun', beliere: 'profil' }
 const DEPARTS: [string, Partial<Params>][] = [
-  ['Pendentif Nūr', { bijou: 'pendentif', comp: 'ligne', cadre: 'aucun', fond: 'ouvert', taille: 34, section: 'bombe', tresse: 'tresse', beliere: 'profil' }],
-  ['Médaillon', { bijou: 'pendentif', comp: 'cercle', n: 3, chev: 0.1, cadre: 'cercle', fond: 'ouvert', taille: 32, cadreL: 1.4, section: 'ovale', remplissage: 1.03 }],
-  ['Muthanna (miroir)', { bijou: 'pendentif', comp: 'miroir', chev: 0.3, cadre: 'aucun', fond: 'ouvert', taille: 42, tresse: 'tresse', leve: 0.9 }],
-  ['Rosace tressée', { bijou: 'pendentif', comp: 'rosace', n: 5, chev: 0.5, cadre: 'aucun', fond: 'ouvert', taille: 38, section: 'ovale', tresse: 'tresse', leve: 0.9, contraste: 0.6 }],
-  ['Médaillon moucharabieh', { bijou: 'pendentif', comp: 'ligne', cadre: 'cercle', fond: 'girih', maille: 'octogones', module: 6, bande: 0.8, taille: 34, remplissage: 0.82, metal2: 'gris18' }],
-  ['Bague prénom', { bijou: 'bague', support: 'anneau', couvre: 120, corpsL: 8, corpsE: 1.5, cadreL: 1.6, repet: 1, ouverture: 0, section: 'bombe', epaisseur: 1.5 }],
-  ['Alliance gravée', { bijou: 'bague', support: 'grave', couvre: 340, repet: 3, corpsL: 6, corpsE: 1.7, ouverture: 0, epaisseur: 1.2 }],
-  ['Chevalière en relief', { bijou: 'bague', support: 'bandeau', couvre: 110, repet: 1, corpsL: 10, corpsE: 1.6, epaisseur: 1.4, section: 'bombe' }],
-  ['Manchette ajourée', { bijou: 'bracelet', support: 'ajoure', couvre: 300, repet: 4, corpsL: 20, corpsE: 1.8, cadreL: 2.2, ouverture: 28, ovale: 0.82, epaisseur: 1.8 }],
-  ['Boucles pendantes', { bijou: 'boucles', comp: 'ligne', cadre: 'aucun', fond: 'ouvert', taille: 22, epaisseur: 1.3, belD: 2 }],
-  ['Collier en arc', { bijou: 'collier', comp: 'arc', arc: 110, cadre: 'aucun', fond: 'ouvert', taille: 46, belD: 2 }],
+  ['Pendentif Nūr', { source: 'texte', bijou: 'pendentif', comp: 'ligne', cadre: 'aucun', fond: 'ouvert', taille: 34, section: 'bombe', tresse: 'tresse', beliere: 'profil' }],
+  ['Médaillon', { source: 'texte', bijou: 'pendentif', comp: 'cercle', n: 3, chev: 0.1, cadre: 'cercle', fond: 'ouvert', taille: 32, cadreL: 1.4, section: 'ovale', remplissage: 1.03 }],
+  ['Muthanna (miroir)', { source: 'texte', bijou: 'pendentif', comp: 'miroir', chev: 0.3, cadre: 'aucun', fond: 'ouvert', taille: 42, tresse: 'tresse', leve: 0.9 }],
+  ['Rosace tressée', { source: 'texte', bijou: 'pendentif', comp: 'rosace', n: 5, chev: 0.5, cadre: 'aucun', fond: 'ouvert', taille: 38, section: 'ovale', tresse: 'tresse', leve: 0.9, contraste: 0.6 }],
+  ['Médaillon moucharabieh', { source: 'texte', bijou: 'pendentif', comp: 'ligne', cadre: 'cercle', fond: 'girih', maille: 'octogones', module: 6, bande: 0.8, taille: 34, remplissage: 0.82, metal2: 'gris18' }],
+  ['Bague prénom', { source: 'texte', bijou: 'bague', support: 'anneau', couvre: 120, corpsL: 8, corpsE: 1.5, cadreL: 1.6, repet: 1, ouverture: 0, section: 'bombe', epaisseur: 1.5 }],
+  ['Alliance gravée', { source: 'texte', bijou: 'bague', support: 'grave', couvre: 340, repet: 3, corpsL: 6, corpsE: 1.7, ouverture: 0, epaisseur: 1.2 }],
+  ['Chevalière en relief', { source: 'texte', bijou: 'bague', support: 'bandeau', couvre: 110, repet: 1, corpsL: 10, corpsE: 1.6, epaisseur: 1.4, section: 'bombe' }],
+  ['Manchette ajourée', { source: 'texte', bijou: 'bracelet', support: 'ajoure', couvre: 300, repet: 4, corpsL: 20, corpsE: 1.8, cadreL: 2.2, ouverture: 28, ovale: 0.82, epaisseur: 1.8 }],
+  ['Boucles pendantes', { source: 'texte', bijou: 'boucles', comp: 'ligne', cadre: 'aucun', fond: 'ouvert', taille: 22, epaisseur: 1.3, belD: 2 }],
+  ['Collier en arc', { source: 'texte', bijou: 'collier', comp: 'arc', arc: 110, cadre: 'aucun', fond: 'ouvert', taille: 46, belD: 2 }],
+  ['Pendentif cellulaire', { source: 'cellules', bijou: 'pendentif', taille: 36, densite: 0.4, desordre: 0.25, epaisseur: 1.6, adouci: 0.6, ...MOTIF }],
+  ['Feuille à nervures', { source: 'veines', bijou: 'pendentif', taille: 40, densite: 0.5, desordre: 0.2, epaisseur: 1.4, ...MOTIF, etire: 1.4, cadre: 'ovale', cadreRatio: 1.35, cadreL: 1.3, remplissage: 1.0 }],
+  ['Boucles corail', { source: 'corail', bijou: 'boucles', taille: 26, densite: 0.35, desordre: 0.5, epaisseur: 1.3, belD: 2, ...MOTIF }],
+  ['Médaillon labyrinthe', { source: 'labyrinthe', bijou: 'pendentif', taille: 34, densite: 0.5, desordre: 0.4, epaisseur: 1.5, ...MOTIF, section: 'bombe' }],
+  ['Rosace de spirales', { source: 'spirales', bijou: 'pendentif', taille: 36, densite: 0.4, desordre: 0.35, epaisseur: 1.5, ...MOTIF, tresse: 'tresse', leve: 0.8 }],
+  ['Broche ondes', { source: 'ondes', bijou: 'broche', taille: 42, densite: 0.45, desordre: 0.3, epaisseur: 1.5, ...MOTIF, tresse: 'tresse', leve: 0.8 }],
+  ['Bague cellulaire', { source: 'cellules', bijou: 'bague', support: 'ajoure', couvre: 340, repet: 1, corpsL: 9, corpsE: 1.5, cadreL: 1.4, ouverture: 0, densite: 0.3, desordre: 0.2, epaisseur: 1.5, ...MOTIF }],
+  ['Manchette nervurée', { source: 'veines', bijou: 'bracelet', support: 'ajoure', couvre: 150, repet: 2, corpsL: 24, corpsE: 1.8, cadreL: 2, ouverture: 28, ovale: 0.82, densite: 0.5, desordre: 0.3, epaisseur: 1.8, ...MOTIF }],
+  ['Boutons de manchette', { source: 'cellules', bijou: 'manchettes', taille: 17, densite: 0.05, desordre: 0.2, epaisseur: 1.6, ...MOTIF, cadre: 'cercle', cadreL: 1.4, fond: 'plein', fondE: 0.9, remplissage: 1.0 }],
+  ['Peigne corail', { source: 'corail', bijou: 'peigne', taille: 48, densite: 0.45, desordre: 0.45, epaisseur: 1.7, ...MOTIF }],
 ]
 
 // ───────────── de l'écriture à l'encre ─────────────
@@ -330,6 +342,7 @@ export function JewelStudio() {
   useEffect(() => { let vivant = true; if (!p.gravure.trim()) { setGrave([]); return } chargerPolice(p.police).then(() => { if (vivant) setGrave(ecrire(p.gravure, p.police, 0)) }); return () => { vivant = false } }, [p.gravure, p.police])
 
   const plan = useMemo(() => { try { return planifier(pr, src, grave) } catch (e) { console.error(e); return planifier({ p: DEFAUTS, m: MAIN0 }, [], []) } }, [pr, src, grave])
+  const nomPiece = m.source ? m.source.nom : p.source === 'texte' ? p.texte : SOURCES[p.source]
   const elements = useMemo(() => [...new Set((m.source?.traits ?? src).map((t) => t.el))].sort((a, b) => a - b), [src, m.source])
 
   // ── le métal ──
@@ -430,12 +443,12 @@ export function JewelStudio() {
         if (p.bijou === 'bracelet') cotes.push(['Tour de poignet intérieur', fmt(p.poignet, 0)])
         if (rond) cotes.push(['Largeur × épaisseur du corps', `${fmt(p.corpsL)} × ${fmt(p.corpsE)}`])
         if (plan.pierres.length) cotes.push(['Pierres (Ø ou longueur)', [...new Set(plan.pierres.map((q) => fmt(q.d)))].join(' · ')])
-        const nomen: string[][] = [['1', `${BIJOUX[p.bijou]} « ${p.texte.slice(0, 18)} »`, METAUX[p.metal].nom, String(plan.copies)]]
+        const nomen: string[][] = [['1', `${BIJOUX[p.bijou]} « ${nomPiece.slice(0, 18)} »`, METAUX[p.metal].nom, String(plan.copies)]]
         if (p.metal2) nomen.push(['1b', 'Supports (cadre, fond, corps)', METAUX[p.metal2].nom, String(plan.copies)])
         if (plan.pierres.length) nomen.push([String(nomen.length + 1), `${TAILLES[p.pierre].nom}, serti ${SERTIS[p.serti].toLowerCase()}`, `${GEMMES[p.gemme].nom} · ${fmt(ct, 2)} ct`, String(nbPierres)])
         if (plan.attendu > 1) nomen.push([String(nomen.length + 1), FERMOIRS[p.fermoir], METAUX[p.metal2 || p.metal].nom, p.fermoir === 'charniere' ? '2 charnières' : String(plan.attendu - 1)])
         if (p.fermoir === 'charniere' && plan.attendu > 1) nomen.push([String(nomen.length + 1), 'Goupille Ø 0,9 (fil dur)', 'à fournir', '2'])
-        enregistrer(planche({ titre: `${BIJOUX[p.bijou]} ${p.texte.slice(0, 20)}`, sous: `${METAUX[p.metal].nom} · ${FINIS[p.fini]}`, date: new Date().toLocaleDateString('fr-CA'), vues: vv, cotes, nomenclature: nomen }), `${tampon()}-plan.svg`, 'image/svg+xml')
+        enregistrer(planche({ titre: `${BIJOUX[p.bijou]} ${nomPiece.slice(0, 20)}`, sous: `${METAUX[p.metal].nom} · ${FINIS[p.fini]}`, date: new Date().toLocaleDateString('fr-CA'), vues: vv, cotes, nomenclature: nomen }), `${tampon()}-plan.svg`, 'image/svg+xml')
         setNote('Mise en plan A4 (SVG) : trois vues à l’échelle, cotes et nomenclature. S’imprime en PDF depuis le navigateur.'); return
       }
       if (k === 'png') { const s = scene.current; if (vue === 'dessin') plat.current?.toBlob((b) => b && enregistrer(b, `${tampon()}-dessin.png`, 'image/png')); else if (s) fetch(s.image()).then((r) => r.blob()).then((b) => enregistrer(b, `${tampon()}.png`, 'image/png')); return }
@@ -446,7 +459,7 @@ export function JewelStudio() {
         enregistrer(`<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${n(W)}mm" height="${n(H)}mm" viewBox="0 0 ${n(W)} ${n(H)}">\n<g id="traits" fill="#111">${cs.map((c) => `<path d="${path(c)}"/>`).join('')}${plan.points.map((d) => `<circle cx="${n(X(d.x))}" cy="${n(Y(d.y))}" r="${n(d.r * p.largeur)}"/>`).join('')}</g>\n<g id="pierres" fill="none" stroke="#9a5fe0" stroke-width="0.1">${plan.pierres.map((q) => `<circle cx="${n(X(q.x))}" cy="${n(Y(q.y))}" r="${n(q.d / 2)}"/>`).join('')}</g>\n</svg>\n`, `${tampon()}.svg`, 'image/svg+xml'); setNote('SVG du dessin à plat, en millimètres.'); return
       }
       if (k === 'csv') {
-        const L: (string | number)[][] = [['UbJewel — fiche de pièce', new Date().toLocaleDateString('fr-CA')], ['Bijou', BIJOUX[p.bijou]], ['Texte', p.texte], ['Dimensions (mm)', st ? st.box.map((v) => fmt(v)).join(' × ') : ''], ['Volume métal (mm³)', st ? fmt(st.volume * plan.copies, 0) : ''], ['Métal', METAUX[p.metal].nom, `${fmt(p.metal2 ? gLettres * plan.copies : grammes, 2)} g`], ...(p.metal2 ? [['Second métal', METAUX[p.metal2].nom, `${fmt(gSupport * plan.copies, 2)} g`]] : []), ['Fini', FINIS[p.fini]], ['Pierres', nbPierres, `${GEMMES[p.gemme].nom}, ${TAILLES[p.pierre].nom}, serti ${SERTIS[p.serti].toLowerCase()}`, `${fmt(ct, 2)} ct estimés`], ...plan.pierres.map((q, i) => [`Pierre ${i + 1}`, `${fmt(q.d, 2)} mm`]), ['Épaisseur la plus fine mesurée (mm)', st ? fmt(st.mince, 2) : ''], ['Pièces séparées', st?.pieces ?? ''], ['Croisements tressés', plan.croix.length], ['Ponts', plan.ponts.length], ['Coût métal', fmt(cout.metal, 2)], ['Coût pierres et sertissage', fmt(cout.gemmes, 2)], ['Coût atelier', fmt(cout.atelier, 2)], ['Prix de revient', fmt(cout.revient, 2)], ['Prix de vente', fmt(cout.vente, 2)], ['Avertissement', 'Étude : masses indicatives, épaisseurs et sertis à valider par l’atelier avant fonte.']]
+        const L: (string | number)[][] = [['UbJewel — fiche de pièce', new Date().toLocaleDateString('fr-CA')], ['Bijou', BIJOUX[p.bijou]], ['Dessin', nomPiece], ['Dimensions (mm)', st ? st.box.map((v) => fmt(v)).join(' × ') : ''], ['Volume métal (mm³)', st ? fmt(st.volume * plan.copies, 0) : ''], ['Métal', METAUX[p.metal].nom, `${fmt(p.metal2 ? gLettres * plan.copies : grammes, 2)} g`], ...(p.metal2 ? [['Second métal', METAUX[p.metal2].nom, `${fmt(gSupport * plan.copies, 2)} g`]] : []), ['Fini', FINIS[p.fini]], ['Pierres', nbPierres, `${GEMMES[p.gemme].nom}, ${TAILLES[p.pierre].nom}, serti ${SERTIS[p.serti].toLowerCase()}`, `${fmt(ct, 2)} ct estimés`], ...plan.pierres.map((q, i) => [`Pierre ${i + 1}`, `${fmt(q.d, 2)} mm`]), ['Épaisseur la plus fine mesurée (mm)', st ? fmt(st.mince, 2) : ''], ['Pièces séparées', st?.pieces ?? ''], ['Croisements tressés', plan.croix.length], ['Ponts', plan.ponts.length], ['Coût métal', fmt(cout.metal, 2)], ['Coût pierres et sertissage', fmt(cout.gemmes, 2)], ['Coût atelier', fmt(cout.atelier, 2)], ['Prix de revient', fmt(cout.revient, 2)], ['Prix de vente', fmt(cout.vente, 2)], ['Avertissement', 'Étude : masses indicatives, épaisseurs et sertis à valider par l’atelier avant fonte.']]
         enregistrer('\ufeff' + L.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), `${tampon()}-fiche.csv`, 'text/csv'); return
       }
       if (!built) { setNote('Le métal n’est pas encore calculé.'); return }
@@ -500,10 +513,19 @@ export function JewelStudio() {
   const mini: React.CSSProperties = { ...btn, width: 'auto', padding: '6px 9px' }
   const polices: [string, string][] = [...POLICES.map((f) => [f.css, f.nom] as [string, string]), ...(POLICES.some((f) => f.css === p.police) ? [] : [[p.police, `${p.police} (ordinateur ou importée)`] as [string, string]])]
   const texteEtStyle = <>
+    <Choix label="Dessin de départ" value={p.source} options={SOURCES} onChange={(v: Source) => set(v === 'texte' ? { source: v } : { source: v, points: false, ...(p.source === 'texte' ? { tresse: v === 'spirales' || v === 'ondes' ? 'tresse' : 'fusion', contraste: 1, comp: 'ligne' } : {}) })} />
+    {p.source !== 'texte' && !m.source && <>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'flex-end' }}><div style={{ flex: 1 }}><Curseur label="Graine (un tirage par valeur)" value={p.graine} min={0} max={9999} onChange={(v) => set({ graine: v })} /></div><button style={{ ...mini, marginBottom: 6 }} title="Autre tirage" onClick={() => set({ graine: Math.floor(Math.random() * 10000) })}>🎲</button></div>
+      <Curseur label="Densité du motif" value={p.densite} min={0} max={1} step={0.01} onChange={(v) => set({ densite: v })} />
+      <Curseur label={p.source === 'spirales' ? 'Enroulement' : p.source === 'ondes' ? 'Amplitude des lobes' : 'Désordre'} value={p.desordre} min={0} max={1} step={0.01} onChange={(v) => set({ desordre: v })} />
+      <p style={petit}>Motif calculé à partir de la graine : même graine, même pièce. Largeur des brins, épaisseur, cadre, pierres et monture se règlent comme pour une écriture.</p>
+    </>}
+    {p.source === 'texte' && <>
     <label style={{ fontSize: 11, color: GRIS, display: 'block' }}>Texte (arabe, ou tout autre alphabet)
       <textarea dir="auto" value={p.texte} onChange={(e) => set({ texte: e.target.value })} rows={2} style={{ ...champ, fontSize: 22, fontFamily: `"${p.police}", ${repli}`, resize: 'vertical', lineHeight: 1.5 }} /></label>
-    {m.source && <p style={{ ...petit, color: AMBRE }}>Dessin importé « {m.source.nom} » : il remplace le texte. <button onClick={() => setM({ source: null, edits: {}, inverses: [] })} style={{ ...mini, display: 'inline-flex', padding: '2px 8px' }}>Revenir au texte</button></p>}
     <Choix label="Style d’écriture" value={p.police} options={polices} onChange={(v) => set({ police: v })} />
+    </>}
+    {m.source && <p style={{ ...petit, color: AMBRE }}>Dessin importé « {m.source.nom} » : il remplace le texte. <button onClick={() => setM({ source: null, edits: {}, inverses: [] })} style={{ ...mini, display: 'inline-flex', padding: '2px 8px' }}>Revenir au texte</button></p>}
   </>
   const assistant = <Bloc titre="✨ Assistant" open={niveau === 'express'}>
     <textarea value={ai.prompt} onChange={(e) => setAi((a) => ({ ...a, prompt: e.target.value }))} rows={3} placeholder="Ex. : un pendentif autour du prénom جود, rubans en or jaune tressés, un diamant sur le point du ج" style={{ ...champ, resize: 'vertical' }} />
@@ -687,7 +709,7 @@ export function JewelStudio() {
       <p style={petit}>Une étude, pas un fichier certifié pour la fonte : unions, attaches, tiges de coulée et tolérances restent à valider avec l’atelier.</p>
     </>
   }
-  const onglets: [Onglet, string][] = [['ecriture', 'Écriture'], ['forme', 'Volume'], ['bijou', 'Bijou'], ['pierres', 'Pierres'], ['matiere', 'Matière'], ...(niveau === 'joaillier' ? [['controle', 'Contrôle'] as [Onglet, string]] : [])]
+  const onglets: [Onglet, string][] = [['ecriture', 'Dessin'], ['forme', 'Volume'], ['bijou', 'Bijou'], ['pierres', 'Pierres'], ['matiere', 'Matière'], ...(niveau === 'joaillier' ? [['controle', 'Contrôle'] as [Onglet, string]] : [])]
   const L = ouvert && large ? 340 : 0
 
   return (

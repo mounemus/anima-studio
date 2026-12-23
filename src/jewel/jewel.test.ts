@@ -3,6 +3,7 @@ import { distanceMap, skeleton, crossings, alternate, compose, inkOf, bounds, ty
 import { DEFAUTS, planifier, sanitise, parseProjet, MAIN0, masse, prix, COUTS0, tailles, place, ellipse, calame, type Params, type Plan } from './model'
 import { build, maille, section } from './solid'
 import { outline, gemMesh, carats, TAILLES, type Taille } from './gems'
+import { motif } from './motifs'
 
 /** Image d'essai : des traits épais (capsules) et des disques. */
 function ink(w: number, h: number, caps: [number, number, number, number, number][], discs: [number, number, number][] = []) {
@@ -241,4 +242,30 @@ describe('essayage et mise en plan', () => {
     expect(doc.querySelector('parsererror')).toBeNull(); expect(doc.querySelectorAll('image').length).toBe(3)
     expect(s).toContain('Échelle 3:1'); expect(s).toContain('24,0'); expect(s).toContain('&lt;نور&gt;'); expect(s).toContain('Or &amp; argent')
   })
+})
+
+describe('motifs génératifs et accessoires', () => {
+  const P = (o: Partial<Params>) => ({ p: sanitise({ tresse: 'fusion', pont: 'organique', ...o }), m: MAIN0 })
+  for (const source of ['cellules', 'veines', 'corail', 'labyrinthe', 'spirales', 'ondes'] as const) {
+    it(`${source} : même graine, même dessin ; un pendentif d'une pièce`, () => {
+      const o = { graine: 3, densite: 0.4, desordre: 0.3, aspect: 1, rond: false }, a = motif(source, o)
+      expect(a.length).toBeGreaterThan(2)
+      expect(motif(source, { ...o })).toEqual(a)
+      expect(a.every((t) => t.p.length % 3 === 0 && t.p.every(Number.isFinite))).toBe(true)
+      const plan = planifier(P({ source, graine: 3, taille: 36 }), []), b = build(plan, 0.32, 0)
+      expect(b.stats.pieces).toBe(plan.attendu)
+    }, 60000)
+  }
+  it('cellules sur une bague ajourée : une pièce', () => {
+    const plan = planifier(P({ source: 'cellules', bijou: 'bague', support: 'ajoure', couvre: 340, corpsL: 9, densite: 0.3 }), []), b = build(plan, 0.22, 0)
+    expect(b.stats.pieces).toBe(1)
+  }, 60000)
+  it('broche, boutons de manchette, peigne : sans bélière, une pièce, la paire comptée', () => {
+    for (const bijou of ['broche', 'manchettes', 'peigne'] as const) {
+      const plan = planifier(P({ source: 'cellules', bijou, taille: bijou === 'manchettes' ? 18 : 40, densite: bijou === 'manchettes' ? 0.1 : 0.4 }), [])
+      expect(plan.bel.length).toBe(0)
+      expect(plan.copies).toBe(bijou === 'manchettes' ? 2 : 1)
+      expect(build(plan, 0.35, 0).stats.pieces).toBe(1)
+    }
+  }, 60000)
 })

@@ -7,8 +7,9 @@
 import { alternate, bounds, compose, crossings, editElements, relax, resample, type Compo, type Croix, type Edit, type Trait } from './strokes'
 import { CULASSE, GEMMES, TAILLES, outline, type Taille } from './gems'
 import { girih, TILINGS, classicAngle } from '../islamic/girih'
+import { motif, RESEAUX, SOURCES, type Source } from './motifs'
 
-export const BIJOUX = { pendentif: 'Pendentif', collier: 'Collier', boucles: "Boucles d'oreilles", bague: 'Bague', bracelet: 'Bracelet', cles: 'Porte-clés' } as const
+export const BIJOUX = { pendentif: 'Pendentif', collier: 'Collier', boucles: "Boucles d'oreilles", bague: 'Bague', bracelet: 'Bracelet', cles: 'Porte-clés', broche: 'Broche', manchettes: 'Boutons de manchette', peigne: 'Peigne à cheveux' } as const
 export type Bijou = keyof typeof BIJOUX
 export const SECTIONS = { ovale: 'Ovale (jonc)', fil: 'Ronde (fil)', plat: 'Ruban plat', bombe: 'Bombée, dos plat', arete: 'À arête (triangulaire)', concave: 'Concave (gorge)', asym: 'Asymétrique' } as const
 export type Section = keyof typeof SECTIONS
@@ -32,6 +33,7 @@ export const METAUX: Record<string, { nom: string; densite: number; couleur: str
 export const FINIS = { poli: 'Poli miroir', satine: 'Satiné', brosse: 'Brossé', sable: 'Sablé' } as const
 
 export interface Params {
+  source: Source; graine: number; densite: number; desordre: number
   texte: string; police: string; graisse: number; comp: Compo; n: number; chev: number; arc: number; etire: number
   taille: number; largeur: number; contraste: number; epaisseur: number; modele: number; section: Section; plancher: number; torsion: number; galbe: number; adouci: number
   tresse: keyof typeof TRESSES; leve: number; trans: number; pont: keyof typeof PONTS; pontD: number
@@ -42,6 +44,7 @@ export interface Params {
   metal: string; metal2: string; fini: keyof typeof FINIS; fermoir: keyof typeof FERMOIRS
 }
 export const DEFAUTS: Params = {
+  source: 'texte', graine: 7, densite: 0.45, desordre: 0.3,
   texte: 'نور', police: 'Amiri', graisse: 0, comp: 'ligne', n: 6, chev: 0.25, arc: 150, etire: 1,
   taille: 34, largeur: 1, contraste: 1, epaisseur: 1.8, modele: 0.35, section: 'bombe', plancher: 0.9, torsion: 0, galbe: 0, adouci: 0.35,
   tresse: 'tresse', leve: 0.8, trans: 3, pont: 'organique', pontD: 1,
@@ -52,12 +55,12 @@ export const DEFAUTS: Params = {
   metal: 'or18', metal2: '', fini: 'poli', fermoir: 'aucun',
 }
 const NUM: Partial<Record<keyof Params, [number, number]>> = {
-  graisse: [0, 0.06], n: [1, 16], chev: [0, 0.9], arc: [30, 330], etire: [0.5, 2], taille: [8, 120], largeur: [0.4, 2], contraste: [0, 1.6], epaisseur: [0.6, 6], modele: [0, 1], plancher: [0.4, 2], torsion: [-90, 90], galbe: [0, 8], adouci: [0, 1],
+  graine: [0, 9999], densite: [0, 1], desordre: [0, 1], graisse: [0, 0.06], n: [1, 16], chev: [0, 0.9], arc: [30, 330], etire: [0.5, 2], taille: [8, 120], largeur: [0.4, 2], contraste: [0, 1.6], epaisseur: [0.6, 6], modele: [0, 1], plancher: [0.4, 2], torsion: [-90, 90], galbe: [0, 8], adouci: [0, 1],
   leve: [0, 3], trans: [1, 10], pontD: [0.5, 3], cadreL: [0.8, 5], cadreRatio: [0.5, 2], remplissage: [0.5, 1.15], fondE: [0.5, 3], module: [3, 30], bande: [0.5, 3], belD: [1.2, 12], belF: [0.7, 3], belX: [-1, 1],
   doigt: [12, 26], poignet: [120, 240], ovale: [0.7, 1], corpsL: [2, 40], corpsE: [0.8, 5], couvre: [30, 340], repet: [1, 12], ouverture: [0, 60], pierreD: [0, 12], paves: [0, 40], paveD: [0.8, 4],
 }
-const LIST: Partial<Record<keyof Params, object>> = { comp: COMPOS, section: SECTIONS, tresse: TRESSES, pont: PONTS, bijou: BIJOUX, cadre: CADRES, fond: FONDS, fermoir: FERMOIRS, beliere: BELIERES, support: SUPPORTS, pierre: TAILLES, gemme: GEMMES, serti: SERTIS, metal: METAUX, fini: FINIS, maille: Object.fromEntries(TILINGS.map((t) => [t.id, 1])) }
-const INT = new Set(['n', 'repet', 'paves'])
+const LIST: Partial<Record<keyof Params, object>> = { source: SOURCES, comp: COMPOS, section: SECTIONS, tresse: TRESSES, pont: PONTS, bijou: BIJOUX, cadre: CADRES, fond: FONDS, fermoir: FERMOIRS, beliere: BELIERES, support: SUPPORTS, pierre: TAILLES, gemme: GEMMES, serti: SERTIS, metal: METAUX, fini: FINIS, maille: Object.fromEntries(TILINGS.map((t) => [t.id, 1])) }
+const INT = new Set(['n', 'repet', 'paves', 'graine'])
 export const ranges = NUM, lists = LIST
 
 const obj = (x: unknown): Record<string, unknown> => (x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : {})
@@ -153,7 +156,9 @@ export function planifier(pr: Projet, texte: Trait[], grave: Trait[] = []): Plan
     else { const c0 = ellipse(1, p.ovale).C, k = p.poignet / c0; S = { rond, a: k, b: k * p.ovale, C: p.poignet, galbe: 0, R: k } }
   }
   // 2. Composition et mise à l'échelle
-  const base = editElements(m.source?.traits ?? texte, m.edits)
+  const fitH = p.support === 'bandeau' || p.support === 'grave' ? p.corpsL * 0.84 : p.corpsL
+  const dessin = p.source === 'texte' ? texte : motif(p.source, { graine: p.graine, densite: p.densite, desordre: p.desordre, rond, aspect: rond ? (S.C * p.couvre) / 360 / p.repet / fitH : 1 })
+  const base = editElements(m.source?.traits ?? dessin, m.edits)
   let ts = compose(base, rond && p.comp !== 'miroir' ? 'ligne' : p.comp, p)
   const demi = rond && p.ouverture > 0 ? (S.C - p.ouverture) / 2 : Infinity
   let cadre: Plan['cadre'] = null
@@ -197,7 +202,7 @@ export function planifier(pr: Projet, texte: Trait[], grave: Trait[] = []): Plan
   }
   // 4. Tressage
   const flat = lettres.map((t) => ({ closed: t.closed, p: t.p.flatMap((_, i) => (i % 6 ? [] : [t.p[i], t.p[i + 1], t.p[i + 3]])) }))
-  const croix = p.tresse === 'fusion' || corps ? [] : crossings(flat)
+  const croix = p.tresse === 'fusion' || corps || (!m.source && RESEAUX.has(p.source)) ? [] : crossings(flat)
   let conflits = 0
   if (p.tresse === 'niveaux') for (const c of croix) c.dessus = c.a >= c.b
   else conflits = alternate(croix, lettres.length)
@@ -356,7 +361,8 @@ export function planifier(pr: Projet, texte: Trait[], grave: Trait[] = []): Plan
   let mx = 0, mt = 0
   for (const t of lettres) for (let i = 0; i < t.p.length; i += 6) { const a = t.p[i + 3] * t.p[i + 4]; mx += a * t.p[i]; mt += a }
   const cg = mt && !cadre ? mx / mt : cadre && mt ? (mx / mt) * 0.4 : 0, bel: V3[] = []
-  if (!rond && p.beliere !== 'aucune') {
+  const accessoire = p.bijou === 'broche' || p.bijou === 'manchettes' || p.bijou === 'peigne'
+  if (!rond && !accessoire && p.beliere !== 'aucune') {
     const f = p.belF / 2, R = p.belD / 2 + f, larg = cadre ? cadre.a : (() => { const b = bounds(flat.length ? flat : [{ p: [0, 0, 1] }]); return (b.x1 - b.x0) / 2 })()
     // Le point d'attache : le plus haut d'une lettre ou du cadre (jamais un serti ni un pont), sans trop s'écarter de l'aplomb voulu.
     const haut = (x0: number): [number, number] => {
@@ -423,6 +429,27 @@ export function planifier(pr: Projet, texte: Trait[], grave: Trait[] = []): Plan
       for (let i = 1; i <= 30; i++) { const a = -Math.PI / 2 + (Math.PI * 1.45 * i) / 30; o.push(-R * Math.cos(a), y - R - R * Math.sin(a), 0, 0.65) }
       ops.push({ k: 'fil', g: g++, own: 1, p: o, monde: true }); attendu += 1
     }
+    if (accessoire) {
+      // Le métal le plus proche d'un point : c'est là qu'une tige peut se souder.
+      const pres = (x: number, y: number) => { let b = [x, y, 0, 1, hl], d = Infinity; for (const it of items) for (let i = 0; i < it.pts.length; i += 5) { const q = Math.hypot(it.pts[i] - x, it.pts[i + 1] - y); if (q < d) { d = q; b = it.pts.slice(i, i + 5) } } return b }
+      const dos = (q: number[]) => q[2] - q[4] - (p.fond !== 'ouvert' ? p.fondE : 0)
+      if (p.bijou === 'broche') {
+        // Deux tenons au dos, percés par l'épingle (apprêt rapporté : charnière et crochet à souder).
+        for (const s of [-1, 1]) { const q = pres(((bb.x1 - bb.x0) / 2) * 0.62 * s + (bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2 + (bb.y1 - bb.y0) * 0.12), z = dos(q); ops.push({ k: 'fil', g: g++, own: 1, monde: true, p: [q[0], q[1], z + 0.5, 0.95, q[0], q[1], z - 3, 0.95] }) }
+      } else if (p.bijou === 'manchettes') {
+        const q = pres((bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2), z = dos(q), gg = g++
+        ops.push({ k: 'fil', g: gg, own: 1, monde: true, p: [q[0], q[1], z + 0.5, 1.15, q[0], q[1], z - 9, 1.05] })
+        ops.push({ k: 'fil', g: gg, own: 1, monde: true, p: [q[0] - 7, q[1], z - 9, 1.3, q[0], q[1], z - 9, 1.6, q[0] + 7, q[1], z - 9, 1.3] })
+        if (p.fond === 'ouvert') alertes.push('Boutons de manchette : la tige se soude au brin le plus proche du centre. Un fond plein la tient mieux.')
+      } else {
+        // Peigne : une barre qui traverse le bas du dessin, et des dents effilées.
+        const y = bb.y0 + (bb.y1 - bb.y0) * 0.14, xs: number[] = []
+        for (const it of items) for (let i = 0; i < it.pts.length; i += 5) if (Math.abs(it.pts[i + 1] - y) < 1.2) xs.push(it.pts[i])
+        const x0 = xs.length ? Math.min(...xs) : bb.x0, x1 = xs.length ? Math.max(...xs) : bb.x1, n = Math.max(3, Math.round((x1 - x0) / 4.5)), gg = g++, L = Math.max(30, (bb.y1 - bb.y0) * 1.1)
+        ops.push({ k: 'fil', g: gg, own: 1, monde: true, p: [x0, y, 0, 1.2, x1, y, 0, 1.2] })
+        for (let i = 0; i <= n; i++) { const x = x0 + ((x1 - x0) * i) / n; ops.push({ k: 'fil', g: gg, own: 1, monde: true, p: [x, y, 0, 1.05, x, y - L * 0.6, 0, 0.95, x, y - L, 0, 0.55] }) }
+      }
+    }
     if (p.fermoir === 'charniere' && p.bijou === 'bracelet') {
       if (p.ouverture > 0) alertes.push('Charnière : fermer l’ouverture du bracelet (ouverture à 0), sinon il n’y a rien à articuler.')
       else {
@@ -434,7 +461,7 @@ export function planifier(pr: Projet, texte: Trait[], grave: Trait[] = []): Plan
     }
   }
   const all = items.flatMap((it) => { const q: number[] = []; for (let i = 0; i < it.pts.length; i += 5) q.push(it.pts[i], it.pts[i + 1], it.pts[i + 3]); return q })
-  return { points: dots, ops, surf: S, lettres, croix, conflits, ponts, pierres, cadre, bel, cg, adouci: p.adouci, copies: p.bijou === 'boucles' ? 2 : 1, attendu, alertes, box: bounds([{ p: all.length ? all : [0, 0, 5] }]) }
+  return { points: dots, ops, surf: S, lettres, croix, conflits, ponts, pierres, cadre, bel, cg, adouci: p.adouci, copies: p.bijou === 'boucles' || p.bijou === 'manchettes' ? 2 : 1, attendu, alertes, box: bounds([{ p: all.length ? all : [0, 0, 5] }]) }
 }
 
 /** Trait tracé au calame : la largeur suit l'angle de la plume, le contraste et la pression. */
