@@ -98,6 +98,7 @@ const ORGANISM_PRESETS: Record<OrganismKind, Record<string, number>> = {
   crystal: { maxCubes: 1500, growthRate: 12, cubeSize: 0.95, gridResolution: 28, autoOrbitSpeed: 0.3, fov: 55, ambient: 0.4, emissive: 0.2 } as any,
   murmuration: { count: 3000, cohesion: 0.6, separation: 1.0, alignment: 2.2, swirl: 0.4, speed: 1.2, vision: 0.18, size: 0.015, flapSpeed: 14, flapAmplitude: 0.6, predatorResponse: 1.5, depthSpread: 0.7, trail: 0.92, gpu: 1 } as any,
   instrument: { strings: 9, root: 48, scale: 'penta-minor', waveSpeed: 6, decay: 0.9, size: 0.02, velScale: 8, osc: 0 } as any,
+  trame: { ...ORGANISM_DEFAULTS.trame },
 }
 
 export function ParamPanel() {
@@ -207,6 +208,7 @@ export function ParamPanel() {
               <option value="crystal">💎 Cristal — croissance par accrétion</option>
               <option value="murmuration">🦅 Murmuration — milliers d'oiseaux ballet aérien</option>
               <option value="instrument">🎼 Instrument — harpe de lumière jouée aux mains</option>
+              <option value="trame">▦ Trame réactive — points, glyphes ou cubes qui suivent le corps</option>
             </select>
 
             <h3>Paramètres</h3>
@@ -2632,6 +2634,38 @@ function OrganismValues({ kind, v, patchValues }: { kind: OrganismKind; v: Recor
                     <option value="free">🕊️ Libre (aucun bord)</option>
                   </select>
                 </div>
+              </>
+            )}
+            {kind === 'trame' && (
+              <>
+                <p style={{ fontSize: 11, color: 'var(--text-mute)', marginBottom: 8, lineHeight: 1.5 }}>
+                  ▦ <strong>Mur réactif</strong> : la trame suit la silhouette, le squelette et la main (active la <strong>Caméra</strong>). Sans caméra, la souris ou le doigt tient lieu de main.
+                </p>
+                <div className="palette-row">
+                  <label>Motif</label>
+                  <select value={Math.round(v.mode ?? 0)} onChange={(e) => patchValues({ mode: Number(e.target.value) })}>
+                    <option value={0}>Points (miroir à trame)</option>
+                    <option value={1}>Glyphes (mur de signes)</option>
+                    <option value={2}>Cubes (relief qui sort)</option>
+                  </select>
+                </div>
+                <div className="palette-row">
+                  <label>Réponse</label>
+                  <select value={Math.round(v.effect ?? 0)} onChange={(e) => patchValues({ effect: Number(e.target.value) })}>
+                    <option value={0}>Grossir sous la présence</option>
+                    <option value={1}>S'effacer sous la présence</option>
+                    <option value={2}>Fuir la présence</option>
+                  </select>
+                </div>
+                <Slider label="Colonnes" value={v.cols} min={8} max={120} step={1} onChange={(x) => patchValues({ cols: Math.round(x) })} format={(x) => Math.round(x).toString()} />
+                <Slider label="Taille du motif" value={v.size} min={0.2} max={1} onChange={(x) => patchValues({ size: x })} />
+                <Slider label="Force de la réponse" value={v.react} min={0} max={2} onChange={(x) => patchValues({ react: x })} />
+                <Slider label="Rayon d'une main" value={v.reach} min={0.03} max={0.5} onChange={(x) => patchValues({ reach: x })} />
+                <Slider label="Empreinte (persistance)" value={v.persist} min={0} max={0.99} onChange={(x) => patchValues({ persist: x })} />
+                <Slider label="Respiration au repos" value={v.idle} min={0} max={1} onChange={(x) => patchValues({ idle: x })} />
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, marginTop: 6 }}>
+                  <input type="checkbox" checked={!!v.invert} onChange={(e) => patchValues({ invert: e.target.checked ? 1 : 0 })} /> Sombre sur clair (mur blanc)
+                </label>
               </>
             )}
             {kind === 'instrument' && (

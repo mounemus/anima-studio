@@ -21,6 +21,7 @@ export { MurmurationGPUOrganism } from './MurmurationGPU'
 export { ParticleSwarm3DOrganism } from './ParticleSwarm3D'
 export { CrystalGrowthOrganism } from './CrystalGrowth'
 export { InstrumentOrganism } from './Instrument'
+export { TrameOrganism } from './Trame'
 
 export interface OrganismLike {
   mesh: import('three').Object3D

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Camera, Mic, Sun, Maximize2, MessageCircle, Video, ImageDown, Monitor, MonitorPlay, MonitorOff, Pause, X, Music, ScanFace, Glasses, Clock, Sparkles } from 'lucide-react'
+import { Wand2, Camera, Mic, Sun, Maximize2, MessageCircle, Video, ImageDown, Monitor, MonitorPlay, MonitorOff, Pause, X, Music, ScanFace, Glasses, Clock, Sparkles } from 'lucide-react'
 import { AtelierMenu } from './ateliers'
 import { startMood, stopMood, isMoodActive, triggerMoodReflect } from '../engine/MoodEngine'
 import { listDisplays, openOutputWindow, useOutput, setOutputMode, setFormat, FORMATS, type DisplayInfo, type Format } from '../lib/multiDisplay'
@@ -344,6 +344,10 @@ export function TopBar({ videoRef, fpsRef, onToggleAI, onToggleOutput, outputMod
             </button>
           )}
         </div>
+
+        <button className="wiz-open" onClick={() => window.dispatchEvent(new Event('anima:open-wizard'))} title="Créer une installation interactive à partir d'une idée : concept, scénario, script, scènes">
+          <Wand2 size={14} /> <span className="lbl">Installation</span>
+        </button>
 
         <div className="spacer" />
 

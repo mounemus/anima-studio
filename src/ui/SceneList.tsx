@@ -1,9 +1,48 @@
-import { Plus, Copy, Trash2, Download, Upload } from 'lucide-react'
+import { Plus, Copy, Trash2, Download, Upload, Play, Square, Wand2 } from 'lucide-react'
+import { useConduite } from '../lib/conduite'
 import { useSceneStore } from '../store/sceneStore'
 import { exportSceneJSON, importSceneJSON } from '../lib/persistence'
 import { defaultMapping, type Scene } from '../types/scene'
 import { useRef } from 'react'
 import { useCommands } from '../lib/commands'
+
+/** Les installations créées par l'assistant : leur conduite se lance, se suit et s'arrête ici. */
+function Conduites() {
+  const { list, playing, index, elapsed, present, play, stop, jump, remove } = useConduite()
+  return (
+    <>
+      <h3>Installations</h3>
+      <div className="scene-actions" style={{ paddingTop: 0 }}>
+        <button onClick={() => window.dispatchEvent(new Event('anima:open-wizard'))} title="Concept, scénario, script et scènes à partir d'une idée"><Wand2 size={14} /> Créer d'une idée</button>
+      </div>
+      {list.map((inst) => {
+        const on = playing?.id === inst.id
+        return (
+          <div key={inst.id} className={`conduite ${on ? 'on' : ''}`}>
+            <div className="conduite-head">
+              <button className="icon" onClick={() => (on ? stop() : play(inst))} title={on ? 'Arrêter la conduite' : 'Lancer la conduite : les actes s\'enchaînent selon la présence du public'} aria-pressed={on}>
+                {on ? <Square size={12} /> : <Play size={12} />}
+              </button>
+              <span className="scene-name" title={inst.concept}>{inst.name}</span>
+              <button className="icon ghost danger" onClick={() => confirm(`Retirer la conduite « ${inst.name} » ? Ses scènes restent.`) && remove(inst.id)} title="Retirer la conduite (les scènes restent)"><Trash2 size={12} /></button>
+            </div>
+            {on && (
+              <ol className="conduite-acts">
+                {inst.acts.map((a, i) => (
+                  <li key={i} className={i === index ? 'now' : ''} onClick={() => jump(i)} title={`Le public : ${a.public}\nL'image : ${a.image}`}>
+                    <span>{i + 1}. {a.title}</span>
+                    <em>{i === index ? `${Math.floor(elapsed)} s${a.state === 'attente' && !present ? ' · attend' : ` / ${Math.round(a.duration)}`}` : `${Math.round(a.duration)} s`}</em>
+                    {i === index && <i style={{ width: `${Math.min(100, (elapsed / a.duration) * 100)}%` }} />}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        )
+      })}
+    </>
+  )
+}
 
 export function SceneList() {
   const scenes = useSceneStore((s) => s.scenes)
@@ -65,6 +104,7 @@ export function SceneList() {
 
   return (
     <div className="left-panel">
+      <Conduites />
       <h3>Scènes</h3>
       <div className="scene-list">
         {scenes.map((s) => {

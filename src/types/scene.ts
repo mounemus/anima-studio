@@ -1,4 +1,4 @@
-export type OrganismKind = 'boids' | 'particles' | 'tendrils' | 'cells' | 'worms' | 'spores' | 'psychedelic' | 'mandala' | 'fractal' | 'mathcurve' | 'reactiondiffusion' | 'cellularautomata' | 'hilbert' | 'menger' | 'supershape3d' | 'swarm3d' | 'crystal' | 'murmuration' | 'instrument'
+export type OrganismKind = 'boids' | 'particles' | 'tendrils' | 'cells' | 'worms' | 'spores' | 'psychedelic' | 'mandala' | 'fractal' | 'mathcurve' | 'reactiondiffusion' | 'cellularautomata' | 'hilbert' | 'menger' | 'supershape3d' | 'swarm3d' | 'crystal' | 'murmuration' | 'instrument' | 'trame'
 
 export interface InstrumentParams { strings: number; root: number; scale: string; waveSpeed: number; decay: number; size: number; velScale: number; osc: number }
 export interface MurmurationParams { count: number; cohesion: number; separation: number; alignment: number; swirl: number; speed: number; vision: number; size: number; flapSpeed: number; flapAmplitude: number; predatorResponse: number; depthSpread: number; trail: number }
@@ -108,6 +108,7 @@ export type OrganismParams =
   | { kind: 'swarm3d'; values: ParticleSwarm3DParams }
   | { kind: 'crystal'; values: CrystalGrowthParams }
   | { kind: 'instrument'; values: InstrumentParams }
+  | { kind: 'trame'; values: import('../engine/organisms/Trame').TrameParams }
 
 export interface Palette {
   bg: string

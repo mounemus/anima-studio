@@ -1229,3 +1229,43 @@ button.small { padding: 3px 8px; font-size: 11px; }
   .app, .app.app--ai { grid-template-rows: auto 1fr auto; }
 }
 .app.app--output { grid-template-rows: 0 1fr 0 0; }
+
+/* ─────────────── Mapping : assistant d'installation et conduite ─────────────── */
+.topbar button.wiz-open { font-size: 12px; padding: 5px 10px; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.wiz { width: min(760px, calc(100vw - 16px)); max-height: 84vh; display: flex; flex-direction: column; background: var(--bg-elev); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.7); }
+.cmd-veil:has(.wiz) { padding-top: 6vh; }
+.wiz-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); color: var(--accent); }
+.wiz-head strong { color: var(--text); }
+.wiz-step { flex: 1; font-size: 11px; color: var(--text-mute); }
+.wiz-body { padding: 12px 14px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.wiz-body textarea, .wiz-body > input { width: 100%; font-size: 14px; resize: vertical; }
+.wiz-label { font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--text-mute); margin-top: 4px; }
+.wiz-label span { text-transform: none; letter-spacing: 0; }
+.wiz-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.wiz-chips button { font-size: 12px; text-align: left; padding: 5px 9px; border-radius: 999px; color: var(--text-dim); }
+.wiz-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.wiz-hint { flex: 1; font-size: 11px; color: var(--text-mute); }
+.wiz-note { font-size: 12px; padding: 7px 10px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); background: rgba(255, 181, 71, 0.08); }
+.wiz-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 6px; }
+.wiz-tabs button { flex-direction: column; align-items: flex-start; gap: 1px; padding: 7px 10px; text-align: left; }
+.wiz-tabs button.active { border-color: var(--accent); background: var(--bg-elev-2); color: var(--accent); }
+.wiz-tabs small { font-size: 10px; color: var(--text-mute); }
+.wiz-concept { margin: 2px 0; line-height: 1.5; color: var(--text); }
+.wiz-acts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.wiz-acts li { display: flex; gap: 10px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); line-height: 1.45; }
+.wiz-acts em { font-style: normal; font-size: 11px; color: var(--text-mute); font-family: var(--mono); }
+.wiz-acts b, .wiz-fiche b { font-weight: 600; color: var(--text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; margin-right: 4px; }
+.wiz-act-dot { width: 12px; height: 12px; margin-top: 4px; border-radius: 50%; border: 2px solid; flex-shrink: 0; }
+.wiz-fiche { margin: 0; padding-left: 16px; color: var(--text-dim); line-height: 1.5; font-size: 12px; }
+
+.conduite { margin: 0 6px 4px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 12px; }
+.conduite.on { border-color: var(--accent); }
+.conduite-head { display: flex; align-items: center; gap: 6px; padding: 3px 4px; }
+.conduite-head button { padding: 4px; }
+.conduite.on .conduite-head > button:first-child { color: #001110; background: var(--accent); border-color: var(--accent); }
+.conduite-acts { list-style: none; margin: 0; padding: 0 4px 4px; }
+.conduite-acts li { position: relative; display: flex; justify-content: space-between; gap: 6px; padding: 3px 6px; border-radius: 3px; cursor: pointer; color: var(--text-dim); overflow: hidden; }
+.conduite-acts li:hover { background: var(--bg-elev-2); }
+.conduite-acts li.now { color: var(--accent); background: var(--bg-elev-2); }
+.conduite-acts em { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--text-mute); white-space: nowrap; }
+.conduite-acts li i { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); }

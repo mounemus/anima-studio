@@ -33,6 +33,8 @@ import { StatusBar } from './ui/StatusBar'
 import { NetworkView } from './ui/NetworkView'
 import { CommandPalette } from './ui/CommandPalette'
 import { useCommands } from './lib/commands'
+import { InstallationWizard } from './ui/InstallationWizard'
+import { useConduite } from './lib/conduite'
 
 /** Disposition du pupitre, gardée par le navigateur : panneaux ouverts, largeurs, vue réseau. */
 const DESK_KEY = 'digiart:mapping:pupitre'
@@ -71,6 +73,12 @@ function Workshop() {
   const flip = (k: 'left' | 'right' | 'net') => setDesk((d) => ({ ...d, [k]: !d[k] }))
   const [paused, setPaused] = useState(false)
   const [cmdOpen, setCmdOpen] = useState(false)
+  const [wizOpen, setWizOpen] = useState(false)
+  useEffect(() => {
+    const on = () => setWizOpen(true)
+    window.addEventListener('anima:open-wizard', on)
+    return () => window.removeEventListener('anima:open-wizard', on)
+  }, [])
   const [selectedObstacle, setSelectedObstacle] = useState<string | null>(null)
   const [pickingForObstacle, setPickingForObstacle] = useState<string | null>(null)
   const [pickFlash, setPickFlash] = useState<{ x: number; y: number; color: string } | null>(null)
@@ -141,7 +149,7 @@ function Workshop() {
       const mod = e.ctrlKey || e.metaKey
       const k = e.key.toLowerCase()
       if (mod && k === 'k') { e.preventDefault(); setCmdOpen((x) => !x); return }
-      if (cmdOpen || outputMode) return
+      if (cmdOpen || wizOpen || outputMode) return
       if (mod && !typing && (k === 'z' || k === 'y')) {
         e.preventDefault()
         const st = useSceneStore.getState()
@@ -160,11 +168,15 @@ function Workshop() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [isOutput, cmdOpen, outputMode])
+  }, [isOutput, cmdOpen, wizOpen, outputMode])
 
   useCommands('pupitre', () => {
     const st = useSceneStore.getState()
+    const cd = useConduite.getState()
     return [
+      { id: 'wizard', group: 'Installation', label: 'Créer une installation à partir d\'une idée', run: () => setWizOpen(true) },
+      ...(cd.playing ? [{ id: 'cd-stop', group: 'Installation', label: `Arrêter la conduite : ${cd.playing.name}`, on: true, run: cd.stop }] : []),
+      ...cd.list.filter((x) => x.id !== cd.playing?.id).map((x) => ({ id: `cd:${x.id}`, group: 'Installation', label: `Jouer : ${x.name}`, run: () => cd.play(x) })),
       { id: 'pause', group: 'Transport', label: paused ? 'Reprendre le moteur' : 'Mettre le moteur en pause', keys: 'Espace', on: paused, run: () => setPaused((x) => !x) },
       { id: 'undo', group: 'Édition', label: 'Annuler', keys: 'Ctrl Z', run: st.undo },
       { id: 'redo', group: 'Édition', label: 'Rétablir', keys: 'Ctrl Maj Z', run: st.redo },
@@ -404,6 +416,7 @@ function Workshop() {
       {!outputMode && desk.left && <div className="pane-grip pane-grip--left" onPointerDown={grip('lw')} onDoubleClick={() => setDesk((d) => ({ ...d, lw: null }))} title="Glisser : largeur du panneau · double-clic : largeur d'origine" />}
       {!outputMode && desk.right && <div className="pane-grip pane-grip--right" onPointerDown={grip('rw')} onDoubleClick={() => setDesk((d) => ({ ...d, rw: null }))} title="Glisser : largeur du panneau · double-clic : largeur d'origine" />}
       <CommandPalette open={cmdOpen && !outputMode} onClose={() => setCmdOpen(false)} />
+      <InstallationWizard open={wizOpen && !outputMode} onClose={() => setWizOpen(false)} />
       {!outputMode && aiOpen && <AIChat open={aiOpen} />}
       {!outputMode && <TimelinePanel open={timelineOpen} onClose={() => setTimelineOpen(false)} />}
       {!outputMode && (

@@ -6,8 +6,9 @@ import {
   ReactionDiffusionOrganism, CellularAutomataOrganism, HilbertCurveOrganism,
   MengerSpongeOrganism, SuperShape3DOrganism,
   ParticleSwarm3DOrganism, CrystalGrowthOrganism, InstrumentOrganism,
-  MurmurationOrganism, MurmurationGPUOrganism,
+  MurmurationOrganism, MurmurationGPUOrganism, TrameOrganism,
 } from './organisms'
+import { TRAME_DEFAULTS } from './organisms/Trame'
 import type { OrganismLike } from './organisms'
 
 export const ORGANISM_DEFAULTS: Record<OrganismKind, Record<string, number>> = {
@@ -30,6 +31,7 @@ export const ORGANISM_DEFAULTS: Record<OrganismKind, Record<string, number>> = {
   crystal: { maxCubes: 1500, growthRate: 12, cubeSize: 0.95, gridResolution: 28, autoOrbitSpeed: 0.3, fov: 55, ambient: 0.4, emissive: 0.2 } as any,
   murmuration: { count: 3000, cohesion: 0.6, separation: 1.0, alignment: 2.2, swirl: 0.4, speed: 1.2, vision: 0.18, size: 0.015, flapSpeed: 14, flapAmplitude: 0.6, predatorResponse: 1.5, depthSpread: 0.7, trail: 0.92, gpu: 1 } as any,
   instrument: { strings: 9, root: 48, scale: 'penta-minor', waveSpeed: 6, decay: 0.9, size: 0.02, velScale: 8, osc: 0 } as any,
+  trame: { ...TRAME_DEFAULTS },
 }
 
 export function createOrganism(kind: OrganismKind, values: any, visual: VisualParams): OrganismLike {
@@ -95,6 +97,7 @@ export function createOrganism(kind: OrganismKind, values: any, visual: VisualPa
       const v = { strings: 9, root: 48, scale: 'penta-minor', waveSpeed: 6, decay: 0.9, size: 0.02, velScale: 8, osc: 0, ...values }
       return new InstrumentOrganism(v, visual) as OrganismLike
     }
+    case 'trame': return new TrameOrganism({ ...TRAME_DEFAULTS, ...values }, visual) as OrganismLike
     case 'murmuration': {
       const v = { count: 3000, cohesion: 0.6, separation: 1.0, alignment: 2.2, swirl: 0.4, speed: 1.2, vision: 0.18, size: 0.015, flapSpeed: 14, flapAmplitude: 0.6, predatorResponse: 1.5, depthSpread: 0.7, trail: 0.92, gpu: 1, edges: 'wall', ...values }
       // GPU path (continuum flocking, scales to 100k+) unless explicitly disabled

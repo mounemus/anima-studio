@@ -3,6 +3,7 @@ import { Play, Pause, Undo2, Redo2, PanelLeft, PanelRight, Workflow, Command as 
 import type { Engine } from '../engine/Engine'
 import { useSceneStore } from '../store/sceneStore'
 import { useOutput } from '../lib/multiDisplay'
+import { useConduite } from '../lib/conduite'
 
 interface Props {
   engineRef: React.RefObject<Engine | null>
@@ -29,6 +30,8 @@ export function StatusBar({ engineRef, paused, onPause, left, right, net, onLeft
   const undo = useSceneStore((s) => s.undo)
   const redo = useSceneStore((s) => s.redo)
   const { out, mode } = useOutput()
+  const cd = useConduite()
+  const act = cd.playing?.acts[cd.index]
   const [st, setSt] = useState({ fps: 0, ms: 0, time: 0, w: 0, h: 0 })
   const graph = useRef<HTMLCanvasElement>(null)
 
@@ -76,6 +79,11 @@ export function StatusBar({ engineRef, paused, onPause, left, right, net, onLeft
       <span className="sb-cell sb-dim" title="Espèce de la scène">{scene?.organism.kind ?? '—'}{agents != null ? ` · ${agents}` : ''}</span>
       <span className="sb-cell sb-dim" title="Définition du rendu">{st.w}×{st.h}</span>
       <span className="sb-spacer" />
+      {cd.playing && act && (
+        <button className="sb-btn on" onClick={cd.stop} title={`Conduite « ${cd.playing.name} » : cliquer pour l'arrêter.\nLe public : ${act.public}\nL'image : ${act.image}`}>
+          ▶ Acte {cd.index + 1}/{cd.playing.acts.length} · {act.title} · {Math.floor(cd.elapsed)} s{cd.present ? ' · public présent' : ''}
+        </button>
+      )}
       <span className="sb-cell" title="État de la sortie">
         <span className="out-dot" data-mode={out ? mode : 'off'} style={out ? undefined : { background: 'var(--text-mute)', boxShadow: 'none' }} />
         {' '}{out ? `Projecteur ${out.w}×${out.h}${mode === 'black' ? ' · noir' : mode === 'freeze' ? ' · gelé' : ''}` : 'Pas de projecteur'}
