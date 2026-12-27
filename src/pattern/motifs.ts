@@ -4,6 +4,8 @@
  * Rien n'est repris des gravures d'Escher : seulement ses procédés (pavage par déformation des bords, solides
  * impossibles, métamorphose, spirale conforme, limite du cercle).
  */
+import { galets, meandres } from './blobs'
+
 export type P2 = [number, number]
 /** Couleur : ≥ 0 dans la palette, sinon une des trois couleurs fixes. */
 export const FOND = -1, TRAIT = -2, BLANC = -3
@@ -16,12 +18,14 @@ export type Sym = (typeof SYMS)[number]
 export interface Creature { sym: Sym; lisse: boolean; bords: P2[][]; yeux: [number, number, number][]; traits: P2[][] }
 export const DEFORMS = ['plat', 'spirale', 'bulle', 'vague'] as const
 export type Deform = (typeof DEFORMS)[number]
+export const DECORS = ['aucun', 'lisere', 'pois', 'grille'] as const
+export type Decor = (typeof DECORS)[number]
 
 export interface Params {
   style: string; seed: number; module: number; rotation: number; contour: number; largeur: number; hauteur: number
   epais: number; brins: number; melange: number; croix: number; coupes: number; coeurs: boolean
   desordre: number; niveaux: number; jeu: number; creature: Creature; morphe: 'non' | 'x' | 'y' | 'centre'
-  hp: number; hq: number; figure: 'poissons' | 'triangles'
+  hp: number; hq: number; figure: 'poissons' | 'triangles'; decor: Decor
   deform: Deform; force: number; tours: number; bras: number
   fond: string; trait: string; couleurs: string[]
 }
@@ -142,7 +146,7 @@ function truchet(p: Params, hex: boolean): Cell {
   }
   return { shapes, A: [W, 0], B: [0, H] }
 }
-const disc = (x: number, y: number, r: number, n = 28) => Array.from({ length: n }, (_, i) => [x + r * Math.cos((i * TAU) / n), y + r * Math.sin((i * TAU) / n)]).flat()
+export const disc = (x: number, y: number, r: number, n = 28) => Array.from({ length: n }, (_, i) => [x + r * Math.cos((i * TAU) / n), y + r * Math.sin((i * TAU) / n)]).flat()
 
 /** Labyrinthe de diagonales : chaque case tire un trait d'un coin à l'autre ; les traits qui se touchent ont la même couleur. */
 function labyrinthe(p: Params): Cell {
@@ -386,11 +390,13 @@ function limite(p: Params): Shape[] {
 
 /* ───────────── Catalogue ───────────── */
 
-export const STYLES: Record<string, { nom: string; famille: 'Rubans' | 'Isométrie' | 'Escher' | 'Géométrie'; make?: (p: Params) => Cell; regles: (keyof Params)[] }> = {
+export const STYLES: Record<string, { nom: string; famille: 'Rubans' | 'Blobs' | 'Isométrie' | 'Escher' | 'Géométrie'; make?: (p: Params) => Cell; regles: (keyof Params)[] }> = {
   hexagones: { nom: 'Rubans hexagonaux', famille: 'Rubans', make: (p) => truchet(p, true), regles: ['seed', 'epais', 'brins', 'melange', 'croix', 'coupes', 'coeurs'] },
   carres: { nom: 'Rubans carrés', famille: 'Rubans', make: (p) => truchet(p, false), regles: ['seed', 'epais', 'brins', 'croix', 'coupes', 'coeurs'] },
   labyrinthe: { nom: 'Labyrinthe', famille: 'Rubans', make: labyrinthe, regles: ['seed', 'epais'] },
   vannerie: { nom: 'Vannerie', famille: 'Rubans', make: vannerie, regles: ['epais', 'niveaux'] },
+  meandres: { nom: 'Méandres', famille: 'Blobs', make: (p) => meandres(p), regles: ['seed', 'epais', 'desordre', 'coupes', 'decor'] },
+  galets: { nom: 'Galets', famille: 'Blobs', make: (p) => galets(p), regles: ['seed', 'jeu', 'desordre', 'brins', 'decor'] },
   triades: { nom: 'Triades en Y', famille: 'Isométrie', make: triades, regles: ['jeu'] },
   briques: { nom: 'Barres tournantes', famille: 'Isométrie', make: briques, regles: ['jeu'] },
   cubes: { nom: 'Cubes', famille: 'Isométrie', make: cubes, regles: ['niveaux'] },
@@ -430,6 +436,8 @@ const subdivide = (pts: number[], closed: boolean, step: number) => {
 
 export function place(p: Params): { shapes: Placed[]; plein: boolean } {
   const { largeur: W, hauteur: H } = p, out: Placed[] = []; let plein = false
+  /** Blobs : le quadrillage passe sous toutes les formes, le liseré par-dessus toutes. */
+  const ranger = () => { if (STYLES[p.style].famille === 'Blobs' && (p.decor === 'grille' || p.decor === 'lisere')) { const s = p.decor === 'grille' ? -1 : 1; out.sort((x, y) => s * (+x.line - +y.line)) } }
   /** Ajoute une forme si elle touche le panneau. `w` négatif : ligne ouverte. */
   const add = (s: Shape, f: (x: number, y: number) => P2, k: number, step: number) => {
     const line = s.w !== undefined, src = step ? subdivide(s.pts, !line || s.w! > 0, step) : s.pts, pts = new Array<number>(src.length)
@@ -461,6 +469,7 @@ export function place(p: Params): { shapes: Placed[]; plein: boolean } {
     }
     list.sort((x, y) => y[0] - x[0])                                       // du bord vers le centre : si la limite tombe, elle tombe au cœur
     for (const [, o] of list) for (const s of c.shapes) { const g = (x: number, y: number) => f(x + o[0], y + o[1]), q = g(s.pts[0], s.pts[1]), r = Math.hypot(q[0] - W / 2, q[1] - H / 2); if (r > rad * 0.012) add(s, g, s.w !== undefined ? r * ks : Math.min(1, (r * ks) / M + 0.05), step) }
+    ranger()
     return { shapes: out, plein }
   }
   const post = (x: number, y: number): P2 => {
@@ -483,6 +492,7 @@ export function place(p: Params): { shapes: Placed[]; plein: boolean } {
   } else for (const o of copies) for (const s of base.shapes) add(s, (x, y) => f(x + o[0], y + o[1]), s.w !== undefined ? M : 1, step)
   // Les tracés et les yeux passent après les formes : une figure posée plus tard ne doit pas couvrir le contour de sa voisine.
   if (p.style === 'creature') { const d = (s: Placed) => (s.line || s.bande ? 1 : 0); out.sort((x, y) => d(x) - d(y)) }
+  ranger()
   return { shapes: out, plein }
 }
 
@@ -528,6 +538,9 @@ export const PALETTES: Record<string, { fond: string; trait: string; couleurs: s
   'Nuit et jour': { fond: '#10131f', trait: '#0a0c14', couleurs: ['#f4f1e6', '#26304f', '#8fa3c7'] },
   'Cuivre': { fond: '#17110d', trait: '#17110d', couleurs: ['#e9a15b', '#7b3f22', '#f6d9ae'] },
   'Riso': { fond: '#fbf6ea', trait: '#1d3557', couleurs: ['#ff5a5f', '#2a6fdb', '#ffd23f'] },
+  'Sauge': { fond: '#fafaf5', trait: '#5d6b4c', couleurs: ['#c6cfb6'] },
+  'Atelier': { fond: '#fdebd0', trait: '#23304a', couleurs: ['#1c78d0', '#43a5f5', '#92cbf9'] },
+  'Terrazzo': { fond: '#fffdf8', trait: '#2f4a3f', couleurs: ['#3f9f7b', '#fb7553', '#fdc23f', '#3aa7bf', '#c8dca4', '#b97400', '#fb7d8b'] },
   'Menthe': { fond: '#0c2b2a', trait: '#0c2b2a', couleurs: ['#bff0d4', '#3fa796', '#f5c26b'] },
 }
 
@@ -559,7 +572,7 @@ export const CREATURES: Record<string, Creature> = {
 
 export const DEFAUTS: Params = {
   style: 'hexagones', seed: 7, module: 34, rotation: 0, contour: 1.5, largeur: 600, hauteur: 600, epais: 0.52, brins: 1, melange: 0.3, croix: 0, coupes: 0.18, coeurs: true,
-  desordre: 0.5, niveaux: 2, jeu: 0.12, creature: CREATURES.Oiseau, morphe: 'non', hp: 6, hq: 4, figure: 'poissons', deform: 'plat', force: 0.6, tours: 6, bras: 2, ...PALETTES['Fête'],
+  desordre: 0.5, niveaux: 2, jeu: 0.12, creature: CREATURES.Oiseau, morphe: 'non', hp: 6, hq: 4, figure: 'poissons', decor: 'aucun', deform: 'plat', force: 0.6, tours: 6, bras: 2, ...PALETTES['Fête'],
 }
 const BORNES: Partial<Record<keyof Params, [number, number, boolean?]>> = {
   seed: [0, 999999, true], module: [6, 300], rotation: [-180, 180], contour: [0, 12], largeur: [50, 3000], hauteur: [50, 3000], epais: [0.2, 0.95], brins: [1, 5, true], melange: [0, 1], croix: [0, 1], coupes: [0, 0.8],
@@ -571,7 +584,7 @@ export function sanitise(x: unknown, b: Params = DEFAUTS): Params {
   for (const [k, [lo, hi, int]] of Object.entries(BORNES) as [string, [number, number, boolean?]][]) { const v = o[k]; if (typeof v === 'number' && isFinite(v)) (r as Record<string, unknown>)[k] = Math.min(hi, Math.max(lo, int ? Math.round(v) : v)) }
   const one = <T extends string>(k: string, l: readonly T[], d: T): T => (l.includes(o[k] as T) ? (o[k] as T) : d)
   r.style = typeof o.style === 'string' && Object.hasOwn(STYLES, o.style) ? o.style : b.style
-  r.deform = one('deform', DEFORMS, b.deform); r.morphe = one('morphe', ['non', 'x', 'y', 'centre'], b.morphe); r.figure = one('figure', ['poissons', 'triangles'], b.figure)
+  r.deform = one('deform', DEFORMS, b.deform); r.morphe = one('morphe', ['non', 'x', 'y', 'centre'], b.morphe); r.figure = one('figure', ['poissons', 'triangles'], b.figure); r.decor = one('decor', DECORS, b.decor)
   if (typeof o.coeurs === 'boolean') r.coeurs = o.coeurs
   const hexc = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
   if (hexc(o.fond)) r.fond = o.fond; if (hexc(o.trait)) r.trait = o.trait

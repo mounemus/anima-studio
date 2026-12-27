@@ -31,6 +31,19 @@ describe('motifs', () => {
       for (const q of s) { const xs = q.pts.filter((_, i) => i % 2 === 0), ys = q.pts.filter((_, i) => i % 2); if (Math.max(...xs) > t!.largeur + 0.1 && Math.min(...xs) < t!.largeur - 0.1 && Math.max(...ys) > 1 && Math.min(...ys) < t!.hauteur - 1) expect(all.has(key(q.pts, -t!.largeur, 0)), `${style} ${q.pts.slice(0, 2)}`).toBe(true) }
     }
   })
+  it('blobs : contours fermés dans la maille, au taux de plein demandé, galets jamais collés', () => {
+    const signe = (q: number[]) => { let a = 0; for (let i = 0; i < q.length; i += 2) { const j = (i + 2) % q.length; a += q[i] * q[j + 1] - q[j] * q[i + 1] } return a / 2 }
+    for (const seed of [1, 2, 3]) for (const epais of [0.2, 0.55, 0.95]) for (const [desordre, coupes] of [[0, 0], [1, 0.4]]) {
+      const c = cellOf(P({ style: 'meandres', seed, epais, desordre, coupes })), but = 0.12 + (0.76 * (epais - 0.2)) / 0.75, part = c.shapes.reduce((s, q) => s + signe(q.pts), 0) / (c.A[0] * c.B[1])
+      expect(c.shapes.length).toBeGreaterThan(0); expect(c.shapes.every((q) => (q.c === -1) === signe(q.pts) < 0)).toBe(true)
+      expect(part, `${seed} ${epais} ${desordre}`).toBeGreaterThan(but - 0.16); expect(part).toBeLessThan(but + 0.03)
+    }
+    for (const desordre of [0, 0.5, 1]) for (const jeu of [0, 0.4]) {
+      const c = cellOf(P({ style: 'galets', desordre, jeu })), pts = c.shapes.map((q) => q.pts); let min = 9
+      for (let a = 0; a < pts.length; a++) for (let b = 0; b < pts.length; b++) for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) if (a !== b || i || j) for (let u = 0; u < pts[a].length; u += 6) for (let v = 0; v < pts[b].length; v += 6) min = Math.min(min, Math.hypot(pts[a][u] - pts[b][v] - i * 6, pts[a][u + 1] - pts[b][v + 1] - j * 6))
+      expect(min, `${desordre} ${jeu}`).toBeGreaterThan(jeu * 0.95 - 1e-6)
+    }
+  }, 60000)
   it('chaque style, à plat et déformé, rend des nombres finis dans le panneau', () => {
     for (const style of Object.keys(STYLES)) for (const deform of ['plat', 'spirale', 'bulle', 'vague']) for (const largeur of [600, 200]) {
       const { shapes } = place(P({ style, deform, largeur, tours: 3, bras: 1, brins: 3, croix: 0.4 }))
@@ -75,6 +88,6 @@ describe('motifs', () => {
   })
   it('sans modèle : les mots désignent une planche qui existe', () => {
     for (const [t, style] of [['des tortues en spirale', 'creature'], ['un Labyrinthe bleu', 'labyrinthe'], ['pied-de-poule', 'poule'], ['des nœuds celtiques', 'hexagones'], ['escaliers', 'empilement']]) expect(localAssist(t, DEFAUTS)!.params.style, t).toBe(style)
-    expect(localAssist('des tortues en spirale', DEFAUTS)!.params.deform).toBe('spirale'); expect(localAssist('bonjour', DEFAUTS)).toBeNull(); expect(PLANCHES.length).toBe(31)
+    expect(localAssist('des tortues en spirale', DEFAUTS)!.params.deform).toBe('spirale'); expect(localAssist('bonjour', DEFAUTS)).toBeNull(); expect(PLANCHES.length).toBe(38)
   })
 })

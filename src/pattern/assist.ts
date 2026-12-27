@@ -2,7 +2,7 @@
  * Assistant de l'atelier Motifs : ce que le modèle peut répondre (`ASSIST_SCHEMA`), le bornage de sa réponse, et
  * l'interprète local par mots-clés quand le modèle est injoignable. Aussi chargé par la route `api/pattern.ts` : rien du navigateur ici.
  */
-import { CREATURES, DEFAUTS, DEFORMS, PALETTES, STYLES, SYMS, crosses, sanitise, type Params, type Sym } from './motifs'
+import { CREATURES, DECORS, DEFAUTS, DEFORMS, PALETTES, STYLES, SYMS, crosses, sanitise, type Params, type Sym } from './motifs'
 
 const P = PALETTES
 /** Planches de départ : elles repartent des réglages par défaut et gardent seulement le format du panneau. */
@@ -13,6 +13,13 @@ export const PLANCHES: [string, unknown][] = [
   ['Vagues carrées', { style: 'carres', module: 60, brins: 3, epais: 0.7, seed: 3 }],
   ['Labyrinthe', { style: 'labyrinthe', module: 26 }],
   ['Vannerie', { style: 'vannerie', module: 46, niveaux: 3, ...P.Cuivre }],
+  ['Méandres', { style: 'meandres', module: 44, epais: 0.6, desordre: 0.1, coupes: 0, contour: 0, seed: 4, ...P.Sauge }],
+  ['Formes découpées', { style: 'meandres', module: 70, epais: 0.68, desordre: 0.35, coupes: 0.4, contour: 0, seed: 12, ...P.Atelier }],
+  ['Taches d’encre', { style: 'meandres', module: 44, epais: 0.7, desordre: 0.2, coupes: 0.45, contour: 0, seed: 9, ...P.Encre, fond: '#ffffff', couleurs: ['#0b0b0d'] }],
+  ['Lagon', { style: 'meandres', module: 74, epais: 0.5, desordre: 0.9, coupes: 0.15, decor: 'pois', contour: 0, seed: 5, fond: '#ffffff', trait: '#0b6b52', couleurs: ['#12b18d'] }],
+  ['Terrazzo', { style: 'galets', module: 100, jeu: 0.06, desordre: 0.9, decor: 'lisere', contour: 0, seed: 3, ...P.Terrazzo }],
+  ['Galets quadrillés', { style: 'galets', module: 100, jeu: 0.03, desordre: 0.75, decor: 'grille', contour: 0, seed: 8, fond: '#fffdf8', trait: '#5b4a55', couleurs: ['#45897f', '#7e9b62', '#d95a4f', '#f9b84a', '#a32a17', '#c99f88'] }],
+  ['Agates', { style: 'galets', module: 110, jeu: 0.08, desordre: 0.5, brins: 5, contour: 0, seed: 2, ...P.Menthe, couleurs: ['#bff0d4', '#3fa796', '#f5c26b', '#e8694f'] }],
   ['Triades en Y', { style: 'triades', module: 40, jeu: 0.17, contour: 3, ...P.Encre }],
   ['Barres tournantes', { style: 'briques', module: 34, contour: 4, jeu: 0.12, ...P.Encre }],
   ['Cubes lamés', { style: 'cubes', module: 50, niveaux: 4, ...P.Menthe }],
@@ -50,7 +57,7 @@ const list = (items: unknown) => ({ type: 'array', items }), num = { type: 'numb
 export const ASSIST_SCHEMA = obj({
   style: { type: 'string', enum: Object.keys(STYLES) },
   reglages: list(obj({ nom: { type: 'string', enum: [...NOMS] }, valeur: num })),
-  deform: { type: 'string', enum: [...DEFORMS] }, morphe: { type: 'string', enum: ['non', 'x', 'y', 'centre'] }, figure: { type: 'string', enum: ['poissons', 'triangles'] },
+  deform: { type: 'string', enum: [...DEFORMS] }, morphe: { type: 'string', enum: ['non', 'x', 'y', 'centre'] }, figure: { type: 'string', enum: ['poissons', 'triangles'] }, decor: { type: 'string', enum: [...DECORS] },
   fond: str, trait: str, couleurs: list(str),
   creature: { type: 'string', enum: ['actuelle', 'nouvelle', ...Object.keys(CREATURES)] },
   dessin: obj({ sym: { type: 'string', enum: [...SYMS] }, lisse: { type: 'boolean' }, bords: list(list(obj({ u: num, v: num }))), yeux: list(obj({ x: num, y: num })) }),
@@ -61,7 +68,7 @@ export interface Assist { params: Params; explication: string; conseil: string }
 /** Applique la réponse du modèle aux réglages en place ; null si elle est inexploitable. */
 export function applyAssist(x: unknown, cur: Params): Assist | null {
   if (!x || typeof x !== 'object') return null
-  const o = x as Record<string, unknown>, patch: Record<string, unknown> = { style: o.style, deform: o.deform, morphe: o.morphe, figure: o.figure, fond: o.fond, trait: o.trait, couleurs: o.couleurs }
+  const o = x as Record<string, unknown>, patch: Record<string, unknown> = { style: o.style, deform: o.deform, morphe: o.morphe, figure: o.figure, decor: o.decor, fond: o.fond, trait: o.trait, couleurs: o.couleurs }
   if (typeof o.style !== 'string' || !Object.hasOwn(STYLES, o.style)) return null
   for (const q of Array.isArray(o.reglages) ? o.reglages : []) if (q && NOMS.includes(q.nom)) patch[q.nom] = q.valeur
   let conseil = typeof o.conseil === 'string' ? o.conseil.slice(0, 400) : ''
@@ -84,6 +91,7 @@ const MOTS: [string, string][] = [
   ['chat|matou|felin', 'Chats'], ['spirale? de tortue', 'Spirale de tortues'], ['tortue|lezard|reptile', 'Tortues'], ['oiseau|vol d|hirondelle', 'Vol d’oiseaux'], ['poisson', 'Banc de poissons'], ['cocotte|pajarita|nasride', 'Cocottes'], ['danseur|personnage|bonhomme', 'Danseurs'],
   ['metamorphos|transform', 'Métamorphose'], ['cercle|poincare|hyperbol', 'Limite du cercle'], ['impossible|penrose|tribar', 'Triangles impossibles'], ['triade|en y|tripode', 'Triades en Y'], ['barre|brique', 'Barres tournantes'],
   ['empil|escalier|ville', 'Empilement'], ['cube|isometri', 'Cubes lamés'], ['noeud|celt|entrelac', 'Nœuds'], ['labyrinth', 'Labyrinthe'], ['vanner|tress|panier|osier', 'Vannerie'], ['bulle|sphere|vasarely|op.?art', 'Bulle'], ['houle|vague|ondul', 'Houle'],
+  ['galet|caillou|terrazzo', 'Terrazzo'], ['agate', 'Agates'], ['tache', 'Taches d’encre'], ['decoup|matisse', 'Formes découpées'], ['blob|meandre|organique|amibe|turing', 'Méandres'],
   ['pied.de.poule|tissu', 'Pied-de-poule'], ['ecaille|seigaiha|sirene', 'Écailles'], ['chanvre|asanoha|japon|etoile', 'Feuille de chanvre'], ['hexagon|alveol|miel', 'Hexagones gigognes'], ['chevron|zigzag', 'Chevrons'], ['damier|echec', 'Bulle'], ['ruban|truchet|courbe|serpent', 'Rubans en fête'],
 ]
 const TEINTES: [string, string][] = [['noir et blanc|noir|encre', 'Encre'], ['gravure|sepia|escher', 'Gravure'], ['multicolore|color|fete', 'Fête'], ['bleu|nuit', 'Nuit et jour'], ['cuivre|orange|bois|terre|marron', 'Cuivre'], ['vif|pop|riso|primaire', 'Riso'], ['menthe|vert|turquoise', 'Menthe']]

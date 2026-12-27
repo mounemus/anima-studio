@@ -8,7 +8,7 @@ import { usePhone } from '../ui/phone'
 import { dxf } from '../islamic/draw'
 import { reliefSolid } from '../islamic/trace'
 import { PLANCHES, askAssist, localAssist, planche } from './assist'
-import { CREATURES, DEFAUTS, PALETTES, STYLES, SYMS, SYM_INFO, baseEdges, crosses, hyperbolic, outlineOf, paint, periodic, place, sanitise, svg, tileParams, toEdge, toWorld, type Creature, type P2, type Params, type Sym } from './motifs'
+import { CREATURES, DECORS, DEFAUTS, PALETTES, STYLES, SYMS, SYM_INFO, baseEdges, crosses, hyperbolic, outlineOf, paint, periodic, place, sanitise, svg, tileParams, toEdge, toWorld, type Creature, type Decor, type P2, type Params, type Sym } from './motifs'
 
 const Relief = lazy(() => import('./Relief').then((m) => ({ default: m.Relief })))   // three.js n'est chargé qu'à la première vue 3D
 
@@ -116,6 +116,9 @@ const REGLES: Partial<Record<keyof Params, [string, number, number, number]>> = 
   epais: ['Épaisseur des rubans', 0.2, 0.95, 0.01], brins: ['Brins par ruban', 1, 5, 1], melange: ['Lignes droites', 0, 1, 0.05], croix: ['Croisements dessus-dessous', 0, 1, 0.05], coupes: ['Coupures', 0, 0.8, 0.02],
   desordre: ['Désordre', 0, 1, 0.02], jeu: ['Vide entre les pièces', 0, 0.4, 0.01], niveaux: ['Subdivision', 2, 7, 1], hp: ['Figures autour du centre', 3, 8, 1], hq: ['Polygones par sommet', 3, 8, 1],
 }
+/** Le même réglage porte un autre nom selon le style. */
+const NOMS_BLOBS: Partial<Record<keyof Params, string>> = { epais: 'Part de plein', desordre: 'Formes inégales', coupes: 'Morceaux séparés', brins: 'Anneaux', jeu: 'Vide entre les galets' }
+const DECOR_NOMS: Record<Decor, string> = { aucun: 'Sans', lisere: 'Liseré', pois: 'Confettis', grille: 'Quadrillage' }
 
 export function PatternStudio() {
   const [p, setP] = useState<Params>(() => { try { return sanitise(JSON.parse(localStorage.getItem(KEY) ?? 'null')) } catch { return DEFAUTS } })
@@ -221,10 +224,11 @@ export function PatternStudio() {
                 {familles.map((f) => <optgroup key={f} label={f} style={{ color: '#f2f2f5', background: '#16171f' }}>{Object.entries(STYLES).filter(([, s]) => s.famille === f).map(([k, s]) => <option key={k} value={k} style={{ color: '#f2f2f5', background: '#16171f' }}>{s.nom}</option>)}</optgroup>)}
               </select>
             </label>
-            {(Object.keys(REGLES) as (keyof Params)[]).filter(has).map((k) => { const [l, a, b, s] = REGLES[k]!; return <Slider key={k} label={l} min={a} max={b} step={s} value={p[k] as number} onChange={(v) => set({ [k]: v })} /> })}
+            {(Object.keys(REGLES) as (keyof Params)[]).filter(has).map((k) => { const [l, a, b, s] = REGLES[k]!; return <Slider key={k} label={(st.famille === 'Blobs' && NOMS_BLOBS[k]) || l} min={a} max={b} step={s} value={p[k] as number} onChange={(v) => set({ [k]: v })} /> })}
             {p.style === 'limite' && !hyperbolic(p.hp, p.hq) && <p style={{ ...hint, color: '#ffd200' }}>Avec {p.hp} et {p.hq}, le pavage est plat ou fermé sur lui-même : le nombre de polygones par sommet est relevé au plus petit qui convient.</p>}
             {has('figure') && <div style={row}>{(['poissons', 'triangles'] as const).map((f) => <button key={f} aria-pressed={p.figure === f} onClick={() => set({ figure: f })} style={{ ...on(p.figure === f), flex: 1 }}>{f === 'poissons' ? 'Poissons' : 'Triangles'}</button>)}</div>}
             {has('figure') && p.figure === 'poissons' && <Slider label="Courbure des poissons" min={0} max={0.95} step={0.01} value={p.force} onChange={(force) => set({ force })} />}
+            {has('decor') && <div style={row} role="group" aria-label="Décor">{DECORS.map((d) => <button key={d} aria-pressed={p.decor === d} onClick={() => set({ decor: d })} style={{ ...on(p.decor === d), flex: 1 }}>{DECOR_NOMS[d]}</button>)}</div>}
             {has('coeurs') && <label style={{ display: 'flex', gap: 6, fontSize: 12, margin: '8px 0' }}><input type="checkbox" checked={p.coeurs} onChange={(e) => set({ coeurs: e.target.checked })} style={{ accentColor: ACCENT }} />Pastilles et petits triangles</label>}
             {has('seed') && <button onClick={() => set({ seed: Math.floor(Math.random() * 1e6) })} style={{ ...btn, width: '100%', marginTop: 8 }}>Autre tirage</button>}
           </Section>

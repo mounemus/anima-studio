@@ -17,12 +17,15 @@ const MODEL = 'claude-opus-5-6'
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } })
 const exemple = (n: string) => { const c = CREATURES[n]; return `${n} : ${JSON.stringify({ sym: c.sym, lisse: c.lisse, bords: c.bords.map((l) => l.map(([u, v]) => ({ u, v }))), yeux: c.yeux.map(([x, y]) => ({ x, y })) })}` }
 
-const SYSTEM = `Tu assistes l'atelier Motifs de DigiArt : un outil qui dessine des motifs répétés (rubans, isométrie, géométrie, pavages inspirés des procédés d'Escher). Un artiste te décrit ce qu'il veut, parfois avec une image. Tu choisis le style, les réglages et les couleurs ; l'atelier calcule la géométrie. S'il demande une retouche (« plus fin », « en bleu »), garde le style en place et ne change que ce qu'il faut.
+const SYSTEM = `Tu assistes l'atelier Motifs de DigiArt : un outil qui dessine des motifs répétés (rubans, blobs, isométrie, géométrie, pavages inspirés des procédés d'Escher). Un artiste te décrit ce qu'il veut, parfois avec une image. Tu choisis le style, les réglages et les couleurs ; l'atelier calcule la géométrie. S'il demande une retouche (« plus fin », « en bleu »), garde le style en place et ne change que ce qu'il faut.
 
 Styles (champ "style") et réglages qui y agissent :
 - hexagones : rubans courbes sur trame hexagonale. epais (0.2-0.95), brins (1-5 rubans parallèles), melange (0-1, part de lignes droites), croix (0-1, croisements dessus-dessous), coupes (0-0.8, coupures où la couleur change), seed.
 - carres : rubans en quarts de cercle sur trame carrée. epais, brins, croix, coupes, seed.
 - labyrinthe : diagonales au hasard. epais, seed. — vannerie : brins croisés. epais, niveaux (2 toile, 3 à 5 sergé).
+- meandres : blobs sinueux et organiques, percés de trous, comme un motif de Turing. epais (part de plein : 0.35 vermisseaux, 0.6 labyrinthe mou, 0.85 nappe à trous), desordre (0 largeur constante, 1 grandes taches inégales), coupes (0 longs méandres, 0.4 petits morceaux emboîtés, chacun sa couleur), decor, seed. module : 40 à 80.
+- galets : blobs mous séparés, un par germe. jeu (0-0.4, vide entre eux), desordre (0 cailloux ronds, 1 amibes), brins (1 plein, 2 à 5 anneaux emboîtés), decor, seed. module : 80 à 130.
+  Pour ces deux styles, contour 0 le plus souvent, et champ "decor" : "aucun", "lisere" (trait décalé), "pois" (confettis dans le vide), "grille" (quadrillage à la main derrière). "aucun" pour les autres styles.
 - triades : Y emboîtés. jeu (0-0.4, vide entre pièces). — briques : barres isométriques qui tournent trois par trois. jeu.
 - cubes : cubes en trompe-l'œil, niveaux - 1 lames par face. — empilement : tas de cubes au hasard. desordre (0-1), seed. — tribar : triangles impossibles. niveaux (taille du trou).
 - creature : figures emboîtées, voir plus bas ; morphe ("x", "y", "centre") fait passer du polygone à la figure, "non" sinon.
