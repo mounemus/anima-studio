@@ -31,6 +31,7 @@ const Kinect = page(() => import('./kinect/KinectStudio').then((m) => m.KinectSt
 const Capture = page(() => import('./kinect/CapturePage').then((m) => m.CapturePage))
 const Islamic = page(() => import('./islamic/IslamicStudio').then((m) => m.IslamicStudio))
 const Jewel = page(() => import('./jewel/JewelStudio').then((m) => m.JewelStudio))
+const Pattern = page(() => import('./pattern/PatternStudio').then((m) => m.PatternStudio))
 const Admin = page(() => import('./admin/AdminPage').then((m) => m.AdminPage))
 
 const gated = (C: ComponentType) => <FrontGate><C /></FrontGate>
@@ -58,6 +59,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="/capture" element={gated(Capture)} />
             <Route path="/islamic" element={gated(Islamic)} />
             <Route path="/jewel" element={gated(Jewel)} />
+            <Route path="/pattern" element={gated(Pattern)} />
             <Route path="/admin" element={<Admin />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
