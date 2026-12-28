@@ -95,11 +95,40 @@ export function joinMeshes(ms: MeshIn[]): Required<MeshIn> {
   return out
 }
 
+/** Placement d'un motif dans la brosse. */
+export interface AlphaT { scale: number; rot: number; flip: boolean; inv: boolean; tile: number; proj: 'surface' | 'ecran' | 'objet' }
 export interface DabOpts {
   brush: Brush; r: number; s: number; neg: boolean
   color?: [number, number, number]
   alpha?: { w: number; h: number; d: Float32Array } | null    // motif en niveaux 0..1
-  up?: number[]                                                // haut du motif du tampon
+  at?: AlphaT
+  up?: number[]                    // haut du motif
+  roll?: number                    // motif déroulé le long du trait : distance parcourue
+  fall?: Float32Array | null       // profil du centre au bord ; absent : celui de l'outil
+  view?: number[]                  // direction du regard
+  cyl?: boolean                    // la brosse est un cylindre dans l'axe du regard, pas une boule
+  front?: boolean                  // seulement les faces tournées vers l'œil
+  bare?: boolean                   // ignore le masque : la zone protégée se travaille aussi
+  linked?: boolean                 // seulement la surface reliée au point touché
+  flat?: boolean                   // sans accumulation : repasser dans le même trait n'ajoute rien
+  auto?: number                    // lissage après chaque touche
+  normR?: number; posR?: number    // rayons de lecture de l'orientation et du plan, en part de la brosse
+  lock?: boolean                   // l'orientation du début du trait est gardée
+  k?: number[]                     // réglages propres à l'outil (voir SPECS)
+}
+export interface Spec { label: string; min: number; max: number; step: number; def: number; hint: string }
+const plan: Spec[] = [{ label: 'Décalage du plan', min: -0.5, max: 0.5, step: 0.01, def: 0, hint: 'Au-dessus ou au-dessous de la surface moyenne' }]
+/** Les réglages que seul cet outil possède. */
+export const SPECS: Partial<Record<Brush, Spec[]>> = {
+  argile: [{ label: 'Épaisseur du boudin', min: 0.02, max: 0.6, step: 0.01, def: 0.16, hint: 'Hauteur ajoutée à chaque passage, en part du rayon' }],
+  brosse: [{ label: 'Pincement', min: 0, max: 1, step: 0.02, def: 0, hint: 'Resserre la matière en la soulevant : crête plus nette' }],
+  etirer: [{ label: 'Pincement', min: 0, max: 1, step: 0.02, def: 0, hint: 'Affine la mèche pendant qu’on la tire' }],
+  elastique: [{ label: 'Portée', min: 2, max: 10, step: 0.5, def: 6, hint: 'Jusqu’où le voisinage suit, en rayons' }],
+  lisser: [{ label: 'Passes par touche', min: 1, max: 12, step: 1, def: 3, hint: 'Un maillage fin demande plus de passes' }, { label: 'Garder le volume', min: 0, max: 1, step: 0.05, def: 0, hint: 'Lisse sans faire fondre la forme' }],
+  pli: [{ label: 'Pincement', min: 0, max: 1, step: 0.02, def: 0.25, hint: 'Resserrement du sillon' }, { label: 'Profondeur', min: 0, max: 1, step: 0.02, def: 0.22, hint: 'Creux du sillon' }],
+  couche: [{ label: 'Épaisseur', min: 0.02, max: 1, step: 0.02, def: 0.25, hint: 'En part du rayon' }],
+  tampon: [{ label: 'Profondeur', min: 0.02, max: 1.5, step: 0.02, def: 0.35, hint: 'Relief du motif, en part du rayon' }],
+  aplatir: plan, racler: plan, combler: plan,
 }
 interface Grab { i: Uint32Array; f: Float32Array; m: M3; c: number[] }
 interface Snap { pieces: Piece[]; cur: number }
@@ -117,7 +146,8 @@ export class Clay {
   private mark = new Uint32Array(0); private tick = 0
   // le geste en cours
   private p0: Float32Array | null = null; private n0: Float32Array | null = null
-  private lay: Float32Array | null = null
+  private lay: Float32Array | null = null; private pt0: Float32Array | null = null; private mk0: Float32Array | null = null
+  private held: number[][] = []
   private grabs: Grab[] = []; private lastGrab: Set<number> | null = null
   touched = new Set<number>()
 
@@ -161,7 +191,7 @@ export class Clay {
   begin() {
     this.edit()
     const h = this.past[this.past.length - 1]
-    this.p0 = h.pieces.find((p) => p.id === h.cur)!.pos; this.n0 = this.nrm.slice(); this.lay = null; this.grabs = []; this.lastGrab = null; this.touched.clear()
+    const o = h.pieces.find((p) => p.id === h.cur)!; this.p0 = o.pos; this.pt0 = o.paint; this.mk0 = o.mask; this.held = []; this.n0 = this.nrm.slice(); this.lay = null; this.grabs = []; this.lastGrab = null; this.touched.clear()
   }
   end() {
     const p = this.piece, L = p.layers.find((l) => l.id === p.layer)
@@ -170,22 +200,32 @@ export class Clay {
       for (const i of this.touched) for (let k = i * 3; k < i * 3 + 3; k++) d[k] += (p.pos[k] - this.p0[k]) / w
       p.layers = p.layers.map((l) => (l === L ? { ...L, d } : l))
     }
-    this.p0 = this.n0 = this.lay = null; this.grabs = []; this.lastGrab = null; this.version++
+    this.p0 = this.n0 = this.lay = this.pt0 = this.mk0 = null; this.grabs = []; this.lastGrab = null; this.version++
   }
 
   /** Attrape la matière autour d'un point (Déplacer, Élastique). */
   grab(c: ArrayLike<number>, o: DabOpts, sym: M3[]) {
     const { pos, mask } = this.piece, V = this.V
     this.grabs = sym.map((m) => {
-      const q = mul(m, c), is: number[] = [], fs: number[] = [], el = o.brush === 'elastique', R = el ? o.r * 6 : o.r, R2 = R * R
+      const q = mul(m, c), is: number[] = [], fs: number[] = [], el = o.brush === 'elastique', R = el ? o.r * (o.k?.[0] ?? 6) : o.r, R2 = R * R
+      const w = o.view ? mul(m, o.view) : null, keep = o.linked ? this.island(q, R) : null
       for (let i = 0; i < V; i++) {
-        const x = pos[i * 3] - q[0], y = pos[i * 3 + 1] - q[1], z = pos[i * 3 + 2] - q[2], d2 = x * x + y * y + z * z
-        if (d2 > R2) continue
-        const t = 1 - d2 / R2, f = (el ? t * t : t * t) * (1 - mask[i])
+        const x = pos[i * 3] - q[0], y = pos[i * 3 + 1] - q[1], z = pos[i * 3 + 2] - q[2]; let d2 = x * x + y * y + z * z
+        if (w && o.cyl) d2 -= (x * w[0] + y * w[1] + z * w[2]) ** 2
+        if (d2 > R2 || (keep && !keep.has(i))) continue
+        const see = w && o.front ? facing(this.nrm, i, w) : 1; if (!see) continue
+        const t = 1 - d2 / R2, f = (o.fall && !el ? curve(o.fall, Math.sqrt(d2 / R2)) : t * t) * see * (o.bare ? 1 : 1 - mask[i])
         if (f > 0) { is.push(i); fs.push(f) }
       }
       return { i: Uint32Array.from(is), f: Float32Array.from(fs), m, c: q }
     })
+  }
+  /** Les sommets d'une boule reliés au point touché sans en sortir. */
+  private island(c: number[], R: number): Set<number> {
+    const { pos } = this.piece, topo = this.topo(), R2 = R * R, d = (i: number) => (pos[i * 3] - c[0]) ** 2 + (pos[i * 3 + 1] - c[1]) ** 2 + (pos[i * 3 + 2] - c[2]) ** 2
+    let from = 0, best = Infinity; for (let i = 0; i < this.V; i++) { const q = d(i); if (q < best) { best = q; from = i } }
+    const seen = new Set([from]), todo = [from]; while (todo.length) { const v = todo.pop()!; for (let e = topo.ns[v]; e < topo.ns[v + 1]; e++) { const u = topo.n[e]; if (!seen.has(u) && d(u) < R2) { seen.add(u); todo.push(u) } } }
+    return seen
   }
   /** Tire ce qui a été attrapé : `d` est le déplacement total depuis le début du geste. */
   pull(d: ArrayLike<number>, o: DabOpts) {
@@ -213,112 +253,147 @@ export class Clay {
   }
 
   /** Défait le geste en cours sans le terminer (le tampon se redessine tant qu'on le tire). */
-  restart() { const p0 = this.p0; if (!p0) return; const { pos } = this.piece; for (const i of this.touched) for (let k = i * 3; k < i * 3 + 3; k++) pos[k] = p0[k]; this.refresh([...this.touched]); this.touched.clear() }
+  restart() { const p0 = this.p0; if (!p0) return; const { pos } = this.piece; for (const i of this.touched) for (let k = i * 3; k < i * 3 + 3; k++) pos[k] = p0[k]; this.refresh([...this.touched]); this.touched.clear(); this.lay = null; this.piece.paint.set(this.pt0!); this.piece.mask.set(this.mk0!); this.version++ }
   /** Une touche de brosse en `c`. `d` : déplacement depuis la touche précédente. */
   dab(c: ArrayLike<number>, d: ArrayLike<number>, o: DabOpts, sym: M3[]) {
     const all = new Set<number>()
-    for (const m of sym) this.one(mul(m, c), mul(m, d), o, m, all)
+    sym.forEach((m, i) => this.one(mul(m, c), mul(m, d), o, m, all, i))
     this.version++
     if (o.brush === 'masque' || o.brush === 'peindre' || o.brush === 'estomper') return
     for (const i of all) this.touched.add(i)
     this.refresh(all)
   }
 
-  private one(c: number[], d: number[], o: DabOpts, m: M3, all: Set<number>) {
+  private one(c: number[], d: number[], o: DabOpts, m: M3, all: Set<number>, which: number) {
     const P = this.piece, { pos, mask, paint } = P, V = this.V, nrm = this.nrm, r = o.r, r2 = r * r, s = o.s, sg = o.neg ? -1 : 1
-    const near: number[] = [], fall: number[] = []
-    let ax = 0, ay = 0, az = 0, cx = 0, cy = 0, cz = 0, cw = 0
+    const free = (i: number) => (o.bare ? 1 : 1 - mask[i])
+    const near: number[] = [], fall: number[] = [], w = o.view ? mul(m, o.view) : null, cyl = !!(o.cyl && w), keep = o.linked ? this.island(c, r * 1.2) : null
+    const nr = r2 * (o.normR ?? 0.6) ** 2, pr = r2 * (o.posR ?? 0.6) ** 2
+    let ax = 0, ay = 0, az = 0, cx = 0, cy = 0, cz = 0, cw = 0, nw = 0
     for (let i = 0; i < V; i++) {
-      const x = pos[i * 3] - c[0]; if (x > r || x < -r) continue
-      const y = pos[i * 3 + 1] - c[1], z = pos[i * 3 + 2] - c[2], q = x * x + y * y + z * z
+      const x = pos[i * 3] - c[0]; if (!cyl && (x > r || x < -r)) continue
+      const y = pos[i * 3 + 1] - c[1], z = pos[i * 3 + 2] - c[2]; let q = x * x + y * y + z * z
+      if (cyl) q -= (x * w![0] + y * w![1] + z * w![2]) ** 2
       if (q >= r2) continue
-      const t = 1 - q / r2, f = t * t
-      near.push(i); fall.push(f)
-      if (q < r2 * 0.36) { ax += nrm[i * 3] * f; ay += nrm[i * 3 + 1] * f; az += nrm[i * 3 + 2] * f; cx += pos[i * 3] * f; cy += pos[i * 3 + 1] * f; cz += pos[i * 3 + 2] * f; cw += f }
+      const see = w && o.front ? facing(nrm, i, w) : 1; if (!see) continue
+      if (keep && !keep.has(i)) continue
+      const t = 1 - q / r2, f = t * t * see
+      near.push(i); fall.push(o.fall ? curve(o.fall, Math.sqrt(q / r2)) * see : f)
+      if (q < nr) { ax += nrm[i * 3] * f; ay += nrm[i * 3 + 1] * f; az += nrm[i * 3 + 2] * f; nw += f }
+      if (q < pr) { cx += pos[i * 3] * f; cy += pos[i * 3 + 1] * f; cz += pos[i * 3 + 2] * f; cw += f }
     }
     if (!near.length) return
-    if (cw === 0) { for (let k = 0; k < near.length; k++) { const i = near[k]; ax += nrm[i * 3]; ay += nrm[i * 3 + 1]; az += nrm[i * 3 + 2] } cx = c[0]; cy = c[1]; cz = c[2]; cw = 1 }
+    if (nw === 0) for (const i of near) { ax += nrm[i * 3]; ay += nrm[i * 3 + 1]; az += nrm[i * 3 + 2] }
+    if (cw === 0) { cx = c[0]; cy = c[1]; cz = c[2]; cw = 1 }
     { const l = Math.hypot(ax, ay, az) || 1; ax /= l; ay /= l; az /= l; cx /= cw; cy /= cw; cz /= cw }
+    if (o.lock) { const h = (this.held[which] ??= [ax, ay, az]); [ax, ay, az] = h }
 
-    if (o.brush === 'masque') { for (let k = 0; k < near.length; k++) { const i = near[k]; mask[i] = Math.max(0, Math.min(1, mask[i] + sg * Math.min(1, fall[k] * 2.5) * s)) } return }
-    if (o.brush === 'peindre') {
-      const q = o.color ?? [1, 1, 1]
+    // Le motif : une valeur par sommet, qui module n'importe quel outil.
+    let al: Float32Array | null = null
+    if (o.alpha) {
+      const T = o.at ?? { scale: 1, rot: 0, flip: false, inv: false, tile: 1, proj: 'surface' }, A = o.alpha; al = new Float32Array(near.length)
+      let n = [ax, ay, az]; if (T.proj === 'ecran' && w) n = [-w[0], -w[1], -w[2]]
+      const rolled = o.roll !== undefined && Math.hypot(d[0], d[1], d[2]) > 1e-9, u = rolled ? d : mul(m, o.up ?? [0, 1, 0]), k0 = u[0] * n[0] + u[1] * n[1] + u[2] * n[2]
+      let bx = u[0] - k0 * n[0], by = u[1] - k0 * n[1], bz = u[2] - k0 * n[2]; const l = Math.hypot(bx, by, bz)
+      if (l < 1e-3 * Math.hypot(u[0], u[1], u[2])) { bx = Math.abs(n[0]) < 0.9 ? 1 : 0; by = bx ? 0 : 1; bz = 0 } else { bx /= l; by /= l; bz /= l }
+      const h = (Math.sign(m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])) || 1) * (T.flip ? -1 : 1)   // miroir : le motif aussi
+      const tx = (by * n[2] - bz * n[1]) * h, ty = (bz * n[0] - bx * n[2]) * h, tz = (bx * n[1] - by * n[0]) * h, co = Math.cos(T.rot * h), si = Math.sin(T.rot * h), sc = Math.max(0.05, T.scale), tile = Math.max(1, T.tile)
       for (let k = 0; k < near.length; k++) {
-        const i = near[k], a = Math.min(1, fall[k] * 2) * s * (1 - mask[i]), w = paint[i * 4 + 3]
-        if (o.neg) { paint[i * 4 + 3] = w * (1 - a); continue }                    // gommer : la matière reparaît
-        const na = w + a * (1 - w), t = na > 1e-4 ? a / na : 1
+        const j = near[k] * 3, ex = pos[j] - c[0], ey = pos[j + 1] - c[1], ez = pos[j + 2] - c[2]; let v: number
+        if (T.proj === 'objet') {     // motif collé à l'objet, projeté selon les trois axes et mêlé d'après l'orientation
+          const g = tile / (2 * r * sc), nx = Math.abs(nrm[j]) ** 3, ny = Math.abs(nrm[j + 1]) ** 3, nz = Math.abs(nrm[j + 2]) ** 3, one = (p: number, q: number) => sample(A, frac(p * g * co - q * g * si), frac(p * g * si + q * g * co))
+          v = (one(pos[j + 2], pos[j + 1]) * nx + one(pos[j], pos[j + 2]) * ny + one(pos[j], pos[j + 1]) * nz) / (nx + ny + nz || 1)
+        } else {
+          let p = (ex * tx + ey * ty + ez * tz) / (r * sc), q = (ex * bx + ey * by + ez * bz) / (r * sc)
+          if (rolled) q += o.roll! / (r * sc)
+          const p2 = p * co - q * si; q = p * si + q * co; p = p2
+          const U = p * 0.5 * tile + 0.5, W = 0.5 - q * 0.5 * tile
+          v = rolled || tile > 1 ? sample(A, tile > 1 || rolled && (U < 0 || U > 1) ? frac(U) : U, frac(W)) : U < 0 || W < 0 || U > 1 || W > 1 ? 0 : sample(A, U, W)
+        }
+        al[k] = T.inv ? 1 - v : v
+      }
+    }
+    /** Poids d'un sommet : le profil choisi tel quel, sinon celui de l'outil (renforcé de `b`), fois le motif. */
+    const F = (k: number, b: number) => (o.fall ? fall[k] : Math.min(1, fall[k] * b)) * (al ? al[k] : 1)
+    const K = (i: number) => o.k?.[i] ?? SPECS[o.brush]?.[i]?.def ?? 0
+
+    if (o.brush === 'masque') {
+      const from = this.mk0; if (o.flat && !this.lay) this.lay = new Float32Array(V)
+      near.forEach((i, k) => { let f = F(k, 2.5) * s; if (o.flat && from) { f = this.lay![i] = Math.max(this.lay![i], f); mask[i] = Math.max(0, Math.min(1, from[i] + sg * f)) } else mask[i] = Math.max(0, Math.min(1, mask[i] + sg * f)) })
+      return
+    }
+    if (o.brush === 'peindre') {
+      const q = o.color ?? [1, 1, 1], from = this.pt0; if (o.flat && !this.lay) this.lay = new Float32Array(V)
+      near.forEach((i, k) => {
+        let a = F(k, 2) * s * free(i)
+        if (o.flat && from) { if (a <= this.lay![i]) return; this.lay![i] = a; for (let j = 0; j < 4; j++) paint[i * 4 + j] = from[i * 4 + j] }   // l'opacité du trait est un plafond
+        const v = paint[i * 4 + 3]; if (o.neg) { paint[i * 4 + 3] = v * (1 - a); return }
+        const na = v + a * (1 - v), t = na > 1e-4 ? a / na : 1
         for (let j = 0; j < 3; j++) paint[i * 4 + j] += (q[j] - paint[i * 4 + j]) * t
         paint[i * 4 + 3] = na
-      }
+      })
       return
     }
     const topo = this.topo()
     if (o.brush === 'estomper') {
       const out = new Float32Array(near.length * 4)
       near.forEach((i, k) => { const a = topo.ns[i], b = topo.ns[i + 1], n = b - a; if (!n) return
-        let w = 0; for (let e = a; e < b; e++) { const u = topo.n[e] * 4, al = paint[u + 3]; w += al; for (let j = 0; j < 3; j++) out[k * 4 + j] += paint[u + j] * al }
-        for (let j = 0; j < 3; j++) out[k * 4 + j] = w > 1e-5 ? out[k * 4 + j] / w : paint[i * 4 + j]
-        out[k * 4 + 3] = w / n })
-      near.forEach((i, k) => { const f = Math.min(1, fall[k] * 2) * s * (1 - mask[i]); for (let j = 0; j < 4; j++) paint[i * 4 + j] += (out[k * 4 + j] - paint[i * 4 + j]) * f })
+        let q = 0; for (let e = a; e < b; e++) { const u = topo.n[e] * 4, v = paint[u + 3]; q += v; for (let j = 0; j < 3; j++) out[k * 4 + j] += paint[u + j] * v }
+        for (let j = 0; j < 3; j++) out[k * 4 + j] = q > 1e-5 ? out[k * 4 + j] / q : paint[i * 4 + j]
+        out[k * 4 + 3] = q / n })
+      near.forEach((i, k) => { const f = F(k, 2) * s * free(i); for (let j = 0; j < 4; j++) paint[i * 4 + j] += (out[k * 4 + j] - paint[i * 4 + j]) * f })
       return
     }
 
     for (const i of near) all.add(i)
+    const relax = (force: number) => {
+      const out = new Float32Array(near.length * 3)
+      near.forEach((i, k) => { this.average(i, topo, pos, out, k) })
+      near.forEach((i, k) => { const f = Math.max(-1, Math.min(1, F(k, 1.5) * force * free(i))); for (let j = 0; j < 3; j++) pos[i * 3 + j] += (out[k * 3 + j] - pos[i * 3 + j]) * f })
+    }
     if (o.brush === 'lisser') {
-      const passes = 1 + Math.round(s * 4)
-      for (let p = 0; p < passes; p++) {
-        const out = new Float32Array(near.length * 3)
-        near.forEach((i, k) => { this.average(i, topo, pos, out, k) })
-        near.forEach((i, k) => { const f = Math.min(1, fall[k] * 1.5) * Math.min(1, s * 1.5) * (1 - mask[i]) * 0.8; for (let j = 0; j < 3; j++) pos[i * 3 + j] += (out[k * 3 + j] - pos[i * 3 + j]) * f })
-      }
+      const f = Math.min(1, s * 1.5) * 0.8, back = K(1)
+      for (let p = 0; p < K(0); p++) { relax(f); if (back) relax(-f * back * 1.03) }      // Taubin : un pas en avant, un pas en arrière
       return
     }
-    // repère tangent du tampon
-    let tx = 0, ty = 0, tz = 0, bx = 0, by = 0, bz = 0
-    if (o.alpha) {
-      const u = mul(m, o.up ?? [0, 1, 0]); const k = u[0] * ax + u[1] * ay + u[2] * az
-      bx = u[0] - k * ax; by = u[1] - k * ay; bz = u[2] - k * az; const l = Math.hypot(bx, by, bz)
-      if (l < 1e-3) { bx = 1; by = 0; bz = 0 } else { bx /= l; by /= l; bz /= l }
-      const h = Math.sign(m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])) || 1   // miroir : le motif aussi
-      tx = (by * az - bz * ay) * h; ty = (bz * ax - bx * az) * h; tz = (bx * ay - by * ax) * h
-    }
     if (o.brush === 'couche' && !this.lay) this.lay = new Float32Array(V)
-    const off = o.brush === 'argile' ? sg * r * 0.16 : 0
+    const off = o.brush === 'argile' ? sg * r * K(0) : r * K(0), pinch = (j: number, x: number, y: number, z: number, g: number) => { const ex = c[0] - x, ey = c[1] - y, ez = c[2] - z, q = ex * ax + ey * ay + ez * az; pos[j] += (ex - q * ax) * g; pos[j + 1] += (ey - q * ay) * g; pos[j + 2] += (ez - q * az) * g }
     for (let k = 0; k < near.length; k++) {
-      const i = near[k], j = i * 3, free = 1 - mask[i]; if (free <= 0) continue
-      let f = fall[k] * s * free
-      const x = pos[j], y = pos[j + 1], z = pos[j + 2]
-      if (o.alpha) {
-        const ex = x - c[0], ey = y - c[1], ez = z - c[2], u = (ex * tx + ey * ty + ez * tz) / r * 0.5 + 0.5, v = 0.5 - (ex * bx + ey * by + ez * bz) / r * 0.5
-        const a = sample(o.alpha, u, v)
-        if (o.brush === 'tampon') { const e = (u < 0.02 || v < 0.02 || u > 0.98 || v > 0.98) ? 0 : a; f = e * s * free * Math.min(1, fall[k] * 6) } else f *= a
-      }
+      const i = near[k], j = i * 3, open = free(i); if (open <= 0) continue
+      const f = F(k, 1) * s * open
       if (f === 0) continue
+      const x = pos[j], y = pos[j + 1], z = pos[j + 2]
       switch (o.brush) {
-        case 'brosse': case 'tampon': { const h = sg * r * (o.brush === 'tampon' ? 0.35 : 0.14) * f; pos[j] += ax * h; pos[j + 1] += ay * h; pos[j + 2] += az * h; break }
+        case 'brosse': { const h = sg * r * 0.14 * f; pos[j] += ax * h; pos[j + 1] += ay * h; pos[j + 2] += az * h; if (K(0)) pinch(j, x, y, z, f * K(0) * 0.35); break }
+        case 'tampon': { const h = sg * r * K(0) * (o.fall ? f : (al ? al[k] : 1) * s * open * Math.min(1, fall[k] * 6)); pos[j] += ax * h; pos[j + 1] += ay * h; pos[j + 2] += az * h; break }
         case 'gonfler': { const h = sg * r * 0.14 * f; pos[j] += nrm[j] * h; pos[j + 1] += nrm[j + 1] * h; pos[j + 2] += nrm[j + 2] * h; break }
         case 'argile': { // remonte la matière vers un plan posé un peu au-dessus de la surface
           const h = off - ((x - cx) * ax + (y - cy) * ay + (z - cz) * az)
-          if (h * sg > 0) { const g = Math.min(1, fall[k] * 3) * s * free * (o.alpha ? f / (fall[k] * s * free || 1) : 1) * 0.5; pos[j] += ax * h * g; pos[j + 1] += ay * h * g; pos[j + 2] += az * h * g }
+          if (h * sg > 0) { const g = F(k, 3) * s * open * 0.5; pos[j] += ax * h * g; pos[j + 1] += ay * h * g; pos[j + 2] += az * h * g }
           break }
         case 'aplatir': case 'racler': case 'combler': {
-          const h = -((x - cx) * ax + (y - cy) * ay + (z - cz) * az)
+          const h = off - ((x - cx) * ax + (y - cy) * ay + (z - cz) * az)
           if ((o.brush === 'racler' && h * sg > 0) || (o.brush === 'combler' && h * sg < 0)) break
-          const g = Math.min(1, fall[k] * 2) * s * free * 0.6 * (o.brush === 'aplatir' ? sg : 1); pos[j] += ax * h * g; pos[j + 1] += ay * h * g; pos[j + 2] += az * h * g; break }
-        case 'pli': case 'pincer': {
-          const ex = c[0] - x, ey = c[1] - y, ez = c[2] - z, q = ex * ax + ey * ay + ez * az, g = f * (o.brush === 'pincer' ? 0.35 * sg : 0.25)
-          pos[j] += (ex - q * ax) * g; pos[j + 1] += (ey - q * ay) * g; pos[j + 2] += (ez - q * az) * g
-          if (o.brush === 'pli') { const h = -sg * r * 0.22 * f * fall[k] * fall[k]; pos[j] += ax * h; pos[j + 1] += ay * h; pos[j + 2] += az * h }
-          break }
+          const g = F(k, 2) * s * open * 0.6 * (o.brush === 'aplatir' ? sg : 1); pos[j] += ax * h * g; pos[j + 1] += ay * h * g; pos[j + 2] += az * h * g; break }
+        case 'pincer': pinch(j, x, y, z, f * 0.35 * sg); break
+        case 'pli': { pinch(j, x, y, z, f * K(0)); const h = -sg * r * K(1) * f * (o.fall ? 1 : fall[k] * fall[k]); pos[j] += ax * h; pos[j + 1] += ay * h; pos[j + 2] += az * h; break }
         case 'couche': { // épaisseur constante, quel que soit le nombre de passages
-          const L = this.lay!, p0 = this.p0!, n0 = this.n0!, g = Math.min(1, fall[k] * 3) * free * s * (o.alpha ? f / (fall[k] * s * free || 1) : 1)
-          if (g > L[i]) { L[i] = g; const h = sg * r * 0.25 * g; pos[j] = p0[j] + n0[j] * h; pos[j + 1] = p0[j + 1] + n0[j + 1] * h; pos[j + 2] = p0[j + 2] + n0[j + 2] * h }
+          const L = this.lay!, p0 = this.p0!, n0 = this.n0!, g = F(k, 3) * open * s
+          if (g > L[i]) { L[i] = g; const h = sg * r * K(0) * g; pos[j] = p0[j] + n0[j] * h; pos[j + 1] = p0[j + 1] + n0[j + 1] * h; pos[j + 2] = p0[j + 2] + n0[j + 2] * h }
           break }
         case 'etirer': case 'pousser': {
-          const q = o.brush === 'pousser' ? d[0] * ax + d[1] * ay + d[2] * az : 0, g = Math.min(1, fall[k] * s * 1.6) * free
-          pos[j] += (d[0] - q * ax) * g; pos[j + 1] += (d[1] - q * ay) * g; pos[j + 2] += (d[2] - q * az) * g; break }
+          const q = o.brush === 'pousser' ? d[0] * ax + d[1] * ay + d[2] * az : 0, g = Math.min(1, F(k, 1) * s * 1.6) * open
+          pos[j] += (d[0] - q * ax) * g; pos[j + 1] += (d[1] - q * ay) * g; pos[j + 2] += (d[2] - q * az) * g
+          if (o.brush === 'etirer' && K(0)) pinch(j, x, y, z, f * K(0) * 0.12)
+          break }
+      }
+      // Sans accumulation : le sommet ne s'éloigne pas de son départ de plus qu'un seul passage appuyé.
+      if (o.flat && this.p0 && (o.brush === 'argile' || o.brush === 'brosse' || o.brush === 'gonfler' || o.brush === 'pli')) {
+        const p0 = this.p0, ex = pos[j] - p0[j], ey = pos[j + 1] - p0[j + 1], ez = pos[j + 2] - p0[j + 2], e = Math.hypot(ex, ey, ez), max = r * (o.brush === 'argile' ? K(0) * 1.3 : o.brush === 'pli' ? K(1) * 2 : 0.4) * s
+        if (e > max) { const q = max / e; pos[j] = p0[j] + ex * q; pos[j + 1] = p0[j + 1] + ey * q; pos[j + 2] = p0[j + 2] + ez * q }
       }
     }
+    if (o.auto) relax(o.auto * 0.7)
   }
   /** Moyenne des voisins ; un sommet de bord ouvert ne suit que le bord. */
   private average(i: number, topo: Topo, pos: Float32Array, out: Float32Array, k: number) {
@@ -379,7 +454,7 @@ export class Clay {
   }
 
   // ── Objets ──
-  add(m: MeshIn, name: string) { this.edit(); const p = this.make(m, name); this.pieces = [...this.pieces, p]; this.cur = p.id; this.fresh() }
+  add(m: MeshIn, name: string, alone = false) { this.edit(); const p = this.make(m, name); this.pieces = [...(alone ? this.pieces.map((q) => ({ ...q, on: false })) : this.pieces), p]; this.cur = p.id; this.fresh() }
   /** Un seul objet, neuf, à la place de toute la scène (réversible). */
   only(m: MeshIn, name: string) { this.edit(); const p = this.make(m, name); this.pieces = [p]; this.cur = p.id; this.fresh() }
   /** L'objet actif prend un autre maillage (retopologie) : ses calques sont fondus dans la forme. */
@@ -483,6 +558,12 @@ export class Clay {
   }
 }
 const ekey = (a: number, b: number) => (a < b ? a * 4194304 + b : b * 4194304 + a)
+
+/** À quel point un sommet regarde l'œil : 0 de dos, 1 de face, fondu sur la tranche pour ne pas laisser d'arête. */
+const facing = (n: Float32Array, i: number, w: number[]) => Math.max(0, Math.min(1, -(n[i * 3] * w[0] + n[i * 3 + 1] * w[1] + n[i * 3 + 2] * w[2]) * 4))
+const frac = (v: number) => v - Math.floor(v)
+/** Profil échantillonné du centre (0) au bord (1). */
+const curve = (c: Float32Array, u: number) => { const x = Math.min(0.99999, Math.max(0, u)) * (c.length - 1), i = x | 0; return c[i] + (c[i + 1] - c[i]) * (x - i) }
 
 /** Lecture bilinéaire d'un motif, bords étirés. */
 function sample(a: { w: number; h: number; d: Float32Array }, u: number, v: number): number {

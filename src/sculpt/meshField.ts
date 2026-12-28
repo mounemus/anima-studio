@@ -5,7 +5,7 @@
  *
  * Two halves, both needed:
  *  - MAGNITUDE : nearest-surface distance via a BVH (three-mesh-bvh) — exact and fast.
- *  - SIGN      : scanline ray parity. One ray per (y,z) row instead of one per grid point
+ *  - SIGN      : scanline ray parity, voted over the three axes. One ray per (y,z) row instead of one per grid point
  *    (dim² casts instead of dim³ — ~50× fewer at dim 56), then each sample along the row
  *    counts the crossings ahead of it: odd ⇒ inside. Exact for watertight meshes, and it
  *    degrades gracefully rather than inverting whole regions the way a flood fill can.
@@ -71,46 +71,56 @@ export function meshToField(geo: THREE.BufferGeometry, opts: MeshFieldOpts = {})
   //    non-commensurate JITTER moves the ray off every edge/vertex it would otherwise hit.
   //  - belt and braces: collapse crossings that are still coincident within 1e-6.
   const JY = 7.3e-5, JZ = 3.1e-5   // « irrationnels » vis-à-vis du pas de grille
-  const ray = new THREE.Ray(new THREE.Vector3(), new THREE.Vector3(1, 0, 0))
-  const x0 = -bound - 1
-  for (let k = 0; k < dim; k++) {
-    const z = -bound + k * step
-    for (let j = 0; j < dim; j++) {
-      const y = -bound + j * step
-      ray.origin.set(x0, y + JY, z + JZ)
-      let xs: number[]
-      try {
-        const raw = (bvh.raycast(ray, THREE.DoubleSide) as { point: THREE.Vector3 }[]).map((h) => h.point.x).sort((a, b) => a - b)
-        xs = []
+  // Un maillage importé ou allégé a des défauts (arête manquante, face double) : un seul rayon faussé
+  // retournait toute sa rangée, d'où des aiguilles. Trois directions votent, deux voix décident.
+  const votes = new Uint8Array(dim * dim * dim), dirs = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)]
+  const strides = [1, dim, dim * dim], x0 = -bound - 1
+  for (let a = 0; a < 3; a++) {
+    const b = (a + 1) % 3, c = (a + 2) % 3, ray = new THREE.Ray(new THREE.Vector3(), dirs[a])
+    for (let k = 0; k < dim; k++) {
+      for (let j = 0; j < dim; j++) {
+        ray.origin.setComponent(a, x0); ray.origin.setComponent(b, -bound + j * step + JY); ray.origin.setComponent(c, -bound + k * step + JZ)
+        const raw = (bvh.raycast(ray, THREE.DoubleSide) as { point: THREE.Vector3 }[]).map((h) => h.point.getComponent(a)).sort((p, q) => p - q), xs: number[] = []
         for (const v of raw) if (!xs.length || v - xs[xs.length - 1] > 1e-6) xs.push(v)
-      } catch { xs = [] }
-      if (!xs.length) continue
-      let c = 0
-      for (let i = 0; i < dim; i++) {
-        const x = -bound + i * step
-        while (c < xs.length && xs[c] < x) c++
-        if ((xs.length - c) % 2 === 1) inside[at(i, j, k)] = 1   // nombre impair de traversées devant ⇒ dedans
+        if (xs.length < 2) continue
+        const base = j * strides[b] + k * strides[c]; let n = 0
+        for (let i = 0; i < dim; i++) {
+          const x = -bound + i * step
+          while (n < xs.length && xs[n] < x) n++
+          if ((xs.length - n) % 2 === 1) votes[base + i * strides[a]]++   // nombre impair de traversées devant ⇒ dedans
+        }
       }
+      if (onProgress && k % 8 === 0) onProgress(((a + k / dim) / 3) * 0.25)
     }
-    if (onProgress && (k % 4 === 0)) onProgress((k / dim) * 0.25)
   }
+  for (let n = 0; n < votes.length; n++) inside[n] = votes[n] > 1 ? 1 : 0
 
-  // ── MAGNITUDE : nearest point on the surface, per grid node ──
+  // ── MAGNITUDE : nearest point on the surface ──
+  // Exact près de la surface, où vit le détail ; au loin la distance est presque linéaire :
+  // un nœud sur trois est mesuré, les autres interpolés. Quatre fois moins de recherches.
   const pt = new THREE.Vector3()
   const target = { point: new THREE.Vector3(), distance: 0, faceIndex: 0 }
-  for (let k = 0; k < dim; k++) {
-    const z = -bound + k * step
+  const measure = (i: number, j: number, k: number) => {
+    pt.set(-bound + i * step, -bound + j * step, -bound + k * step)
+    try { return bvh.closestPointToPoint(pt, target) ? target.distance : bound * 2 } catch { return bound * 2 }
+  }
+  const F = grid >= 72 && grid % 3 === 0 ? 3 : 1, close = F * step * 2
+  for (let k = 0; k < dim; k += F) { for (let j = 0; j < dim; j += F) for (let i = 0; i < dim; i += F) dist[at(i, j, k)] = measure(i, j, k); onProgress?.(0.25 + (k / dim) * (F > 1 ? 0.25 : 0.75)) }
+  if (F > 1) for (let k = 0; k < dim; k++) {
+    const k0 = Math.min(dim - 1 - F, k - (k % F)), tz = (k - k0) / F
     for (let j = 0; j < dim; j++) {
-      const y = -bound + j * step
+      const j0 = Math.min(dim - 1 - F, j - (j % F)), ty = (j - j0) / F
       for (let i = 0; i < dim; i++) {
-        pt.set(-bound + i * step, y, z)
-        let d = bound * 2
-        try { const hit = bvh.closestPointToPoint(pt, target); if (hit) d = target.distance } catch { /* garde la valeur par défaut */ }
-        dist[at(i, j, k)] = inside[at(i, j, k)] ? -d : d
+        if (i % F === 0 && j % F === 0 && k % F === 0) continue
+        const i0 = Math.min(dim - 1 - F, i - (i % F)), tx = (i - i0) / F
+        const row = (b: number, c: number) => dist[at(i0, b, c)] * (1 - tx) + dist[at(i0 + F, b, c)] * tx
+        const d = (row(j0, k0) * (1 - ty) + row(j0 + F, k0) * ty) * (1 - tz) + (row(j0, k0 + F) * (1 - ty) + row(j0 + F, k0 + F) * ty) * tz
+        dist[at(i, j, k)] = d < close ? measure(i, j, k) : d
       }
     }
-    if (onProgress && (k % 2 === 0)) onProgress(0.25 + (k / dim) * 0.75)
+    onProgress?.(0.5 + (k / dim) * 0.5)
   }
+  for (let n = 0; n < dist.length; n++) if (inside[n]) dist[n] = -dist[n]
   onProgress?.(1)
 
   // ── Trilinear sampler ; outside the baked domain we extrapolate outward so marching

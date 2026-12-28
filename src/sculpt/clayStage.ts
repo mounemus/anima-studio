@@ -9,11 +9,12 @@ import { Clay, GRABS, symmetries, joinMeshes, type Brush, type DabOpts, type Mes
 import { polyDist, type VoxelOp, type Cut } from './voxel'
 import { alphaOf, matcap, shape, saveScene, loadScene, AUTO, type Alpha, type Render } from './clayKit'
 import { LASSOS, TEX_TOOLS, type Info, type Opts, type Tool } from './ClayUI'
+import { fallOf, pressed, type ToolSet } from './toolset'
 
-export interface StageParams { active: boolean; tool: Tool; size: number; strength: number; o: Opts; image: Alpha | null; color: string }
+export interface StageParams { active: boolean; tool: Tool; set: (t: Tool) => ToolSet; o: Opts; image: Alpha | null; color: string }
 export interface Mods { shift: boolean; ctrl: boolean; alt: boolean }
 export const NO_MODS: Mods = { shift: false, ctrl: false, alt: false }
-interface Stroke { tool: Tool; neg: boolean; x: number; y: number; tx: number; ty: number; pr: number; hit: THREE.Vector3; plane: THREE.Plane; r: number; uv: { x: number; y: number } | null; from: THREE.Vector3 }
+interface Stroke { tool: Tool; neg: boolean; x: number; y: number; tx: number; ty: number; rx: number; ry: number; pr: number | null; set: ToolSet; path: number; pull: number; done: boolean; hit: THREE.Vector3; plane: THREE.Plane; r: number; uv: { x: number; y: number } | null; from: THREE.Vector3 }
 interface Shown { mesh: THREE.Mesh; wire: THREE.Mesh; idx: Uint32Array; pos: Float32Array; mask: Float32Array; paint: Float32Array; bvh: MeshBVH; stale: boolean }
 
 /** Masque et peinture, portés par les sommets, dans n'importe quel matériau de three. */
@@ -37,7 +38,9 @@ export function createStage(d: {
   stamp: (uv: { x: number; y: number }, last: { x: number; y: number } | null, at: THREE.Vector3, tool: Tool, r: number) => void
 }) {
   const { scene, camera, el } = d, clay = new Clay(), group = new THREE.Group(); scene.add(group)
-  clay.load([clay.make(shape('boule'), 'Boule')])
+  /** Boules neuves, jamais touchées : un objet importé prend leur place au lieu de s'y ajouter. */
+  const virgin = new WeakSet<Float32Array>(), ball = () => { const m = shape('boule'); virgin.add(m.pos); return m }
+  clay.load([clay.make(ball(), 'Boule')])
   const shown = new Map<number, Shown>(), strokes = new Map<number, Stroke>(), queue: ((c: Clay) => string | void)[] = []
   withPaint(d.mat)
   const caps = new Map<Render, THREE.MeshMatcapMaterial>()
@@ -94,18 +97,25 @@ export function createStage(d: {
   const pixel = (p: THREE.Vector3) => { camera.getWorldDirection(fwd); return (2 * Math.tan((camera.fov * Math.PI) / 360) * Math.max(0.01, p.clone().sub(camera.position).dot(fwd))) / el.clientHeight }
 
   const opts = (s: Stroke): DabOpts => {
-    const p = d.params(), brush = s.tool as Brush, c = new THREE.Color(p.o.paint), up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion)
-    const a = ['argile', 'brosse', 'gonfler', 'couche', 'tampon'].includes(brush) ? (p.o.alpha === 'image' ? p.image : alphaOf(p.o.alpha === 'aucun' && brush === 'tampon' ? 'etoile' : p.o.alpha)) : null
-    return { brush, r: s.r, s: Math.max(0.02, Math.min(1, p.strength * s.pr)), neg: s.neg, color: [c.r, c.g, c.b], alpha: a, up: [up.x, up.y, up.z] }
+    const p = d.params(), q = s.set, brush = s.tool as Brush, c = new THREE.Color(p.o.paint), up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion), v = camera.getWorldDirection(new THREE.Vector3())
+    let force = Math.max(0, Math.min(1, q.force * pressed(s.pr, q.pForce, q.pCurve) * s.pull))
+    if (q.even && q.mode !== 'rayon') force = 1 - (1 - Math.min(0.995, force)) ** (q.gap / 0.16)       // touches plus serrées, plus légères : même résultat
+    return {
+      brush, r: s.r * pressed(s.pr, q.pSize, q.pCurve), s: Math.max(0.005, force), neg: s.neg, color: [c.r, c.g, c.b],
+      alpha: q.alpha === 'image' ? p.image : alphaOf(q.alpha), at: q.spin ? { ...q.at, rot: q.at.rot + (Math.random() * 2 - 1) * Math.PI * q.spin } : q.at, up: [up.x, up.y, up.z], roll: q.mode === 'rouler' ? s.path : undefined,
+      fall: fallOf(q), view: [v.x, v.y, v.z], cyl: q.cyl, front: q.front, bare: !q.mask, linked: q.linked, flat: q.flat, auto: q.auto, normR: q.normR, posR: q.posR, lock: q.lock, k: q.k,
+    }
   }
+  /** Rayon en unités de la scène : suit le zoom, ou reste fixe par rapport à l'objet. */
+  const radius = (q: ToolSet, at: THREE.Vector3) => (q.space === 'objet' ? q.size / 240 : q.size * pixel(at))
   const sym = () => symmetries(d.params().o.sym)
   const texStep = (s: Stroke, x: number, y: number) => { const h = pick(x, y, clay.cur); if (!h?.uv) return; d.stamp(h.uv, s.uv, h.point, s.tool, s.r); s.uv = { x: h.uv.x, y: h.uv.y } }
 
-  const press = (h: number, x: number, y: number, pr: number, m: Mods): 'geste' | 'poignee' | 'vide' | 'choix' | 'occupe' => {
+  const press = (h: number, x: number, y: number, pr: number | null, m: Mods): 'geste' | 'poignee' | 'vide' | 'choix' | 'occupe' => {
     const p = d.params(); hover = { x, y }
     if (job) return 'occupe'
     if (p.tool === 'gizmo' && !m.shift && !m.ctrl && giz.axis) return 'poignee'
-    if (LASSOS.includes(p.tool) && !m.shift) { if (lasso || strokes.size) return 'occupe'; lasso = { pts: [x, y], neg: p.o.neg !== m.alt, h }; return 'geste' }
+    if (LASSOS.includes(p.tool) && !m.shift) { if (lasso || strokes.size) return 'occupe'; lasso = { pts: [x, y], neg: p.set(p.tool).neg !== m.alt, h }; return 'geste' }
     sync()
     const hit = pick(x, y); if (!hit) return 'vide'
     if (hit.id !== clay.cur && !strokes.size) { clay.select(hit.id); d.status(`Objet actif : ${clay.piece.name}.`); return 'choix' }
@@ -113,28 +123,40 @@ export function createStage(d: {
     const tool: Tool = m.shift ? 'lisser' : m.ctrl ? 'masque' : p.tool
     if (tool === 'gizmo') return 'vide'
     camera.getWorldDirection(fwd)
-    const s: Stroke = { tool, neg: p.o.neg !== m.alt, x, y, tx: x, ty: y, pr, hit: hit.point, from: hit.point.clone(), plane: new THREE.Plane().setFromNormalAndCoplanarPoint(fwd, hit.point), r: p.size * pixel(hit.point), uv: null }
+    // Maj et Ctrl prennent la brosse à lisser ou le masque avec leurs propres réglages, à la taille de l'outil en main.
+    const own = p.set(p.tool), set = tool === p.tool ? own : { ...p.set(tool), size: own.size, space: own.space }
+    const s: Stroke = { tool, neg: (tool === p.tool && own.neg) !== m.alt, x, y, tx: x, ty: y, rx: x, ry: y, pr, set, path: 0, pull: 1, done: false, hit: hit.point, from: hit.point.clone(), plane: new THREE.Plane().setFromNormalAndCoplanarPoint(fwd, hit.point), r: radius(set, hit.point), uv: null }
     if (TEX_TOOLS.includes(tool)) { strokes.set(h, s); texStep(s, x, y); return 'geste' }
     // Deux mains peuvent brosser ensemble ; attraper ou tamponner demande d'être seul.
-    const solo = (t: Tool) => GRABS.includes(t as Brush) || t === 'tampon' || t === 'couche'
-    if (strokes.size && (solo(tool) || [...strokes.values()].some((q) => solo(q.tool)))) return 'occupe'
+    const solo = (t: Tool, q: ToolSet) => GRABS.includes(t as Brush) || t === 'couche' || q.flat || q.lock || q.mode === 'rayon' || q.mode === 'force'
+    if (strokes.size && (solo(tool, set) || [...strokes.values()].some((q) => solo(q.tool, q.set)))) return 'occupe'
     if (![...strokes.values()].some((q) => !TEX_TOOLS.includes(q.tool))) clay.begin()
     strokes.set(h, s)
     if (GRABS.includes(tool as Brush)) clay.grab(hit.point.toArray(), opts(s), sym())
-    else if (tool !== 'etirer' && tool !== 'pousser') clay.dab(hit.point.toArray(), [0, 0, 0], opts(s), sym())
+    else if (tool !== 'etirer' && tool !== 'pousser' && set.mode !== 'rouler') clay.dab(hit.point.toArray(), [0, 0, 0], opts(s), sym())
     return 'geste'
   }
-  const move = (h: number, x: number, y: number, pr: number) => {
+  const move = (h: number, x: number, y: number, pr: number | null) => {
     hover = { x, y }
     if (lasso?.h === h) { const q = lasso.pts, n = q.length; if (d.params().o.cutShape !== 'libre') lasso.pts = [q[0], q[1], x, y]; else if (Math.hypot(q[n - 2] - x, q[n - 1] - y) > 5) q.push(x, y); return }
-    const s = strokes.get(h); if (s) { s.tx = x; s.ty = y; s.pr = pr }
+    const s = strokes.get(h); if (s) { s.rx = x; s.ry = y; s.pr = pr }
   }
   /** Fait avancer un geste vers sa cible, par touches régulières le long du trajet. */
   const advance = (s: Stroke) => {
+    // Lissage du geste, puis corde : la brosse ne bouge que quand la corde se tend.
+    const e = s.done ? 1 : 1 - s.set.smooth * 0.93; let gx = s.tx + (s.rx - s.tx) * e, gy = s.ty + (s.ry - s.ty) * e
+    if (s.set.rope) { const l = Math.hypot(s.rx - s.tx, s.ry - s.ty); if (l <= s.set.rope) { gx = s.tx; gy = s.ty } else { const k = (l - s.set.rope) / l * e; gx = s.tx + (s.rx - s.tx) * k; gy = s.ty + (s.ry - s.ty) * k } }
+    s.tx = gx; s.ty = gy
     if (s.x === s.tx && s.y === s.ty) return
     if (GRABS.includes(s.tool as Brush)) { s.x = s.tx; s.y = s.ty; const q = aim(s.x, s.y).intersectPlane(s.plane, new THREE.Vector3()); if (q) clay.pull(q.sub(s.from).toArray(), opts(s)); return }
-    if (s.tool === 'tampon') { s.x = s.tx; s.y = s.ty; const q = aim(s.x, s.y).intersectPlane(s.plane, new THREE.Vector3()); if (!q) return; const r = q.distanceTo(s.from); clay.restart(); clay.dab(s.from.toArray(), [0, 0, 0], { ...opts(s), r: Math.max(s.r * 0.6, r) }, sym()); return }
-    const gap = Math.max(1.5, d.params().size * (s.tool === 'etirer' || s.tool === 'pousser' ? 0.1 : 0.16))
+    if ((s.set.mode === 'rayon' || s.set.mode === 'force') && !TEX_TOOLS.includes(s.tool) && s.tool !== 'etirer' && s.tool !== 'pousser') {
+      s.x = s.tx; s.y = s.ty; const q = aim(s.x, s.y).intersectPlane(s.plane, new THREE.Vector3()); if (!q) return
+      const o = opts(s), l = q.distanceTo(s.from); clay.restart()
+      if (s.set.mode === 'force') { s.pull = Math.min(2, l / s.r); o.s = Math.max(0.005, Math.min(1, s.set.force * s.pull)) } else o.r = Math.max(s.r * 0.3, l)
+      for (let k = s.tool === 'tampon' ? 1 : s.set.mode === 'force' ? 8 : 4; k > 0; k--) clay.dab(s.from.toArray(), [0, 0, 0], o, sym())
+      return
+    }
+    const gap = Math.max(1, (s.r / pixel(s.hit)) * s.set.gap)
     for (let k = 0; k < 14; k++) {
       const dx = s.tx - s.x, dy = s.ty - s.y, l = Math.hypot(dx, dy); if (l < gap) return
       s.x += (dx / l) * gap; s.y += (dy / l) * gap
@@ -144,18 +166,18 @@ export function createStage(d: {
       else to = pick(s.x, s.y, clay.cur)?.point ?? null
       if (!to) continue
       const mv = to.clone().sub(s.hit)
-      if (mv.length() < s.r * 3) clay.dab((s.tool === 'etirer' ? s.hit : to).toArray(), mv.toArray(), opts(s), sym())
+      if (mv.length() < s.r * 3) { s.path += mv.length(); clay.dab((s.tool === 'etirer' ? s.hit : to).toArray(), mv.toArray(), opts(s), sym()) }
       s.hit = to
     }
   }
   const release = (h: number) => {
     if (lasso?.h === h) { const l = lasso, q = polygon(l.pts); lasso = null; if (q) useLasso(q, l.neg); return }
     const s = strokes.get(h); if (!s) return
-    advance(s); strokes.delete(h)
+    s.done = true; for (let k = 0; k < 6; k++) advance(s); strokes.delete(h)
     if (TEX_TOOLS.includes(s.tool) || [...strokes.values()].some((q) => !TEX_TOOLS.includes(q.tool))) return
     const p = d.params(), T = new Set(clay.touched), shapeBrush = !['masque', 'peindre', 'estomper'].includes(s.tool)
     clay.end()
-    if (p.o.dyn && shapeBrush && s.tool !== 'elastique' && T.size) { const len = s.r * (0.34 - 0.26 * p.o.dynFine); let n = 0; for (let k = 0; k < 4; k++) { const c = clay.refine(len, T); if (!c) break; n += c } if (n) d.status(`Topologie dynamique : + ${n.toLocaleString('fr-FR')} sommets.`) }
+    if (p.o.dyn && s.set.dyn && shapeBrush && s.tool !== 'elastique' && T.size) { const len = s.r * (0.34 - 0.26 * p.o.dynFine); let n = 0; for (let k = 0; k < 4; k++) { const c = clay.refine(len, T); if (!c) break; n += c } if (n) d.status(`Topologie dynamique : + ${n.toLocaleString('fr-FR')} sommets.`) }
   }
 
   // ── Lasso, cadre, ligne ──
@@ -228,10 +250,12 @@ export function createStage(d: {
       c.fillStyle = p.tool === 'couper' ? 'rgba(230,70,60,0.25)' : 'rgba(255,170,90,0.22)'; c.fill(); c.lineWidth = 2; c.strokeStyle = '#ff8c3c'; c.stroke(); return
     }
     if (!hover || p.tool === 'gizmo') return
-    c.lineWidth = 1.6; c.strokeStyle = p.o.neg ? '#e0483c' : '#f07d12'
-    if (!LASSOS.includes(p.tool)) { c.beginPath(); c.arc(hover.x, hover.y, p.size, 0, Math.PI * 2); c.stroke() }
+    c.lineWidth = 1.6; const q = p.set(p.tool), mid = [...strokes.values()][0], px = q.space === 'objet' ? q.size / 240 / pixel(mid?.hit ?? new THREE.Vector3()) : q.size
+    c.strokeStyle = q.neg ? '#e0483c' : '#f07d12'
+    if (!LASSOS.includes(p.tool)) { c.beginPath(); c.arc(mid && !GRABS.includes(mid.tool as Brush) ? mid.x : hover.x, mid && !GRABS.includes(mid.tool as Brush) ? mid.y : hover.y, px, 0, Math.PI * 2); c.stroke() }
     c.fillStyle = c.strokeStyle; c.beginPath(); c.arc(hover.x, hover.y, 2.5, 0, Math.PI * 2); c.fill()
-    const s = [...strokes.values()][0]; if (!s) return
+    const s = mid; if (!s) return
+    if (s.set.rope) { c.beginPath(); c.moveTo(s.x, s.y); c.lineTo(hover.x, hover.y); c.stroke() }
     const v = new THREE.Vector3(), r = el.getBoundingClientRect()
     for (const m of sym().slice(1)) { v.set(m[0] * s.hit.x + m[1] * s.hit.y + m[2] * s.hit.z, m[3] * s.hit.x + m[4] * s.hit.y + m[5] * s.hit.z, m[6] * s.hit.x + m[7] * s.hit.y + m[8] * s.hit.z).project(camera); c.beginPath(); c.arc((v.x * 0.5 + 0.5) * r.width, (0.5 - v.y * 0.5) * r.height, 3.5, 0, Math.PI * 2); c.fill() }
   }
@@ -243,7 +267,7 @@ export function createStage(d: {
     return g
   }
   return {
-    clay, press, move, release, frame, overlay, voxel, joined, box,
+    clay, ball, blank: () => clay.pieces.length === 1 && virgin.has(clay.piece.pos), press, move, release, frame, overlay, voxel, joined, box,
     run: (f: (c: Clay) => string | void) => { queue.push(f) },
     hover: (h: { x: number; y: number } | null) => { hover = h },
     busyNow: () => strokes.size > 0 || !!lasso || giz.dragging,

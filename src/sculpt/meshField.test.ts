@@ -40,6 +40,12 @@ describe('meshToField : sign and magnitude on known shapes', () => {
 })
 
 describe('meshToField : round-trips through marching cubes', () => {
+  it('un maillage abîmé (faces manquantes) ne donne pas d\'aiguilles hors de la forme', () => {
+    const g = new THREE.TorusGeometry(0.6, 0.25, 40, 80), idx = [...g.getIndex()!.array].filter((_, i) => Math.floor(i / 3) % 97 !== 0); g.setIndex(idx)
+    const f = meshToField(g, { grid: 48, fit: 1.7 }); let wrong = 0
+    for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) for (let k = 0; k < 48; k++) { const p = [i, j, k].map((v) => -1.15 + (v * 2.3) / 48), q = Math.hypot(Math.hypot(p[0], p[1]) - 0.6, p[2]) - 0.25; if (q > 0.12 && f(p[0], p[1], p[2]) < 0) wrong++ }
+    expect(wrong).toBeLessThan(5)
+  })
   it('re-meshing the field reproduces a closed surface of the right size', () => {
     const f = meshToField(new THREE.IcosahedronGeometry(1, 4), { grid: 44, bound: BOUND, fit: 1.4 })
     const g = marchingCubes(f, 56, BOUND, 0)

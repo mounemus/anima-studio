@@ -15,16 +15,32 @@ const FIELDS: Record<Exclude<Shape, 'boule'>, Field> = {
   cube: sdBox(0.7, 0.7, 0.7), cylindre: sdCylinder(0.6, 0.9), tore: sdTorus(0.72, 0.26), capsule: sdCapsuleY(0.5, 0.45), plaque: sdBox(0.95, 0.1, 0.95),
   cone: (x, y, z) => Math.max((Math.hypot(x, z) - 0.7 * (0.9 - y) / 1.8) * 0.93, -0.9 - y),
 }
+/** Soude les sommets identiques d'une soupe de triangles (STL, GLB déplié). Exact et rapide : un million de triangles en moins d'une seconde. */
+export function weld(pos: Float32Array): { of: Uint32Array; first: Uint32Array } {
+  const n = pos.length / 3, size = 1 << Math.ceil(Math.log2(Math.max(16, n * 2))), slot = new Int32Array(size).fill(-1), of = new Uint32Array(n), first = new Uint32Array(n)
+  const q = new Int32Array(n * 3); for (let i = 0; i < q.length; i++) q[i] = Math.round(pos[i] * 2e6)     // 1 / 2 000 000 de l'unité : l'arrondi des fichiers, rien de plus
+  let m = 0
+  for (let i = 0; i < n; i++) {
+    const a = q[i * 3], b = q[i * 3 + 1], c = q[i * 3 + 2]; let h = (Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(c, 83492791)) >>> 0; h = (h ^ (h >>> 15)) & (size - 1)
+    for (;;) { const k = slot[h]; if (k < 0) { slot[h] = m; first[m] = i; of[i] = m++; break } const j = first[k] * 3; if (q[j] === a && q[j + 1] === b && q[j + 2] === c) { of[i] = k; break } h = (h + 1) & (size - 1) }
+  }
+  return { of, first: first.slice(0, m) }
+}
 /** Tout maillage → sommets partagés, faces vers le dehors ; les couleurs par sommet deviennent de la peinture. */
 export function toMesh(src: THREE.BufferGeometry): MeshIn {
-  let g = new THREE.BufferGeometry(); const col = src.getAttribute('color')
-  g.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(src.getAttribute('position').array), 3))
-  if (col && col.itemSize === 3) g.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(col.array), 3))
-  const ix = src.getIndex(); if (ix) g.setIndex(new THREE.BufferAttribute(Uint32Array.from(ix.array), 1)); else g = mergeVertices(g)
+  const g = new THREE.BufferGeometry(), col = src.getAttribute('color')
+  let pos = Float32Array.from(src.getAttribute('position').array), rgb = col?.itemSize === 3 ? Float32Array.from(col.array) : null, idx = src.getIndex() ? Uint32Array.from(src.getIndex()!.array) : null
+  if (!idx) {
+    const { of, first } = weld(pos), pick = (a: Float32Array) => { const o = new Float32Array(first.length * 3); for (let i = 0; i < first.length; i++) for (let j = 0; j < 3; j++) o[i * 3 + j] = a[first[i] * 3 + j]; return o }
+    pos = pick(pos); if (rgb) rgb = pick(rgb)
+    let w = 0; for (let i = 0; i < of.length; i += 3) if (of[i] !== of[i + 1] && of[i + 1] !== of[i + 2] && of[i] !== of[i + 2]) { of[w] = of[i]; of[w + 1] = of[i + 1]; of[w + 2] = of[i + 2]; w += 3 }
+    idx = of.slice(0, w)
+  }
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setIndex(new THREE.BufferAttribute(idx, 1))
   outward(g)
-  const pos = g.getAttribute('position').array as Float32Array, c = g.getAttribute('color')?.array, paint = new Float32Array((pos.length / 3) * 4)
+  const c = rgb, paint = new Float32Array((pos.length / 3) * 4)
   if (c) for (let i = 0; i < pos.length / 3; i++) { for (let j = 0; j < 3; j++) paint[i * 4 + j] = c[i * 3 + j]; paint[i * 4 + 3] = 1 }
-  return { pos, idx: Uint32Array.from(g.getIndex()!.array), paint }
+  return { pos, idx, paint }
 }
 export function shape(kind: Shape): MeshIn {
   if (kind !== 'boule') return toMesh(marchingCubes(FIELDS[kind], 72, 1.12, 0, undefined, true))
@@ -33,9 +49,9 @@ export function shape(kind: Shape): MeshIn {
 }
 
 export interface Alpha { w: number; h: number; d: Float32Array }
-export type AlphaKind = 'aucun' | 'image' | 'grain' | 'cellules' | 'fissures' | 'ecailles' | 'fibres' | 'anneau' | 'etoile'
+export type AlphaKind = 'aucun' | 'image' | 'carre' | 'grain' | 'cellules' | 'fissures' | 'ecailles' | 'fibres' | 'anneau' | 'etoile'
 export const ALPHAS: { kind: AlphaKind; label: string }[] = [
-  { kind: 'aucun', label: 'Aucun (rond)' }, { kind: 'grain', label: '⋮⋮ Grain' }, { kind: 'cellules', label: '🪨 Cellules' }, { kind: 'fissures', label: '⚡ Fissures' },
+  { kind: 'aucun', label: 'Aucun (rond)' }, { kind: 'carre', label: '⬛ Carré' }, { kind: 'grain', label: '⋮⋮ Grain' }, { kind: 'cellules', label: '🪨 Cellules' }, { kind: 'fissures', label: '⚡ Fissures' },
   { kind: 'ecailles', label: '🐟 Écailles' }, { kind: 'fibres', label: '〰 Fibres' }, { kind: 'anneau', label: '⭕ Anneau' }, { kind: 'etoile', label: '⭐ Étoile' }, { kind: 'image', label: '🖼 Mon image' },
 ]
 const cache = new Map<AlphaKind, Alpha>()
@@ -44,6 +60,7 @@ export function alphaOf(kind: AlphaKind): Alpha | null {
   const old = cache.get(kind); if (old) return old
   const n = 192, d = new Float32Array(n * n), f = (u: number, v: number): number => {
     const x = u * 2 - 1, y = 1 - v * 2, r = Math.hypot(x, y)
+    if (kind === 'carre') return Math.min(1, (0.86 - Math.max(Math.abs(x), Math.abs(y))) * 9)
     if (kind === 'grain') return Math.max(0, noise3(u * 26, v * 26, 3)) * 1.6
     if (kind === 'cellules') return 1 - cellular3(u * 6, v * 6, 1) * 1.2
     if (kind === 'fissures') return 1 - Math.min(1, (cellular3(u * 5, v * 5, 1, true) - cellular3(u * 5, v * 5, 1)) * 7)
@@ -55,6 +72,8 @@ export function alphaOf(kind: AlphaKind): Alpha | null {
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) d[i + j * n] = Math.max(0, Math.min(1, f(i / (n - 1), j / (n - 1))))
   const a = { w: n, h: n, d }; cache.set(kind, a); return a
 }
+/** Vignette d'un motif, pour le choisir à l'œil. */
+export function thumb(a: Alpha, side = 44): string { const c = document.createElement('canvas'); c.width = c.height = side; const x = c.getContext('2d')!, im = x.createImageData(side, side); for (let j = 0; j < side; j++) for (let i = 0; i < side; i++) { const v = a.d[Math.floor((i / side) * a.w) + a.w * Math.floor((j / side) * a.h)] * 255, q = (i + j * side) * 4; im.data[q] = im.data[q + 1] = im.data[q + 2] = v; im.data[q + 3] = 255 } x.putImageData(im, 0, 0); return c.toDataURL() }
 /** Image → motif : le clair ressort, le transparent ne fait rien. */
 export async function alphaFromImage(f: Blob): Promise<Alpha> {
   const b = await createImageBitmap(f), k = Math.min(1, 512 / Math.max(b.width, b.height)), s = Math.max(2, Math.round(Math.max(b.width, b.height) * k))

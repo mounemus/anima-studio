@@ -26,7 +26,7 @@ import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, ORG_PRESETS, MATH_FORM
 import { plasterMix, type MoldSpec, type Box } from './mold'
 import { textToOrganic, sanitiseOrganic, sanitiseLook, organicApiError, ORG_AI_HINTS, PALETTES, type OrgLook } from './organicAI'
 import { paletteColors } from './shade'
-import { importFile, geomToData, dataToGeom, IMPORT_ACCEPT, type MeshData } from '../morpho/imports'
+import { importFile, loadGeometry, geomToData, IMPORT_ACCEPT, type MeshData } from '../morpho/imports'
 import { takeScan } from '../kinect/handoff'
 import { type FinishStats } from './finish'
 import { makeProject, saveProject, loadProject, listProjects, deleteProject, projectToBlob, projectFromFile, type SculptProject, type ProjectMeta } from './project'
@@ -34,14 +34,16 @@ import { AtelierMenu } from '../ui/ateliers'
 import { decimate } from '../kinect/refine'
 import type { MeshIn } from './clay'
 import { createStage, NO_MODS, type Stage, type Mods } from './clayStage'
-import { toMesh, shape, alphaFromImage, listScenes, saveScene, loadScene, dropScene, type Alpha } from './clayKit'
-import { ClayPanel, SideBar, ToolColumn, ViewBox, OPTS, NO_INFO, type Info, type Opts, type Tool, type Run } from './ClayUI'
+import { toMesh, alphaFromImage, listScenes, saveScene, loadScene, dropScene, type Alpha } from './clayKit'
+import { TOOLS, ClayPanel, SideBar, ToolColumn, ViewBox, OPTS, NO_INFO, type Info, type Opts, type Tool, type Run } from './ClayUI'
+import { loadSets, saveSets, setOf, origin, type Sets, type ToolSet } from './toolset'
 
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm'
 const GESTURE_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task'
 const TIP_THUMB = 4, TIP_INDEX = 8, MID_MCP = 9, WRIST = 0
 const FINGER_CHAINS = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [0, 9, 10, 11, 12], [0, 13, 14, 15, 16], [0, 17, 18, 19, 20]]
 const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
+const IMPORT_MAX = 1_500_000   // triangles : au-delà, l'objet importé est allégé, et l'atelier le dit
 const MCAP = 800          // metamorphose instance cap
 const MORPH_TRIS = 5_000_000   // triangles affichés au plus : un objet lourd a moins de copies
 
@@ -206,7 +208,7 @@ export function SculptStudio() {
   const [orgSourceName, setOrgSourceName] = useState('')
   const [orgSourceVer, setOrgSourceVer] = useState(0)     // change ⇒ régénère
   // Objet importé qui remplace la pâte : il se sculpte et se réplique (Métamorphoser).
-  const clayImportRef = useRef<{ data: MeshData; name: string } | null>(null)
+  const clayImportRef = useRef<{ mesh: MeshIn; name: string } | null>(null)
   const [clayName, setClayName] = useState('')           // '' = la boule de pâte
 
   const doSaveProject = () => {
@@ -239,14 +241,21 @@ export function SculptStudio() {
     if (!f) return
     setStatus(`Import de ${f.name}…`)
     try {
+      // Sculpture et métamorphose : l'objet entre à sa pleine résolution, avec ses couleurs.
+      if (mode !== 'organic') {
+        await new Promise((r) => setTimeout(r, 30))                       // laisse le message s'afficher avant la lecture
+        const g = await loadGeometry(f, true), full = (g.getIndex()?.count ?? g.getAttribute('position').count) / 3
+        let mesh = toMesh(g); g.dispose()
+        if (full > IMPORT_MAX) { const m = decimate({ positions: mesh.pos, colors: null, indices: mesh.idx }, IMPORT_MAX * 0.9); mesh = { pos: m.positions, idx: m.indices } }
+        clayImportRef.current = { mesh, name: `${f.name} · ${(mesh.idx.length / 3).toLocaleString('fr-FR')} tri${full > IMPORT_MAX ? ` (allégé, ${Math.round(full).toLocaleString('fr-FR')} dans le fichier)` : ''}` }
+        return
+      }
       const { data, name, tris } = await importFile(f)
-      // Sculpter / Métamorphoser : l'objet prend la place de la pâte. Générative : il devient le corps.
-      if (mode !== 'organic') { clayImportRef.current = { data, name: `${name} · ${tris.toLocaleString('fr-FR')} tri` }; return }
       orgSourceRef.current = data
       setOrgSourceName(`${name} · ${tris.toLocaleString('fr-FR')} tri`)
       setOrgSourceVer((v) => v + 1)
       setOrg((o) => ({ ...o, form: 'mesh' })); setMode('organic')
-      setStatus(`${name} importé — traité en organique paramétrique.`)
+      setStatus(`${name} importé — traité en organique paramétrique. Sa forme est recalculée : pour garder tous ses détails, importe-le dans « Sculpter ».`)
     } catch (e) { setStatus(`Import impossible : ${(e as Error).message}`) }
   }
   // Un scan envoyé par l'atelier Kinect (« Ouvrir dans Sculpture ») : on l'importe à l'ouverture, comme un fichier choisi.
@@ -307,10 +316,12 @@ export function SculptStudio() {
     } finally { setAiBusy(false) }
   }
   const [tool, setTool] = useState<Tool>('argile')
-  const [brushSize, setBrushSize] = useState(() => (window.innerWidth < 760 ? 36 : 60))   // rayon en pixels : zoomer donne une brosse plus fine
-  const [strength, setStrength] = useState(0.5)
+  const [sets, setSets] = useState<Sets>(loadSets)        // chaque outil garde ses réglages
+  useEffect(() => { const t = setTimeout(() => saveSets(sets), 400); return () => clearTimeout(t) }, [sets])
+  const putSet = (v: Partial<ToolSet>, t: Tool = tool) => setSets((all) => { const out = { ...all, [t]: { ...all[t], ...v } }; if (v.size !== undefined && optsRef.current.share) for (const x of TOOLS) out[x.kind] = { ...out[x.kind], size: v.size }; return out })
   const [opts, setOptsState] = useState<Opts>(OPTS)
   const setOpts = (q: Partial<Opts>) => setOptsState((o) => ({ ...o, ...q }))
+  const optsRef = useRef(opts); optsRef.current = opts
   const [clayInfo, setClayInfo] = useState<Info>(NO_INFO)
   const [voxBusy, setVoxBusy] = useState<number | null>(null)
   const [alphaImg, setAlphaImg] = useState<Alpha | null>(null)
@@ -320,7 +331,7 @@ export function SculptStudio() {
   const stageRef = useRef<Stage | null>(null), cubeRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<{ look: (az: number, po: number) => void; fit: () => void } | null>(null)
   const runClay: Run = (f) => stageRef.current?.run(f)
-  const onAlpha = async (f: File) => { try { setAlphaImg(await alphaFromImage(f)); setOpts({ alpha: 'image' }) } catch { setStatus('Image illisible.') } }
+  const onAlpha = async (f: File) => { try { setAlphaImg(await alphaFromImage(f)); putSet({ alpha: 'image' }) } catch { setStatus('Image illisible.') } }
   const store = {
     list: scenes,
     save: (n: string) => { const c = stageRef.current?.clay; if (c) saveScene(n, { pieces: c.pieces, cur: c.cur, color: colorA, at: Date.now() }).then(() => { refreshScenes(); setStatus(`✓ « ${n} » enregistrée.`) }).catch(() => setStatus('Enregistrement impossible (stockage plein ou refusé).')) },
@@ -365,8 +376,8 @@ export function SculptStudio() {
   const [status, setStatus] = useState('Initialisation de la caméra et du modèle…')
   const [error, setError] = useState<string | null>(null)
 
-  const paramsRef = useRef({ handsPaused, mode, tool, brushSize, strength, opts, alphaImg, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode })
-  paramsRef.current = { handsPaused, mode, tool, brushSize, strength, opts, alphaImg, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode }
+  const paramsRef = useRef({ handsPaused, mode, tool, sets, opts, alphaImg, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode })
+  paramsRef.current = { handsPaused, mode, tool, sets, opts, alphaImg, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode }
   const clearTexRef = useRef(false)
   const resetRef = useRef(false)
   const exportRef = useRef<null | 'stl' | 'glb'>(null)
@@ -563,7 +574,7 @@ export function SculptStudio() {
     // ── Le modelage : moteur, gestes, poignées. Créé avant nos écouteurs : les poignées voient le pointeur en premier. ──
     const stage = createStage({
       scene, camera, el, mat: clayMat, status: setStatus, publish: setClayInfo, busy: setVoxBusy,
-      params: () => { const q = paramsRef.current; return { active: q.mode === 'sculpt', tool: q.tool, size: q.brushSize, strength: q.strength, o: q.opts, image: q.alphaImg, color: q.colorA } },
+      params: () => { const q = paramsRef.current; return { active: q.mode === 'sculpt', tool: q.tool, set: (t) => setOf(q.sets, t), o: q.opts, image: q.alphaImg, color: q.colorA } },
       stamp: (uv, last, at, t, r) => {
         const dir = last ? { x: uv.x - last.x, y: -(uv.y - last.y) } : null
         stampTexture(uv.x, uv.y, t, r, dir)
@@ -583,7 +594,7 @@ export function SculptStudio() {
     let drag: null | 'tourner' | 'deplacer' = null, penId = -1, lastX = 0, lastY = 0, pinchD = 0
     const PTR = 2                                         // « main » de la souris, à côté des deux mains filmées
     const mods = (e: PointerEvent): Mods => ({ shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey })
-    const force = (e: PointerEvent) => (e.pointerType === 'pen' ? clamp(0.05, 1.6, e.pressure * 2) : 1)
+    const force = (e: PointerEvent) => (e.pointerType === 'pen' ? clamp(0.01, 1, e.pressure) : null)
     const onDown = (e: PointerEvent) => {
       try { el.setPointerCapture(e.pointerId) } catch { /* pointeur déjà parti */ }
       ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); lastX = e.clientX; lastY = e.clientY; goal = null
@@ -614,7 +625,7 @@ export function SculptStudio() {
       if (e.ctrlKey || e.metaKey) { if (k === 'z' || k === 'y') { e.preventDefault(); const re = k === 'y' || e.shiftKey; stage.run((c) => (re ? (c.redo() ? '↷ Rétabli.' : 'Rien à rétablir.') : c.undo() ? '↶ Annulé.' : 'Rien à annuler.')) } return }
       if (k === 'alt') { e.preventDefault(); return }
       if (e.altKey) return
-      if (k === '[') setBrushSize((v) => Math.max(6, Math.round(v / 1.15))); else if (k === ']') setBrushSize((v) => Math.min(260, Math.round(v * 1.15) + 1))
+      if (k === '[' || k === ']') setSets((all) => { const t = paramsRef.current.tool, v = setOf(all, t).size, size = k === '[' ? Math.max(6, Math.round(v / 1.15)) : Math.min(260, Math.round(v * 1.15) + 1), out = { ...all, [t]: { ...all[t], size } }; if (optsRef.current.share) for (const x of TOOLS) out[x.kind] = { ...out[x.kind], size }; return out })
       else if (k === 'f') viewRef.current?.fit(); else if (k === 'w') setOptsState((o) => ({ ...o, wire: !o.wire })); else if (k === 'x') setOptsState((o) => ({ ...o, xray: !o.xray })); else if (k === 'g') setOptsState((o) => ({ ...o, grid: !o.grid }))
     }
     window.addEventListener('keydown', onKey)
@@ -625,9 +636,9 @@ export function SculptStudio() {
     const cA = new THREE.Color(), cB = new THREE.Color(), cTmp = new THREE.Color()
     const _rk = new THREE.Matrix4(), _mir = new THREE.Matrix4().makeScale(-1, 1, 1)
     let lastSig = '', capNote = ''
-    let foreign = false
+
     /** Un maillage neuf prend la place de la sculpture (réversible par Annuler). */
-    const swapClay = (m: MeshIn, name: string, isForeign: boolean) => { stage.clay.only(m, name.slice(0, 40)); lastSig = ''; foreign = isForeign }
+    const swapClay = (m: MeshIn, name: string) => { stage.clay.only(m, name.slice(0, 40)); lastSig = '' }
     // Generative deformers baked into warpGeo (twist around Y, taper, 3D-noise displacement).
     const buildWarp = (dTwist: number, dTaper: number, dNoise: number, nScale: number, nType: NoiseType) => {
       const src = morphGeo.getAttribute('position').array as Float32Array
@@ -739,7 +750,7 @@ export function SculptStudio() {
       const p = paramsRef.current
       const nowT = performance.now(), dt = clamp(0.001, 0.05, (nowT - lastT) / 1000); lastT = nowT
       if (exportRef.current) { doExport(exportRef.current); exportRef.current = null }
-      if (resetRef.current) { resetRef.current = false; stage.run((c) => { c.only(shape('boule'), 'Boule'); foreign = false; lastSig = ''; setClayName(''); return 'Boule de pâte neuve (Annuler rend la sculpture).' }) }
+      if (resetRef.current) { resetRef.current = false; stage.run((c) => { c.only(stage.ball(), 'Boule'); lastSig = ''; setClayName(''); return 'Boule de pâte neuve (Annuler rend la sculpture).' }) }
       { const m = MATERIALS.find((x) => x.kind === p.material)!; clayMat.metalness = m.metal; clayMat.roughness = m.rough; clayMat.color.set(p.colorA); clayMat.envMapIntensity = m.metal > 0.2 ? 1.1 : 0.3 }
       // Reinforced texture : stronger bump (fine shading) + real geometry displacement
       // (silhouette relief), both driven by the depth slider. displacementBias centres the
@@ -783,7 +794,7 @@ export function SculptStudio() {
         adoptRef.current = false
         const src = orgMesh.geometry
         if (src.getAttribute('position')?.count) {
-          swapClay(toMesh(src), 'Pièce générée', true)          // l'émail devient de la peinture
+          swapClay(toMesh(src), 'Pièce générée')          // l'émail devient de la peinture
           const V = stage.clay.V
           setClayName(`pièce générée · ${V.toLocaleString('fr-FR')} sommets`)
           setStatus(`Forme adoptée — ${V.toLocaleString('fr-FR')} sommets. ${p.mode === 'morph' ? 'Elle est répliquée et déformée.' : 'Travaille-la à la main ou à la souris.'}`)
@@ -791,13 +802,14 @@ export function SculptStudio() {
       }
       // Objet importé : il devient la pâte, donc la forme que Métamorphoser réplique.
       if (clayImportRef.current) {
-        const { data, name } = clayImportRef.current
+        const { mesh: m, name } = clayImportRef.current
         clayImportRef.current = null
         try {
-          const m = toMesh(dataToGeom(data))
-          if (p.mode === 'sculpt' && (foreign || stage.clay.past.length)) stage.clay.add(m, name.split(' · ')[0].slice(0, 40)); else swapClay(m, name.split(' · ')[0], true)   // en sculpture, il rejoint ce qui est déjà commencé
-          setClayName(name)
-          setStatus(`${name} importé — ${p.mode === 'morph' ? 'répliqué et déformé par la métamorphose' : 'il se sculpte comme la pâte'}.`)
+          // Une sculpture déjà commencée reste là, cachée : au même endroit, elle masquerait l'objet qui arrive.
+          const joins = p.mode === 'sculpt' && !stage.blank()
+          if (joins) stage.clay.add(m, name.split(' · ')[0].slice(0, 40), true); else swapClay(m, name.split(' · ')[0])
+          viewRef.current?.fit(); setClayName(name)
+          setStatus(`${name} importé — ${p.mode === 'morph' ? 'répliqué et déformé par la métamorphose' : 'il se sculpte comme la pâte'}.${joins ? ' Tes autres objets sont cachés : onglet Objets pour les revoir.' : ''}`)
         } catch (e) { setStatus(`Import impossible : ${(e as Error).message}`) }
       }
       if (p.mode === 'organic') {
@@ -839,7 +851,7 @@ export function SculptStudio() {
           const press = clamp(0, 1, (0.7 - pinch) / 0.45)
           const nx = (1 - lm[TIP_INDEX].x) * 2 - 1, ny = -(lm[TIP_INDEX].y * 2 - 1)
           if (p.mode === 'sculpt') {
-            const x = (nx + 1) / 2 * overlay.width, y = (1 - ny) / 2 * overlay.height, pr = clamp(0.1, 1, (press - 0.2) / 0.6)
+            const x = (nx + 1) / 2 * overlay.width, y = (1 - ny) / 2 * overlay.height, pr = clamp(0.05, 0.5, (press - 0.2) / 1.2)
             if (press > 0.2) { if (engaged[i]) stage.move(i, x, y, pr); else engaged[i] = stage.press(i, x, y, pr, NO_MODS) === 'geste' }
             else if (engaged[i]) { engaged[i] = false; stage.release(i) }
           }
@@ -990,7 +1002,7 @@ export function SculptStudio() {
           <div style={{ padding: '6px 16px 16px', overflowY: 'auto', minHeight: 0, flex: 1 }}>
           {mode === 'sculpt' && <>
             <p style={{ ...hint, marginTop: 0 }}>🖱️ Glisse sur la matière pour sculpter, dans le vide pour tourner. ☝️ Devant la caméra : pince pouce + index pour toucher la pâte.</p>
-            <ClayPanel tool={tool} o={opts} set={setOpts} run={runClay} info={clayInfo} busy={voxBusy} voxel={(op) => stageRef.current?.voxel(op)} onAlpha={onAlpha} hasImage={!!alphaImg} matiere={matiere} store={store} reset={() => { resetRef.current = true }} texture={<>
+            <ClayPanel tool={tool} q={setOf(sets, tool)} d={origin(tool)} put={(v) => putSet(v)} putAll={(v) => { setSets((all) => { const out = { ...all }; for (const x of TOOLS) out[x.kind] = { ...out[x.kind], ...v }; return out }); setStatus('Filtre appliqué à tous les outils.') }} reinit={() => setSets((all) => { const out = { ...all }; delete out[tool]; return out })} image={alphaImg} o={opts} set={setOpts} run={runClay} info={clayInfo} busy={voxBusy} voxel={(op) => stageRef.current?.voxel(op)} onAlpha={onAlpha} matiere={matiere} store={store} reset={() => { resetRef.current = true }} texture={<>
           <Field label="Finition globale (tout d'un coup)"><select value={surfPattern} onChange={(e) => setSurfPattern(e.target.value as SurfPattern)} style={selStyle}>{SURF_PATTERNS.map((s) => <option key={s.kind} value={s.kind}>{s.label}</option>)}</select></Field>
           <Field label={`Échelle du motif — ${Math.round(texScale * 100)}%`}><input type="range" min={0.1} max={1} step={0.05} value={texScale} onChange={(e) => setTexScale(+e.target.value)} style={rngStyle} /></Field>
           <Field label={`Profondeur du relief — ${Math.round(texDepth * 100)}%`}><input type="range" min={0} max={1} step={0.05} value={texDepth} onChange={(e) => setTexDepth(+e.target.value)} style={rngStyle} /></Field>
@@ -1250,7 +1262,7 @@ export function SculptStudio() {
 
       {mode === 'sculpt' && <>
         <ToolColumn tool={tool} setTool={setTool} narrow={narrow} />
-        {!(narrow && panelOpen) && <SideBar left={panelOpen && !narrow ? 324 : narrow ? 6 : 16} top={panelOpen && !narrow ? 16 : 66} size={brushSize} setSize={setBrushSize} force={strength} setForce={setStrength} o={opts} set={setOpts} run={runClay} info={clayInfo} />}
+        {!(narrow && panelOpen) && <SideBar left={panelOpen && !narrow ? 324 : narrow ? 6 : 16} top={panelOpen && !narrow ? 16 : 66} q={setOf(sets, tool)} put={(v) => putSet(v)} o={opts} set={setOpts} run={runClay} info={clayInfo} />}
         <ViewBox cube={cubeRef} look={(az, po) => viewRef.current?.look(az, po)} fit={() => viewRef.current?.fit()} o={opts} set={setOpts} narrow={narrow} />
       </>}
 

@@ -4,6 +4,8 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { Clay, symmetries, joinMeshes, type Brush, type DabOpts, type MeshIn } from './clay'
 import { voxelize, polyDist } from './voxel'
 import { edgeCensus } from './finish'
+import { toMesh } from './clayKit'
+import { loadSets, setOf } from './toolset'
 
 const ball = (r = 1, det = 20, x = 0): MeshIn => {
   const g = new THREE.IcosahedronGeometry(r, det); g.deleteAttribute('uv'); g.deleteAttribute('normal')
@@ -118,4 +120,42 @@ describe('topologie', () => {
     expect(vol(r) / (B / 2)).toBeCloseTo(1, 1); expect(census(r)).toEqual({ boundary: 0, nonManifold: 0 }); expect(polyDist([0, 0, 10, 0, 10, 10, 0, 10], 5, 4)).toBeCloseTo(-4)
   })
   it('symétriser recopie le côté droit à gauche', () => { const c = clay(ball(1, 14, 0.2)); const m = voxelize({ op: 'symetriser', res: 60, meshes: [c.piece] })!; let a = 0, b = 0; for (let i = 0; i < m.pos.length; i += 3) { a = Math.min(a, m.pos[i]); b = Math.max(b, m.pos[i]) } expect(a).toBeCloseTo(-b, 2) })
+})
+
+describe('réglages d\'outil', () => {
+  const move = (x: Partial<DabOpts>, b: Brush = 'brosse') => { const c = clay(), p = c.piece.pos; stroke(c, b, x); const d: number[] = []; for (let i = 0; i < p.length; i += 3) d.push(Math.hypot(c.piece.pos[i] - p[i], c.piece.pos[i + 1] - p[i + 1], c.piece.pos[i + 2] - p[i + 2])); return { d, p, c, n: d.filter((v) => v > 1e-6).length, max: Math.max(...d) } }
+  const flat = Float32Array.from({ length: 65 }, () => 1)
+  it('le profil change la répartition : plein déplace plus que celui de l\'outil', () => { const a = move({}), b = move({ fall: flat }); expect(b.d.reduce((x, y) => x + y)).toBeGreaterThan(a.d.reduce((x, y) => x + y) * 1.5) })
+  it('cylindre traverse ; faces visibles seulement épargne l\'arrière', () => {
+    const back = (r: ReturnType<typeof move>) => r.d.filter((v, i) => v > 1e-6 && r.p[i * 3 + 2] < 0).length
+    expect(back(move({ view: [0, 0, -1] }))).toBe(0); expect(back(move({ view: [0, 0, -1], cyl: true }))).toBeGreaterThan(5); expect(back(move({ view: [0, 0, -1], cyl: true, front: true }))).toBe(0)
+  })
+  it('paroi mince : faces visibles seulement laisse l\'arrière intact, au tampon comme en déplaçant', () => {
+    const plate = () => { const m = ball(); for (let i = 2; i < m.pos.length; i += 3) m.pos[i] *= 0.08; return m }
+    const back = (b: Brush, front: boolean) => { const c = clay(plate()), p = c.piece.pos.slice(), x = o(b, { front, view: [0, 0, -1] }); c.begin(); if (b === 'deplacer') { c.grab([0, 0, 0.08], x, ID); c.pull([0, 0, 0.2], x) } else c.dab([0, 0, 0.08], [0, 0, 0], x, ID); c.end(); let f = 0, k = 0; for (let i = 0; i < p.length; i += 3) if (Math.abs(c.piece.pos[i + 2] - p[i + 2]) > 1e-6) { if (p[i + 2] < -0.02) k++; if (p[i + 2] > 0.02) f++ } expect(f).toBeGreaterThan(10); return k }
+    for (const b of ['tampon', 'deplacer', 'argile'] as Brush[]) expect(back(b, true)).toBe(0)
+    expect(back('tampon', false)).toBeGreaterThan(10)
+  })
+  it('le masque protège, sauf si l\'outil l\'ignore', () => { const go = (bare: boolean) => { const c = clay(); c.mask('tout'); stroke(c, 'brosse', { bare }); return maxR(c.piece.pos) }; expect(go(false)).toBeCloseTo(1, 4); expect(go(true)).toBeGreaterThan(1.02) })
+  it('surface reliée : ne touche pas l\'objet voisin', () => {
+    const run = (linked: boolean) => { const c = clay(joinMeshes([ball(0.5, 8, -0.52), ball(0.5, 8, 0.52)])), p = c.piece.pos; c.begin(); c.dab([-0.05, 0, 0], [0, 0, 0], o('gonfler', { r: 0.4, linked }), ID); c.end(); let n = 0; for (let i = 0; i < p.length; i += 3) if (p[i] > 0 && c.piece.pos[i] !== p[i]) n++; return n }
+    expect(run(false)).toBeGreaterThan(0); expect(run(true)).toBe(0)
+  })
+  it('sans accumulation, insister ne dépasse pas l\'épaisseur ni l\'opacité', () => {
+    const go = (b: Brush, flat: boolean, n: number, s = 0.5) => { const c = clay(); c.begin(); for (let i = 0; i < n; i++) c.dab([0, 0, 1], [0, 0, 0], o(b, { flat, s, color: [1, 0, 0] }), ID); c.end(); return c }
+    expect(maxR(go('brosse', true, 60).piece.pos)).toBeLessThan(1.09); expect(maxR(go('brosse', false, 60).piece.pos)).toBeGreaterThan(1.3)
+    const w = (c: Clay) => Math.max(...c.piece.paint.filter((_, i) => i % 4 === 3)); expect(w(go('peindre', true, 30, 0.4))).toBeCloseTo(0.4, 2); expect(w(go('peindre', false, 30, 0.4))).toBeGreaterThan(0.95)
+  })
+  it('un motif module n\'importe quel outil, dans les trois projections, et se déroule', () => {
+    const half = { w: 2, h: 2, d: new Float32Array([0, 1, 0, 1]) }, at = { scale: 1, rot: 0, flip: false, inv: false, tile: 1, proj: 'surface' as const }
+    const side = (x: Partial<DabOpts>) => { const c = clay(), p = c.piece.pos; c.begin(); c.dab([0, 0, 1], [0.01, 0, 0], o('brosse', { alpha: half, view: [0, 0, -1], ...x }), ID); c.end(); let l = 0, r = 0; for (let i = 0; i < p.length; i += 3) { const d = c.piece.pos[i + 2] - p[i + 2]; if (p[i] < 0) l += d; else r += d } return r / (l + 1e-9) }
+    expect(side({ at })).toBeGreaterThan(1.5); expect(side({ at: { ...at, inv: true } })).toBeLessThan(0.8); expect(side({ at: { ...at, flip: true } })).toBeLessThan(0.8); expect(side({ at: { ...at, proj: 'ecran' } })).toBeGreaterThan(1.5)
+    for (const x of [{ at: { ...at, proj: 'objet' as const, tile: 3 } }, { at, roll: 0.3 }]) expect(Number.isFinite(side(x))).toBe(true)
+  })
+  it('lisser en gardant le volume fait moins fondre une petite boule', () => { const v = (k: number[]) => { const c = clay(ball(1, 8)); c.begin(); for (let i = 0; i < 8; i++) c.dab([0, 0, 0], [0, 0, 0], o('lisser', { r: 3, k }), ID); c.end(); return vol(c.piece) }; expect(v([4, 1])).toBeGreaterThan(v([4, 0]) * 1.02) })
+  it('un million de triangles se soude sans rien perdre', () => {
+    const g = new THREE.SphereGeometry(1, 1000, 500).toNonIndexed(), n = g.getAttribute('position').count / 3, t = performance.now(), m = toMesh(g)
+    expect(m.idx.length / 3).toBeGreaterThan(n * 0.995); expect(m.pos.length / 3).toBeLessThan(n * 0.52); expect(census({ pos: ball().pos, idx: ball().idx }).boundary).toBe(0); expect(performance.now() - t).toBeLessThan(8000)
+  }, 20000)
+  it('des réglages abîmés dans le navigateur ne passent pas', () => { localStorage.setItem('digiart:sculpt:outils', '{"argile":{"size":"gros","force":0.3,"at":null,"k":[0.4]}}'); const q = setOf(loadSets(), 'argile'); expect([q.size, q.force, q.at.scale, q.k[0]]).toEqual([60, 0.3, 1, 0.4]) })
 })

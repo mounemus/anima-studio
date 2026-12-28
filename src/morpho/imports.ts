@@ -25,7 +25,26 @@ export function dataToGeom(d: MeshData): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(d.pos, 3)); if (d.idx) g.setIndex(d.idx); g.computeVertexNormals(); return g
 }
 
-function collect(obj: THREE.Object3D): THREE.BufferGeometry {
+/** Couleur de chaque coin de triangle : texture de l'objet lue au point, couleur de sommet et couleur de matière. */
+function tint(m: THREE.Mesh, n: number): Float32Array {
+  const out = new Float32Array(n * 3), idx = m.geometry.getIndex(), uv = m.geometry.getAttribute('uv'), vc = m.geometry.getAttribute('color')
+  const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial, base = mat?.color ?? new THREE.Color(1, 1, 1), img = mat?.map?.image as (CanvasImageSource & { width: number; height: number }) | undefined
+  let px: Uint8ClampedArray | null = null, w = 0, h = 0
+  if (img?.width && uv) try { const k = Math.min(1, 2048 / Math.max(img.width, img.height)); w = Math.max(1, Math.round(img.width * k)); h = Math.max(1, Math.round(img.height * k)); const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d', { willReadFrequently: true })!; x.drawImage(img, 0, 0, w, h); px = x.getImageData(0, 0, w, h).data } catch { px = null }
+  const lin = new Float32Array(256); for (let i = 0; i < 256; i++) { const v = i / 255; lin[i] = v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
+  const wrap = (v: number, k: number) => Math.min(k - 1, Math.floor((v - Math.floor(v)) * k))
+  for (let i = 0; i < n; i++) {
+    const v = idx ? idx.getX(i) : i; let r = base.r, g = base.g, b = base.b
+    if (vc) { r *= vc.getX(v); g *= vc.getY(v); b *= vc.getZ(v) }
+    if (px && uv) { const V = uv.getY(v), q = (wrap(uv.getX(v), w) + w * wrap(mat.map!.flipY ? 1 - V : V, h)) * 4; r *= lin[px[q]]; g *= lin[px[q + 1]]; b *= lin[px[q + 2]] }
+    out[i * 3] = r; out[i * 3 + 1] = g; out[i * 3 + 2] = b
+  }
+  return out
+}
+
+function collect(obj: THREE.Object3D, colors = false): THREE.BufferGeometry {
+  let tinted = false
+  if (colors) obj.traverse((c) => { const m = c as THREE.Mesh; if (m.isMesh && (m.geometry.getAttribute('color') || (Array.isArray(m.material) ? m.material[0] : m.material as THREE.MeshStandardMaterial & { map?: unknown }) && ((Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial).map)) tinted = true })
   const geos: THREE.BufferGeometry[] = []
   obj.updateMatrixWorld(true)
   // Triangles à plat, un sommet par coin, lus un à un : cela déplie l'index (un .glb en a
@@ -38,7 +57,7 @@ function collect(obj: THREE.Object3D): THREE.BufferGeometry {
     const idx = m.geometry.getIndex(), n = idx ? idx.count : pos.count
     const out = new Float32Array(n * 3)
     for (let i = 0; i < n; i++) { v.fromBufferAttribute(pos, idx ? idx.getX(i) : i).applyMatrix4(m.matrixWorld); out[i * 3] = v.x; out[i * 3 + 1] = v.y; out[i * 3 + 2] = v.z }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(out, 3)); geos.push(g)
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(out, 3)); if (tinted) g.setAttribute('color', new THREE.BufferAttribute(tint(m, n), 3)); geos.push(g)
   })
   if (!geos.length) throw new Error('Aucun maillage trouvé')
   return geos.length === 1 ? geos[0] : (mergeGeometries(geos, false) ?? geos[0])
@@ -58,7 +77,8 @@ function svgToGeom(text: string): THREE.BufferGeometry {
 export const IMPORT_ACCEPT = '.stl,.obj,.glb,.gltf,.ply,.3mf,.svg'
 const IMPORT_FORMATS = 'STL, OBJ, GLB, PLY, 3MF, SVG'
 
-export async function importFile(file: File): Promise<{ data: MeshData; name: string; tris: number }> {
+/** Lit un fichier SANS l'alléger, recentré et mis à l'échelle. `colors` : garde texture et couleurs d'un .glb, par sommet. */
+export async function loadGeometry(file: File, colors = false): Promise<THREE.BufferGeometry> {
   const ext = (file.name.split('.').pop() ?? '').toLowerCase()
   let geo: THREE.BufferGeometry
   if (ext === 'stl') geo = new STLLoader().parse(await file.arrayBuffer())
@@ -69,17 +89,22 @@ export async function importFile(file: File): Promise<{ data: MeshData; name: st
     const buf = await file.arrayBuffer()
     // Un .gltf qui renvoie à des fichiers voisins (.bin, textures) échoue ici : le dire.
     const gltf = await new Promise<{ scene: THREE.Object3D }>((ok, ko) => new GLTFLoader().parse(buf, '', ok, () => ko(new Error(ext === 'gltf' ? 'ce .gltf dépend de fichiers voisins : exporte-le en .glb' : '.glb illisible (compression Draco ou Meshopt non prise en charge)'))))
-    geo = collect(gltf.scene)
+    geo = collect(gltf.scene, colors)
   } else if (ext === 'ply') {
     const { PLYLoader } = await import('three/examples/jsm/loaders/PLYLoader.js')
     geo = new PLYLoader().parse(await file.arrayBuffer())
     if (!geo.getIndex()) throw new Error('ce .ply est un nuage de points, sans faces')
-    for (const k of Object.keys(geo.attributes)) if (k !== 'position') geo.deleteAttribute(k)
+    for (const k of Object.keys(geo.attributes)) if (k !== 'position' && !(colors && k === 'color')) geo.deleteAttribute(k)
   } else if (ext === '3mf') {
     const { ThreeMFLoader } = await import('three/examples/jsm/loaders/3MFLoader.js')
     geo = collect(new ThreeMFLoader().parse(await file.arrayBuffer()))
   } else throw new Error(`Format .${ext} non supporté (${IMPORT_FORMATS})`)
-  geo = fitUnit(geo, 1.7)
+  return fitUnit(geo, 1.7)
+}
+
+/** Fichier → données légères (30 000 triangles environ), pour les ateliers qui recalculent la forme. */
+export async function importFile(file: File): Promise<{ data: MeshData; name: string; tris: number }> {
+  let geo = await loadGeometry(file)
   const triCount = () => (geo.getIndex() ? geo.getIndex()!.count : geo.getAttribute('position').count) / 3
   if (triCount() > 30000) geo = decimate(geo, 100)
   return { data: geomToData(geo), name: file.name, tris: Math.round(triCount()) }

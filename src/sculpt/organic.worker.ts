@@ -21,6 +21,10 @@ import { meshVolume, capacityCurve, solidBox, undercut, moldFields, outward, typ
 
 interface Req { id: number; kind?: 'mold'; mold?: MoldSpec; params: OrganicParams; smooth: number; mainOnly?: boolean; source?: { pos: number[] | Float32Array; idx?: number[] | Uint32Array } | null }
 
+/** Le dernier objet importé, déjà mis en grille : bouger un curseur ne le recalcule pas. */
+let kept: { n: number; sum: number; body: Field } | null = null
+const signature = (p: ArrayLike<number>) => { let s = 0; for (let i = 0; i < p.length; i++) s = (s * 31 + p[i] * 8191) % 1e9; return s }
+
 self.onmessage = (e: MessageEvent<Req>) => {
   const { id, params, smooth, source } = e.data
   const post = (self as unknown as Worker).postMessage.bind(self)
@@ -31,10 +35,14 @@ self.onmessage = (e: MessageEvent<Req>) => {
     let body: Field | null = null
     const usesMesh = params.form === 'mesh'
     if (usesMesh && source?.pos?.length) {
+      const n = source.pos.length, sum = signature(source.pos)
+      if (kept?.n !== n || kept.sum !== sum) {
       const g = new THREE.BufferGeometry()
       g.setAttribute('position', new THREE.Float32BufferAttribute(Float32Array.from(source.pos), 3))
       if (source.idx?.length) g.setIndex(new THREE.BufferAttribute(Uint32Array.from(source.idx), 1))
-      body = meshToField(g, { grid: 56, onProgress: (t) => report(t * 0.45) })
+      kept = { n, sum, body: meshToField(g, { grid: 96, onProgress: (t) => report(t * 0.45) }) }
+      }
+      body = kept.body
     } else if (usesMesh) {
       post({ id, error: 'Aucune forme source — sculpte ou importe un objet d\'abord.' }); return
     }
