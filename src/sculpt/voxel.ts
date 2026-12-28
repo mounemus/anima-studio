@@ -9,12 +9,13 @@
 import { marchingCubes } from '../morpho/marching'
 import { keepMainComponents } from './finish'
 import { outward } from './mold'
+import { mainQuads, netQuads, pairs, relax } from './quad'
 import type { MeshIn } from './clay'
 
-export type VoxelOp = 'remailler' | 'unir' | 'soustraire' | 'croiser' | 'couper' | 'symetriser'
+export type VoxelOp = 'remailler' | 'unir' | 'soustraire' | 'croiser' | 'couper' | 'symetriser' | 'quads'
 /** Coupe : contour en pixels, matrice vue × projection (colonnes), taille de l'écran. */
 export interface Cut { inv?: boolean; poly: number[]; m: number[]; w: number; h: number }
-export interface VoxelJob { op: VoxelOp; res: number; meshes: MeshIn[]; cut?: Cut }
+export interface VoxelJob { op: VoxelOp; res: number; meshes: MeshIn[]; cut?: Cut; count?: number }
 
 /** Distance signée d'un point à un polygone, négative dedans. */
 export function polyDist(p: number[], x: number, y: number): number {
@@ -85,13 +86,15 @@ export function bake(m: MeshIn, g: Grid): Baked {
 }
 
 /** Rend `null` quand il ne reste rien. */
-export function voxelize(job: VoxelJob, report: (t: number) => void = () => {}): Required<Omit<MeshIn, 'grp'>> | null {
+export function voxelize(job: VoxelJob, report: (t: number) => void = () => {}): Required<MeshIn> | null {
   const { meshes: ms, op } = job
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
   for (const m of ms) for (let i = 0; i < m.pos.length; i++) { const q = i % 3; if (m.pos[i] < lo[q]) lo[q] = m.pos[i]; if (m.pos[i] > hi[q]) hi[q] = m.pos[i] }
   if (op === 'symetriser') { const e = Math.max(Math.abs(lo[0]), Math.abs(hi[0])); lo[0] = -e; hi[0] = e }
   const size = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]); if (!(size > 0)) return null
-  const res = Math.max(16, Math.min(150, Math.round(job.res))), h = size / res, N = res + 6, half = (N * h) / 2, c = [0, 1, 2].map((q) => (lo[q] + hi[q]) / 2)
+  // Quadrilatères : la maille se déduit du nombre demandé et de l'aire.
+  if (op === 'quads') { let area = 0; for (const m of ms) for (let i = 0; i < m.idx.length; i += 3) { const [a, b, c] = [m.idx[i] * 3, m.idx[i + 1] * 3, m.idx[i + 2] * 3], u = [0, 1, 2].map((q) => m.pos[b + q] - m.pos[a + q]), v = [0, 1, 2].map((q) => m.pos[c + q] - m.pos[a + q]); area += Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2 } job = { ...job, res: size / Math.sqrt((area * 1.35) / (job.count ?? 6000)) } }
+  const res = Math.max(op === 'quads' ? 8 : 16, Math.min(150, Math.round(job.res))), h = size / res, N = res + 6, half = (N * h) / 2, c = [0, 1, 2].map((q) => (lo[q] + hi[q]) / 2)
   const g: Grid = { n: N + 1, lo: c.map((v) => v - half), h }, n = g.n
   const baked = ms.map((m, i) => { const b = bake(m, g); report(((i + 1) / ms.length) * 0.5); return b })
   const at = (x: number, y: number, z: number) => Math.round((x + half) / h) + n * (Math.round((y + half) / h) + n * Math.round((z + half) / h))
@@ -110,11 +113,18 @@ export function voxelize(job: VoxelJob, report: (t: number) => void = () => {}):
     for (let i = 1; i < baked.length; i++) { const e = baked[i].d[k]; d = op === 'soustraire' ? Math.max(d, -e) : op === 'croiser' ? Math.max(d, e) : Math.min(d, e) }
     return d
   }
-  let geo = marchingCubes(field, N, half, 0, (t) => report(0.5 + t * 0.45), true)
-  if (geo.getAttribute('position').count < 4) return null
-  geo = outward(keepMainComponents(geo, 0.01).geo)
-  const P = geo.getAttribute('position').array as Float32Array, V = P.length / 3, pos = new Float32Array(P.length), mask = new Float32Array(V), paint = new Float32Array(V * 4)
-  // Masque et peinture : lus sur le triangle d'origine le plus proche.
+  let P: Float32Array, idx: Uint32Array
+  if (op === 'quads') {
+    const net = mainQuads(netQuads(baked[0].d, n, [-half, -half, -half], h)); if (net.quads.length < 24) return null
+    const src = ms[0].pos.slice(); for (let i = 0; i < src.length; i++) src[i] -= c[i % 3]
+    P = relax(net, { pos: src, idx: ms[0].idx }, 14, (t) => report(0.5 + t * 0.45)); idx = pairs(net.quads)
+  } else {
+    let geo = marchingCubes(field, N, half, 0, (t) => report(0.5 + t * 0.45), true)
+    if (geo.getAttribute('position').count < 4) return null
+    geo = outward(keepMainComponents(geo, 0.01).geo); P = geo.getAttribute('position').array as Float32Array; idx = Uint32Array.from(geo.getIndex()!.array as ArrayLike<number>)
+  }
+  const V = P.length / 3, pos = new Float32Array(P.length), mask = new Float32Array(V), paint = new Float32Array(V * 4), grp = new Uint8Array(V)
+  // Masque, peinture et groupes : lus sur le triangle d'origine le plus proche.
   for (let v = 0; v < V; v++) {
     const x = op === 'symetriser' ? Math.abs(P[v * 3]) : P[v * 3], y = P[v * 3 + 1], z = P[v * 3 + 2], k = at(x, y, z)
     pos[v * 3] = P[v * 3] + c[0]; pos[v * 3 + 1] = y + c[1]; pos[v * 3 + 2] = z + c[2]
@@ -122,8 +132,9 @@ export function voxelize(job: VoxelJob, report: (t: number) => void = () => {}):
     const m = ms[who], t = baked[who].t[k]; if (t < 0) continue
     const i = [m.idx[t], m.idx[t + 1], m.idx[t + 2]]
     closest(m.pos, i[0] * 3, i[1] * 3, i[2] * 3, x + c[0], y + c[1], z + c[2])
+    const top = tmp[0] >= tmp[1] && tmp[0] >= tmp[2] ? 0 : tmp[1] >= tmp[2] ? 1 : 2; grp[v] = m.grp?.[i[top]] ?? 0
     for (let j = 0; j < 3; j++) { mask[v] += tmp[j] * (m.mask?.[i[j]] ?? 0); if (m.paint) for (let q = 0; q < 4; q++) paint[v * 4 + q] += tmp[j] * m.paint[i[j] * 4 + q] }
   }
   report(1)
-  return { pos, idx: Uint32Array.from(geo.getIndex()!.array as ArrayLike<number>), mask, paint }
+  return { pos, idx, mask, paint, grp, quads: op === 'quads' }
 }

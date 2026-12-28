@@ -1,6 +1,7 @@
 /** Réglages de chaque outil de sculpture : chacun garde les siens, dans ce navigateur. */
 import { SPECS, type AlphaT, type Brush } from './clay'
 import type { AlphaKind } from './clayKit'
+import type { VdmKind } from './vdm'
 
 export type FallKind = 'outil' | 'dome' | 'doux' | 'plein' | 'plat' | 'lineaire' | 'pointe' | 'anneau' | 'perso'
 export interface ToolSet {
@@ -9,7 +10,7 @@ export interface ToolSet {
   mode: 'points' | 'rouler' | 'rayon' | 'force'  // touches, motif déroulé, une touche dont on tire la taille ou la force
   gap: number; even: boolean                     // espacement des touches (part du rayon), force compensée
   rope: number; smooth: number                   // corde (px) et lissage du geste
-  alpha: AlphaKind; at: AlphaT; spin: number     // motif, placement, rotation au hasard
+  vdm: VdmKind; alpha: AlphaKind; at: AlphaT; spin: number     // motif, placement, rotation au hasard
   fall: FallKind; pts: number[]; shift: number; cyl: boolean
   flat: boolean; front: boolean; linked: boolean; dyn: boolean; mask: boolean; stay: boolean; auto: number; normR: number; posR: number; lock: boolean
   pForce: number; pSize: number; pCurve: number  // pression du stylet (ou de la pince)
@@ -17,11 +18,11 @@ export interface ToolSet {
 }
 const BASE: ToolSet = {
   size: 60, force: 0.5, neg: false, space: 'ecran', mode: 'points', gap: 0.16, even: false, rope: 0, smooth: 0,
-  alpha: 'aucun', at: { scale: 1, rot: 0, flip: false, inv: false, tile: 1, proj: 'surface' }, spin: 0,
+  vdm: 'corne', alpha: 'aucun', at: { scale: 1, rot: 0, flip: false, inv: false, tile: 1, proj: 'surface' }, spin: 0,
   fall: 'outil', pts: [1, 0.85, 0.5, 0.15, 0], shift: 0, cyl: false, flat: false, front: false, linked: false, dyn: true, mask: true, stay: false, auto: 0, normR: 0.6, posR: 0.6, lock: false, pForce: 1, pSize: 0, pCurve: 1, k: [],
 }
 const OWN: Record<string, Partial<ToolSet>> = {
-  tampon: { mode: 'rayon', alpha: 'etoile', force: 0.8, front: true }, etirer: { gap: 0.1 }, pousser: { gap: 0.1 }, deplacer: { size: 90, force: 0.75 }, elastique: { size: 90, force: 0.75 },
+  vdm: { mode: 'rayon', force: 1, front: true, size: 50 }, tampon: { mode: 'rayon', alpha: 'etoile', force: 0.8, front: true }, etirer: { gap: 0.1 }, pousser: { gap: 0.1 }, deplacer: { size: 90, force: 0.75 }, elastique: { size: 90, force: 0.75 },
   masque: { force: 0.8 }, peindre: { force: 0.8 }, pli: { size: 36 }, pincer: { size: 36 }, cacher: { front: true, force: 1 }, groupe: { front: true, force: 1 }, tube: { size: 14 }, gommer: { force: 0.8 },
 }
 export type Sets = Record<string, Partial<ToolSet>>
@@ -33,7 +34,7 @@ export function loadSets(): Sets {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, Record<string, unknown>>, out: Sets = {}
     // Ce qui n'a pas le type attendu est laissé de côté : un réglage abîmé ne bloque pas l'outil.
-    for (const t of Object.keys(raw)) { const d = origin(t) as unknown as Record<string, unknown>, o: Record<string, unknown> = {}; for (const k of Object.keys(d)) { const v = raw[t]?.[k]; if (v !== undefined && v !== null && typeof v === typeof d[k] && Array.isArray(v) === Array.isArray(d[k]) && (typeof v !== 'number' || Number.isFinite(v))) o[k] = v } if (o.alpha === 'image') delete o.alpha; out[t] = o as Partial<ToolSet> }
+    for (const t of Object.keys(raw)) { const d = origin(t) as unknown as Record<string, unknown>, o: Record<string, unknown> = {}; for (const k of Object.keys(d)) { const v = raw[t]?.[k]; if (v !== undefined && v !== null && typeof v === typeof d[k] && Array.isArray(v) === Array.isArray(d[k]) && (typeof v !== 'number' || Number.isFinite(v))) o[k] = v } if (o.alpha === 'image') delete o.alpha; if (o.vdm === 'image') delete o.vdm; out[t] = o as Partial<ToolSet> }
     return out
   } catch { return {} }
 }

@@ -8,6 +8,7 @@
  */
 
 import { caps, type Warp } from './forge'
+import { catmull, quadAt } from './quad'
 
 export interface Layer { id: number; name: string; w: number; on: boolean; d: Float32Array }
 export interface Piece {
@@ -17,16 +18,17 @@ export interface Piece {
   mask: Float32Array            // 0 = libre, 1 = protégé
   paint: Float32Array           // r, v, b (linéaires) et opacité de la peinture
   hid?: Uint8Array              // 1 = caché : ni affiché, ni touché
+  quad?: Uint32Array            // le même tableau que `idx` tant que les triangles vont par paires (voir quad.ts)
   grp?: Uint8Array              // groupe de faces, 0 = aucun
   layers: Layer[]
   layer: number                 // id du calque qui reçoit les coups de brosse, 0 = la base
 }
-export interface MeshIn { pos: Float32Array; idx: Uint32Array; mask?: Float32Array; paint?: Float32Array; grp?: Uint8Array }
+export interface MeshIn { pos: Float32Array; idx: Uint32Array; mask?: Float32Array; paint?: Float32Array; grp?: Uint8Array; quads?: boolean }
 
 export type Brush =
   | 'argile' | 'brosse' | 'deplacer' | 'etirer' | 'elastique' | 'lisser' | 'gonfler' | 'pli' | 'pincer'
   | 'aplatir' | 'racler' | 'combler' | 'couche' | 'pousser' | 'tampon'
-  | 'masque' | 'peindre' | 'estomper' | 'cacher' | 'groupe' | 'gommer'
+  | 'masque' | 'peindre' | 'estomper' | 'cacher' | 'groupe' | 'gommer' | 'vdm'
 /** Outils qui marquent la surface sans la déformer. */
 export const MARKS: Brush[] = ['masque', 'peindre', 'estomper', 'cacher', 'groupe']
 export const MAX_GROUPS = 60
@@ -92,7 +94,7 @@ export function normalsOf(pos: Float32Array, idx: Uint32Array): Float32Array {
 /** Un seul maillage à partir de plusieurs. */
 export function joinMeshes(ms: MeshIn[]): Required<MeshIn> {
   const nv = ms.reduce((a, m) => a + m.pos.length / 3, 0), ni = ms.reduce((a, m) => a + m.idx.length, 0)
-  const out = { pos: new Float32Array(nv * 3), idx: new Uint32Array(ni), mask: new Float32Array(nv), paint: new Float32Array(nv * 4), grp: new Uint8Array(nv) }
+  const out = { pos: new Float32Array(nv * 3), idx: new Uint32Array(ni), mask: new Float32Array(nv), paint: new Float32Array(nv * 4), grp: new Uint8Array(nv), quads: false }
   let v = 0, i = 0
   for (const m of ms) {
     out.pos.set(m.pos, v * 3); if (m.mask) out.mask.set(m.mask, v); if (m.paint) out.paint.set(m.paint, v * 4); if (m.grp) out.grp.set(m.grp, v)
@@ -116,6 +118,7 @@ export interface DabOpts {
   cyl?: boolean                    // la brosse est un cylindre dans l'axe du regard, pas une boule
   front?: boolean                  // seulement les faces tournées vers l'œil
   bare?: boolean                   // ignore le masque : la zone protégée se travaille aussi
+  vdm?: Vdm | null                 // tampon en volume : trois déplacements par point
   stay?: boolean                   // seulement le groupe de faces touché au départ
   grp?: number                     // groupe posé par l'outil Groupes
   linked?: boolean                 // seulement la surface reliée au point touché
@@ -125,6 +128,8 @@ export interface DabOpts {
   lock?: boolean                   // l'orientation du début du trait est gardée
   k?: number[]                     // réglages propres à l'outil (voir SPECS)
 }
+/** Déplacements (droite, haut, dehors), en part du rayon. `square` : le motif occupe tout le carré. */
+export interface Vdm { w: number; h: number; d: Float32Array; square?: boolean }
 export interface Spec { label: string; min: number; max: number; step: number; def: number; hint: string }
 const plan: Spec[] = [{ label: 'Décalage du plan', min: -0.5, max: 0.5, step: 0.01, def: 0, hint: 'Au-dessus ou au-dessous de la surface moyenne' }]
 /** Les réglages que seul cet outil possède. */
@@ -137,6 +142,7 @@ export const SPECS: Partial<Record<Brush, Spec[]>> = {
   pli: [{ label: 'Pincement', min: 0, max: 1, step: 0.02, def: 0.25, hint: 'Resserrement du sillon' }, { label: 'Profondeur', min: 0, max: 1, step: 0.02, def: 0.22, hint: 'Creux du sillon' }],
   couche: [{ label: 'Épaisseur', min: 0.02, max: 1, step: 0.02, def: 0.25, hint: 'En part du rayon' }],
   tampon: [{ label: 'Profondeur', min: 0.02, max: 1.5, step: 0.02, def: 0.35, hint: 'Relief du motif, en part du rayon' }],
+  vdm: [{ label: 'Hauteur', min: 0.1, max: 3, step: 0.05, def: 1, hint: 'Longueur de la forme, en part du rayon' }],
   aplatir: plan, racler: plan, combler: plan,
 }
 interface Grab { i: Uint32Array; f: Float32Array; m: M3; c: number[] }
@@ -148,6 +154,7 @@ export const MAX_VERTS = 600_000
 export class Clay {
   pieces: Piece[] = []
   cur = 0                                  // id de l'objet actif
+  sel: number[] = []                       // objets choisis en plus de l'actif
   nrm: Float32Array = new Float32Array(0)                // normales de l'objet actif
   past: Snap[] = []; future: Snap[] = []
   version = 0                              // change à toute modification
@@ -168,7 +175,7 @@ export class Clay {
 
   make(m: MeshIn, name: string): Piece {
     const V = m.pos.length / 3
-    return { id: this.newId(), name, on: true, idx: m.idx, pos: m.pos, mask: m.mask?.length === V ? m.mask : new Float32Array(V), paint: m.paint?.length === V * 4 ? m.paint : new Float32Array(V * 4), grp: m.grp?.length === V && m.grp.some((g) => g > 0) ? m.grp : undefined, layers: [], layer: 0 }
+    return { id: this.newId(), name, on: true, idx: m.idx, pos: m.pos, mask: m.mask?.length === V ? m.mask : new Float32Array(V), paint: m.paint?.length === V * 4 ? m.paint : new Float32Array(V * 4), grp: m.grp?.length === V && m.grp.some((g) => g > 0) ? m.grp : undefined, quad: m.quads ? m.idx : undefined, layers: [], layer: 0 }
   }
   /** Remplace toute la scène (chargement, boule neuve) : l'historique repart de zéro. */
   load(pieces: Piece[], cur?: number) {
@@ -178,7 +185,15 @@ export class Clay {
   }
   /** Après un changement d'objet actif, de maillage ou de positions d'un bloc. */
   fresh() { this.nrm = normalsOf(this.piece.pos, this.piece.idx); if (this.mark.length < this.V) { this.mark = new Uint32Array(this.V); this.tick = 0 } this.version++ }
-  select(id: number) { if (id !== this.cur && this.pieces.some((p) => p.id === id)) { this.cur = id; this.fresh() } }
+  /** Les objets visés par une opération d'ensemble : l'actif et ceux choisis avec lui. */
+  chosen(): Piece[] { const a = this.piece; return this.sel.length ? this.pieces.filter((p) => p === a || (p.on && this.sel.includes(p.id))) : [a] }
+  /** Ajoute un objet au choix, ou l'en retire. */
+  toggle(id: number) {
+    const now = this.chosen().map((p) => p.id), next = now.includes(id) ? now.filter((k) => k !== id) : [...now, id]; if (!next.length) return
+    this.cur = next.includes(id) ? id : next[next.length - 1]; this.sel = next; this.fresh()
+  }
+  choose(ids: number[]) { const k = ids.filter((id) => this.pieces.some((p) => p.id === id && p.on)); if (!k.length) return; if (!k.includes(this.cur)) this.cur = k[k.length - 1]; this.sel = k; this.fresh() }
+  select(id: number) { if (this.sel.length) { this.sel = []; this.version++ } if (id !== this.cur && this.pieces.some((p) => p.id === id)) { this.cur = id; this.fresh() } }
 
   // ── Historique ──
   private snap(): Snap { return { pieces: this.pieces.map((p) => ({ ...p, layers: p.layers.map((l) => ({ ...l })) })), cur: this.cur } }
@@ -315,7 +330,7 @@ export class Clay {
       let bx = u[0] - k0 * n[0], by = u[1] - k0 * n[1], bz = u[2] - k0 * n[2]; const l = Math.hypot(bx, by, bz)
       if (l < 1e-3 * Math.hypot(u[0], u[1], u[2])) { bx = Math.abs(n[0]) < 0.9 ? 1 : 0; by = bx ? 0 : 1; bz = 0 } else { bx /= l; by /= l; bz /= l }
       const h = (Math.sign(m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])) || 1) * (T.flip ? -1 : 1)   // miroir : le motif aussi
-      const tx = (by * n[2] - bz * n[1]) * h, ty = (bz * n[0] - bx * n[2]) * h, tz = (bx * n[1] - by * n[0]) * h, co = Math.cos(T.rot * h), si = Math.sin(T.rot * h), sc = Math.max(0.05, T.scale), tile = Math.max(1, T.tile)
+      const tx = (by * n[2] - bz * n[1]) * h, ty = (bz * n[0] - bx * n[2]) * h, tz = (bx * n[1] - by * n[0]) * h, co = Math.cos(T.rot), si = Math.sin(T.rot), sc = Math.max(0.05, T.scale), tile = Math.max(1, T.tile)
       for (let k = 0; k < near.length; k++) {
         const j = near[k] * 3, ex = pos[j] - c[0], ey = pos[j + 1] - c[1], ez = pos[j + 2] - c[2]; let v: number
         if (T.proj === 'objet') {     // motif collé à l'objet, projeté selon les trois axes et mêlé d'après l'orientation
@@ -335,6 +350,19 @@ export class Clay {
     const F = (k: number, b: number) => (o.fall ? fall[k] : Math.min(1, fall[k] * b)) * (al ? al[k] : 1)
     const K = (i: number) => o.k?.[i] ?? SPECS[o.brush]?.[i]?.def ?? 0
 
+    if (o.brush === 'vdm') {
+      const A = o.vdm; if (!A) return
+      const T = o.at, u = mul(m, o.up ?? [0, 1, 0]), k0 = u[0] * ax + u[1] * ay + u[2] * az; let bx = u[0] - k0 * ax, by = u[1] - k0 * ay, bz = u[2] - k0 * az; const l = Math.hypot(bx, by, bz)
+      if (l < 1e-3) { bx = Math.abs(ax) < 0.9 ? 1 : 0; by = bx ? 0 : 1; bz = 0; const q = bx * ax + by * ay; bx -= q * ax; by -= q * ay; bz -= q * az; const w = Math.hypot(bx, by, bz); bx /= w; by /= w; bz /= w } else { bx /= l; by /= l; bz /= l }
+      const hand = (Math.sign(m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])) || 1) * (T?.flip ? -1 : 1), tx = (by * az - bz * ay) * hand, ty = (bz * ax - bx * az) * hand, tz = (bx * ay - by * ax) * hand
+      const a = T?.rot ?? 0, co = Math.cos(a), si = Math.sin(a), R = r * (A.square ? 0.7 : 1), amp = R * s * (o.k?.[0] ?? 1) * sg
+      near.forEach((i, k) => {
+        const j = i * 3, x = pos[j] - c[0], y = pos[j + 1] - c[1], z = pos[j + 2] - c[2], p0 = (x * tx + y * ty + z * tz) / R, q0 = (x * bx + y * by + z * bz) / R, p = p0 * co - q0 * si, q = p0 * si + q0 * co; if (Math.abs(p) > 1 || Math.abs(q) > 1) return
+        const [vx, vy, vz] = sample3(A, p * 0.5 + 0.5, q * 0.5 + 0.5), X = vx * co + vy * si, Y = vy * co - vx * si, w = amp * free(i) * Math.min(1, fall[k] * 1e3); all.add(i)
+        pos[j] += (tx * X + bx * Y + ax * vz) * w; pos[j + 1] += (ty * X + by * Y + ay * vz) * w; pos[j + 2] += (tz * X + bz * Y + az * vz) * w
+      })
+      return
+    }
     if (o.brush === 'cacher' || o.brush === 'groupe') {
       const a = (o.brush === 'cacher' ? hid : grp)?.slice() ?? new Uint8Array(V), v = o.neg ? 0 : o.brush === 'cacher' ? 1 : o.grp ?? 1
       near.forEach((i, k) => { if (F(k, 8) > 0.5 && free(i) > 0.5) a[i] = v })
@@ -495,23 +523,27 @@ export class Clay {
   }
   /** Boîte de ce qui se travaille : ni caché, ni masqué (tout, si rien n'est libre). */
   bounds(): { min: number[]; max: number[] } {
-    const { pos, mask, hid } = this.piece, go = (all: boolean) => { const b = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] }; for (let i = 0; i < mask.length; i++) if (all || (mask[i] < 0.5 && !hid?.[i])) for (let k = 0; k < 3; k++) { const v = pos[i * 3 + k]; if (v < b.min[k]) b.min[k] = v; if (v > b.max[k]) b.max[k] = v } return b }, b = go(false)
+    const go = (all: boolean) => { const b = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] }; for (const { pos, mask, hid } of this.chosen()) for (let i = 0; i < mask.length; i++) if (all || (mask[i] < 0.5 && !hid?.[i])) for (let k = 0; k < 3; k++) { const v = pos[i * 3 + k]; if (v < b.min[k]) b.min[k] = v; if (v > b.max[k]) b.max[k] = v } return b }, b = go(false)
     return b.min[0] === Infinity ? go(true) : b
   }
   /** Déforme la partie libre ; chaque calque garde sa part. */
   warp(f: Warp) {
-    this.edit(); const P = this.piece, { pos, mask, hid } = P, p0 = pos.slice(), a = [0, 0, 0], b = [0, 0, 0], L = P.layers.map((l) => ({ ...l, d: l.d.slice() }))
+    this.edit(); for (const P of this.chosen()) {
+    if (P.id !== this.cur) P.pos = P.pos.slice()
+    const { pos, mask, hid } = P, p0 = pos.slice(), a = [0, 0, 0], b = [0, 0, 0], L = P.layers.map((l) => ({ ...l, d: l.d.slice() }))
     for (let i = 0; i < mask.length; i++) {
       const w = hid?.[i] ? 0 : 1 - mask[i]; if (w <= 0) continue
       const j = i * 3; f(p0[j], p0[j + 1], p0[j + 2], a); for (let k = 0; k < 3; k++) pos[j + k] += (a[k] - p0[j + k]) * w
       for (const l of L) { const d = l.d; if (!d[j] && !d[j + 1] && !d[j + 2]) continue; f(p0[j] - d[j], p0[j + 1] - d[j + 1], p0[j + 2] - d[j + 2], b); for (let k = 0; k < 3; k++) d[j + k] += (a[k] - b[k] - d[j + k]) * w }
     }
-    P.layers = L; this.fresh()
+    P.layers = L
+    }
+    this.fresh()
   }
   /** Range l'objet actif sur un axe, par rapport à l'origine ou aux autres objets visibles. */
   align(k: 0 | 1 | 2, how: 'min' | 'mid' | 'max', ref: 'origine' | 'autres'): boolean {
     const b = this.bounds(), at = (m: { min: number[]; max: number[] }) => (how === 'min' ? m.min[k] : how === 'max' ? m.max[k] : (m.min[k] + m.max[k]) / 2); let to = 0
-    if (ref === 'autres') { let lo = Infinity, hi = -Infinity; for (const p of this.pieces) if (p.on && p.id !== this.cur) for (let i = k; i < p.pos.length; i += 3) { lo = Math.min(lo, p.pos[i]); hi = Math.max(hi, p.pos[i]) } if (lo === Infinity) return false; to = how === 'min' ? lo : how === 'max' ? hi : (lo + hi) / 2 }
+    if (ref === 'autres') { let lo = Infinity, hi = -Infinity; const mine = this.chosen(); for (const p of this.pieces) if (p.on && !mine.includes(p)) for (let i = k; i < p.pos.length; i += 3) { lo = Math.min(lo, p.pos[i]); hi = Math.max(hi, p.pos[i]) } if (lo === Infinity) return false; to = how === 'min' ? lo : how === 'max' ? hi : (lo + hi) / 2 }
     const e = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; e[12 + k] = to - at(b); this.transform(e); return true
   }
   /** Peint toute la partie libre, ou retire la peinture (`null`). */
@@ -529,12 +561,15 @@ export class Clay {
   }
   /** Applique une matrice 4 × 4 (colonnes, comme three.js) à l'objet actif, moins sa partie masquée. */
   transform(e: ArrayLike<number>) {
-    this.edit(); const P = this.piece, { pos, mask, hid } = P
+    this.edit(); for (const P of this.chosen()) {
+    if (P.id !== this.cur) P.pos = P.pos.slice()
+    const { pos, mask, hid } = P
     const lin = (a: Float32Array, i: number, t: number) => { const j = i * 3, x = a[j], y = a[j + 1], z = a[j + 2], f = hid?.[i] ? 0 : 1 - mask[i]; a[j] += (e[0] * x + e[4] * y + e[8] * z + e[12] * t - x) * f; a[j + 1] += (e[1] * x + e[5] * y + e[9] * z + e[13] * t - y) * f; a[j + 2] += (e[2] * x + e[6] * y + e[10] * z + e[14] * t - z) * f }
     for (let i = 0; i < mask.length; i++) lin(pos, i, 1)
     P.layers = P.layers.map((l) => { const d = l.d.slice(); for (let i = 0; i < mask.length; i++) lin(d, i, 0); return { ...l, d } })
     const det = e[0] * (e[5] * e[10] - e[6] * e[9]) - e[4] * (e[1] * e[10] - e[2] * e[9]) + e[8] * (e[1] * e[6] - e[2] * e[5])
-    if (det < 0) { const q = P.idx.slice(); for (let i = 0; i < q.length; i += 3) { const u = q[i + 1]; q[i + 1] = q[i + 2]; q[i + 2] = u } P.idx = q }
+    if (det < 0) { const q = P.idx.slice(), four = P.quad === P.idx; if (four) for (let f = 0; f < q.length / 6; f++) { const [a, b, c, d] = quadAt(P.idx, f); q.set([a, d, c, a, c, b], f * 6) } else for (let i = 0; i < q.length; i += 3) { const u = q[i + 1]; q[i + 1] = q[i + 2]; q[i + 2] = u } P.idx = q; P.quad = four ? q : undefined }
+    }
     this.fresh()
   }
 
@@ -547,10 +582,17 @@ export class Clay {
     this.edit(); const o = this.piece, n = this.make(m, o.name); n.id = o.id
     this.pieces = this.pieces.filter((p) => !drop.includes(p.id)).map((p) => (p.id === o.id ? n : p)); this.fresh()
   }
+  /** Retire tous les objets choisis (il en reste toujours un). */
+  removeChosen(): boolean { const c = this.chosen(); if (c.length >= this.pieces.length) return false; this.edit(); const id = c.map((p) => p.id); this.pieces = this.pieces.filter((p) => !id.includes(p.id)); this.sel = []; this.cur = this.pieces[this.pieces.length - 1].id; this.fresh(); return true }
+  hideChosen() { const id = this.chosen().map((p) => p.id); this.edit(); this.pieces = this.pieces.map((p) => (id.includes(p.id) ? { ...p, on: false } : p)); this.sel = []; this.cur = this.pieces.find((p) => p.on)?.id ?? this.cur; this.fresh() }
   remove(id: number) { if (this.pieces.length < 2) return; this.edit(); this.pieces = this.pieces.filter((p) => p.id !== id); if (this.cur === id) this.cur = this.pieces[this.pieces.length - 1].id; this.fresh() }
-  clone() { this.edit(); const o = this.piece, p: Piece = { ...o, id: this.newId(), name: `${o.name} copie`, pos: o.pos.slice(), mask: o.mask.slice(), paint: o.paint.slice(), layers: o.layers.map((l) => ({ ...l })) }; this.pieces = [...this.pieces, p]; this.cur = p.id; this.fresh() }
+  clone() {
+    const c = this.chosen(); this.edit()
+    const n = c.map((o): Piece => ({ ...o, id: this.newId(), name: `${o.name} copie`, pos: o.pos.slice(), mask: o.mask.slice(), paint: o.paint.slice(), layers: o.layers.map((l) => ({ ...l })) }))
+    this.pieces = [...this.pieces, ...n]; this.cur = n[n.length - 1].id; this.sel = n.length > 1 ? n.map((p) => p.id) : []; this.fresh()
+  }
   set(id: number, o: Partial<Pick<Piece, 'name' | 'on'>>) { this.edit(); this.pieces = this.pieces.map((p) => (p.id === id ? { ...p, ...o } : p)); this.version++ }
-  join() { const v = this.pieces.filter((p) => p.on); if (v.length < 2) return; this.edit(); const p = this.make(joinMeshes(v), this.piece.name); this.pieces = [...this.pieces.filter((q) => !q.on), p]; this.cur = p.id; this.fresh() }
+  join() { const c = this.chosen(), v = c.length > 1 ? c : this.pieces.filter((p) => p.on); if (v.length < 2) return; this.edit(); const p = this.make(joinMeshes(v), this.piece.name); this.pieces = [...this.pieces.filter((q) => !v.some((k) => k.id === q.id)), p]; this.cur = p.id; this.sel = []; this.fresh() }
   /** Extrait la partie masquée en une coque fermée d'épaisseur `t`, dans un nouvel objet. */
   extract(t: number): boolean {
     const { idx, pos, mask, paint } = this.piece, map = new Map<number, number>(), tri: number[] = []
@@ -587,7 +629,11 @@ export class Clay {
   /** Subdivision de Loop : quatre fois plus de triangles, forme adoucie. Les calques suivent (l'opération est linéaire). */
   subdivide(): boolean {
     if (this.V * 4 > MAX_VERTS) return false
-    this.edit(); this.split(null, true); return true
+    this.edit(); const P = this.piece
+    if (P.quad !== P.idx) { this.split(null, true); return true }
+    const c = catmull(P.idx, this.V), tag = (a?: Uint8Array) => a && Uint8Array.from(c.near, (v) => a[v])
+    P.pos = c.apply(P.pos, 3, true); P.layers = P.layers.map((l) => ({ ...l, d: c.apply(l.d, 3, true) })); P.mask = c.apply(P.mask, 1, false); P.paint = c.apply(P.paint, 4, false); P.hid = tag(P.hid); P.grp = tag(P.grp); P.idx = P.quad = c.idx
+    this.fresh(); return true
   }
   /** Coupe en deux les arêtes plus longues que `len` autour des sommets donnés (tous si `null`). Rend le nombre d'arêtes coupées. */
   refine(len: number, only: Set<number> | null): number {
@@ -652,6 +698,11 @@ const frac = (v: number) => v - Math.floor(v)
 /** Profil échantillonné du centre (0) au bord (1). */
 const curve = (c: Float32Array, u: number) => { const x = Math.min(0.99999, Math.max(0, u)) * (c.length - 1), i = x | 0; return c[i] + (c[i + 1] - c[i]) * (x - i) }
 
+/** Lecture bilinéaire de trois déplacements ; la première ligne est en bas. */
+function sample3(a: Vdm, u: number, v: number): [number, number, number] {
+  const x = Math.max(0, Math.min(a.w - 1.001, u * (a.w - 1))), y = Math.max(0, Math.min(a.h - 1.001, v * (a.h - 1))), i = x | 0, j = y | 0, s = x - i, t = y - j, g = (p: number, q: number, k: number) => a.d[(p + q * a.w) * 3 + k]
+  return [0, 1, 2].map((k) => (g(i, j, k) * (1 - s) + g(i + 1, j, k) * s) * (1 - t) + (g(i, j + 1, k) * (1 - s) + g(i + 1, j + 1, k) * s) * t) as [number, number, number]
+}
 /** Lecture bilinéaire d'un motif, bords étirés. */
 function sample(a: { w: number; h: number; d: Float32Array }, u: number, v: number): number {
   const x = Math.max(0, Math.min(a.w - 1.001, u * (a.w - 1))), y = Math.max(0, Math.min(a.h - 1.001, v * (a.h - 1))), i = x | 0, j = y | 0, s = x - i, t = y - j

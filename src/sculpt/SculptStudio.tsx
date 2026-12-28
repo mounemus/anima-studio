@@ -36,6 +36,8 @@ import type { MeshIn } from './clay'
 import { createStage, NO_MODS, type Stage, type Mods } from './clayStage'
 import { toMesh, alphaFromImage, listScenes, saveScene, loadScene, dropScene, type Alpha } from './clayKit'
 import { TOOLS, ClayPanel, SideBar, ToolColumn, ViewBox, OPTS, NO_INFO, type Info, type Opts, type Tool, type Run } from './ClayUI'
+import { vdmFromFile } from './vdm'
+import type { Vdm } from './clay'
 import { loadSets, saveSets, setOf, origin, type Sets, type ToolSet } from './toolset'
 
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm'
@@ -272,11 +274,15 @@ export function SculptStudio() {
     if (l.colorC) setColorC(l.colorC)
     if (typeof l.lamp === 'boolean') setLamp(l.lamp)
   }
-  const applyPreset = (pr: typeof FIRST) => { setOrg((o) => ({ ...o, ...pr.params })); applyLook({ lamp: false, ...pr.look }) }
+  /** « Garder ma forme » : relief, ajours et coque changent, pas la silhouette sculptée ou importée. */
+  const [keepMine, setKeepMine] = useState(true)
+  const mine = keepMine && org.form === 'mesh' && !!orgSourceName
+  const onMine = (o: OrganicParams, n: OrganicParams): OrganicParams => (mine ? { ...n, form: 'mesh', twist: o.twist, taper: o.taper, bend: o.bend, open: o.open, foot: o.foot, ruffle: o.ruffle, mirror: o.mirror } : n)
+  const applyPreset = (pr: typeof FIRST) => { setOrg((o) => onMine(o, { ...o, ...pr.params })); applyLook({ lamp: false, ...pr.look }) }
   /** Tirage local, sans réseau : une variation cohérente (forme + émail). */
   const surprise = () => {
     const r = textToOrganic('', (Date.now() & 0xffff) || 1)
-    setOrg({ ...ORG_DEFAULTS, res: 110, ...r.params }); applyLook({ lamp: false, ...r.look })
+    setOrg((o) => onMine(o, { ...ORG_DEFAULTS, res: 110, ...r.params })); applyLook({ lamp: false, ...r.look })
     setAiNote('🎲 Variation tirée au hasard (calcul local, sans IA).')
   }
 
@@ -289,7 +295,7 @@ export function SculptStudio() {
     setAiBusy(true); setAiNote('')
     const apply = (params: Partial<OrganicParams>, look: OrgLook) => {
       // affinage : par-dessus la forme actuelle ; sinon une pièce neuve, sans restes de la précédente
-      setOrg((o) => (refine ? { ...o, ...params } : { ...ORG_DEFAULTS, relief: 'aucun', mirror: false, res: 110, ...params }))
+      setOrg((o) => onMine(o, refine ? { ...o, ...params } : { ...ORG_DEFAULTS, relief: 'aucun', mirror: false, res: 110, ...params }))
       applyLook(refine ? look : { lamp: false, ...look })
     }
     let why = 'réseau injoignable'
@@ -325,6 +331,7 @@ export function SculptStudio() {
   const optsRef = useRef(opts); optsRef.current = opts
   const [clayInfo, setClayInfo] = useState<Info>(NO_INFO)
   const [voxBusy, setVoxBusy] = useState<number | null>(null)
+  const [vdmImg, setVdmImg] = useState<Vdm | null>(null)
   const [alphaImg, setAlphaImg] = useState<Alpha | null>(null)
   const [scenes, setScenes] = useState<string[]>([])
   const refreshScenes = () => { listScenes().then(setScenes).catch(() => { /* stockage indisponible */ }) }
@@ -377,8 +384,8 @@ export function SculptStudio() {
   const [status, setStatus] = useState('Initialisation de la caméra et du modèle…')
   const [error, setError] = useState<string | null>(null)
 
-  const paramsRef = useRef({ handsPaused, mode, tool, sets, opts, alphaImg, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode })
-  paramsRef.current = { handsPaused, mode, tool, sets, opts, alphaImg, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode }
+  const paramsRef = useRef({ handsPaused, mode, tool, sets, opts, alphaImg, vdmImg, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode })
+  paramsRef.current = { handsPaused, mode, tool, sets, opts, alphaImg, vdmImg, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode }
   const clearTexRef = useRef(false)
   const resetRef = useRef(false)
   const exportRef = useRef<null | 'stl' | 'glb'>(null)
@@ -575,7 +582,7 @@ export function SculptStudio() {
     // ── Le modelage : moteur, gestes, poignées. Créé avant nos écouteurs : les poignées voient le pointeur en premier. ──
     const stage = createStage({
       scene, camera, el, mat: clayMat, status: setStatus, publish: setClayInfo, busy: setVoxBusy,
-      params: () => { const q = paramsRef.current; return { active: q.mode === 'sculpt', tool: q.tool, set: (t) => setOf(q.sets, t), o: q.opts, image: q.alphaImg, color: q.colorA } },
+      params: () => { const q = paramsRef.current; return { active: q.mode === 'sculpt', tool: q.tool, set: (t) => setOf(q.sets, t), vdm: q.vdmImg, o: q.opts, image: q.alphaImg, color: q.colorA } },
       stamp: (uv, last, at, t, r) => {
         const dir = last ? { x: uv.x - last.x, y: -(uv.y - last.y) } : null
         stampTexture(uv.x, uv.y, t, r, dir)
@@ -783,12 +790,14 @@ export function SculptStudio() {
       // « Utiliser ma forme sculptée » : snapshot the current clay as the organic body.
       if (captureRef.current) {
         captureRef.current = false
-        const g = stage.joined(); orgSourceRef.current = geomToData(g); g.dispose()
+        // Le corps est rangé dans le projet et mis en grille : 60 000 triangles suffisent.
+        const g = stage.joined(), t = (g.getIndex()?.count ?? 0) / 3; if (t > 60000) { const m = decimate({ positions: g.getAttribute('position').array as Float32Array, colors: null, indices: g.getIndex()!.array as Uint32Array }, 60000); orgSourceRef.current = { pos: Array.from(m.positions), idx: Array.from(m.indices) } } else orgSourceRef.current = geomToData(g)
+        g.dispose(); setKeepMine(true)
         setOrgSourceName(`forme sculptée · ${stage.clay.V.toLocaleString('fr-FR')} sommets`)
         setOrgSourceVer((v) => v + 1)
-        setOrg((o) => ({ ...o, form: 'mesh' }))   // sinon le bouton paraît sans effet
+        setOrg((o) => ({ ...o, form: 'mesh', twist: 0, taper: 0, bend: 0, open: 0, foot: 0, ruffle: 0, mirror: false }))   // sinon le bouton paraît sans effet
         setMode('organic')
-        setStatus('Forme sculptée capturée — elle sert maintenant de corps organique.')
+        setStatus('Ta sculpture est le corps. Choisis un effet, une pièce de départ ou règle « Surface » : elle garde sa forme.')
       }
       // « Sculpter cette forme » : the generated mesh becomes the sculptable blob. Topology
       // changes completely, so the undo history (indexed by vertex) has to be dropped.
@@ -1006,7 +1015,7 @@ export function SculptStudio() {
           <div style={{ padding: '6px 16px 16px', overflowY: 'auto', minHeight: 0, flex: 1 }}>
           {mode === 'sculpt' && <>
             <p style={{ ...hint, marginTop: 0 }}>🖱️ Glisse sur la matière pour sculpter, dans le vide pour tourner. ☝️ Devant la caméra : pince pouce + index pour toucher la pâte.</p>
-            <ClayPanel validate={() => stageRef.current?.validate()} tool={tool} q={setOf(sets, tool)} d={origin(tool)} put={(v) => putSet(v)} putAll={(v) => { setSets((all) => { const out = { ...all }; for (const x of TOOLS) out[x.kind] = { ...out[x.kind], ...v }; return out }); setStatus('Filtre appliqué à tous les outils.') }} reinit={() => setSets((all) => { const out = { ...all }; delete out[tool]; return out })} image={alphaImg} o={opts} set={setOpts} run={runClay} info={clayInfo} busy={voxBusy} voxel={(op) => stageRef.current?.voxel(op)} onAlpha={onAlpha} matiere={matiere} store={store} reset={() => { resetRef.current = true }} texture={<>
+            <ClayPanel vdm={vdmImg} onVdm={async (f) => { try { setVdmImg(await vdmFromFile(f)); putSet({ vdm: 'image' }, 'vdm') } catch (e) { setStatus(`Fichier .exr illisible : ${(e as Error).message}`) } }} onObj={() => { const s = stageRef.current; if (s) { downloadBlob(new Blob([s.obj()], { type: 'text/plain' }), `sculpt-${Date.now()}.obj`); setStatus('Export OBJ.') } }} onEffects={() => { captureRef.current = true }} validate={() => stageRef.current?.validate()} tool={tool} q={setOf(sets, tool)} d={origin(tool)} put={(v) => putSet(v)} putAll={(v) => { setSets((all) => { const out = { ...all }; for (const x of TOOLS) out[x.kind] = { ...out[x.kind], ...v }; return out }); setStatus('Filtre appliqué à tous les outils.') }} reinit={() => setSets((all) => { const out = { ...all }; delete out[tool]; return out })} image={alphaImg} o={opts} set={setOpts} run={runClay} info={clayInfo} busy={voxBusy} voxel={(op) => stageRef.current?.voxel(op)} onAlpha={onAlpha} matiere={matiere} store={store} reset={() => { resetRef.current = true }} texture={<>
           <Field label="Finition globale (tout d'un coup)"><select value={surfPattern} onChange={(e) => setSurfPattern(e.target.value as SurfPattern)} style={selStyle}>{SURF_PATTERNS.map((s) => <option key={s.kind} value={s.kind}>{s.label}</option>)}</select></Field>
           <Field label={`Échelle du motif — ${Math.round(texScale * 100)}%`}><input type="range" min={0.1} max={1} step={0.05} value={texScale} onChange={(e) => setTexScale(+e.target.value)} style={rngStyle} /></Field>
           <Field label={`Profondeur du relief — ${Math.round(texDepth * 100)}%`}><input type="range" min={0} max={1} step={0.05} value={texDepth} onChange={(e) => setTexDepth(+e.target.value)} style={rngStyle} /></Field>
@@ -1073,8 +1082,12 @@ export function SculptStudio() {
               {aiNote.includes('/admin') && <p style={{ fontSize: 10, margin: '4px 0 0' }}><Link to="/admin" style={{ color: '#8fd0ff' }}>→ Ouvrir /admin pour se connecter</Link></p>}
               <p style={{ color: '#7a6a58', fontSize: 10, margin: '6px 0 0', lineHeight: 1.35 }}>L'IA choisit des réglages du générateur, elle ne modèle pas elle-même : tout reste modifiable aux curseurs. Elle est réservée à l'admin connecté (appel payant) ; sans elle, un interprète local lit les mots-clés du texte.</p>
             </Field>
-            <Field label="Pièces de départ">
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>{ORG_PRESETS.map((pr) => (
+            <Field label="Corps de la pièce">
+              <button onClick={() => { captureRef.current = true }} style={{ ...selStyle, fontSize: 12, padding: 8, background: 'rgba(255,140,60,0.2)', borderColor: 'rgba(255,140,60,0.55)' }} title="Prend ce que tu as fait dans « Sculpter » (objets visibles) comme corps">🖐️ {mine ? 'Reprendre ma sculpture (mise à jour)' : 'Appliquer à ma sculpture'}</button>
+              {org.form === 'mesh' && orgSourceName && <label style={{ display: 'flex', gap: 8, fontSize: 11.5, margin: '7px 0 0', cursor: 'pointer' }} title="Décoché : une pièce de départ, l'IA ou le dé remplacent aussi la forme"><input type="checkbox" checked={keepMine} onChange={(e) => setKeepMine(e.target.checked)} />Garder ma forme, ne changer que les effets</label>}
+            </Field>
+            <Field label={mine ? 'Effets à poser sur ma forme' : 'Pièces de départ'}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>{ORG_PRESETS.filter((pr) => !mine || (pr.params.relief && pr.params.relief !== 'aucun') || (pr.params.pore && pr.params.pore !== 'aucun')).map((pr) => (
                 <button key={pr.name} onClick={() => applyPreset(pr)} style={{ ...selStyle, fontSize: 11, padding: '7px 6px', textAlign: 'left', fontWeight: 500, lineHeight: 1.2 }} title={pr.desc}>{pr.name}</button>
               ))}</div>
             </Field>

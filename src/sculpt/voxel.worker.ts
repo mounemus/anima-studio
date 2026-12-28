@@ -8,6 +8,6 @@ self.onmessage = (e: MessageEvent<{ id: number; job: VoxelJob }>) => {
   try {
     const m = voxelize(job, (t) => { const p = Math.round(t * 100); if (p !== last) { last = p; post({ id, progress: p }) } })
     if (!m) { post({ id, error: 'il ne resterait rien' }); return }
-    post({ id, mesh: m }, [m.pos.buffer, m.idx.buffer, m.mask.buffer, m.paint.buffer] as Transferable[])
+    post({ id, mesh: m }, [m.pos.buffer, m.idx.buffer, m.mask.buffer, m.paint.buffer, m.grp.buffer] as Transferable[])
   } catch (err) { post({ id, error: String((err as Error)?.message ?? err) }) }
 }
