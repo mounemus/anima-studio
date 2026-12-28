@@ -1,0 +1,255 @@
+/**
+ * Scène du modelage : relie le moteur (`clay.ts`) à l'écran. Un geste (souris, stylet, doigt ou
+ * main filmée) arrive en pixels par `press` / `move` / `release` ; `frame` met l'affichage à jour.
+ */
+import * as THREE from 'three'
+import { MeshBVH } from 'three-mesh-bvh'
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
+import { Clay, GRABS, symmetries, joinMeshes, type Brush, type DabOpts, type MeshIn, type Piece } from './clay'
+import { polyDist, type VoxelOp, type Cut } from './voxel'
+import { alphaOf, matcap, shape, saveScene, loadScene, AUTO, type Alpha, type Render } from './clayKit'
+import { LASSOS, TEX_TOOLS, type Info, type Opts, type Tool } from './ClayUI'
+
+export interface StageParams { active: boolean; tool: Tool; size: number; strength: number; o: Opts; image: Alpha | null; color: string }
+export interface Mods { shift: boolean; ctrl: boolean; alt: boolean }
+export const NO_MODS: Mods = { shift: false, ctrl: false, alt: false }
+interface Stroke { tool: Tool; neg: boolean; x: number; y: number; tx: number; ty: number; pr: number; hit: THREE.Vector3; plane: THREE.Plane; r: number; uv: { x: number; y: number } | null; from: THREE.Vector3 }
+interface Shown { mesh: THREE.Mesh; wire: THREE.Mesh; idx: Uint32Array; pos: Float32Array; mask: Float32Array; paint: Float32Array; bvh: MeshBVH; stale: boolean }
+
+/** Masque et peinture, portés par les sommets, dans n'importe quel matériau de three. */
+export function withPaint<T extends THREE.Material>(m: T): T {
+  m.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 paint; attribute float shield; varying vec4 vPaint; varying float vShield;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvPaint = paint; vShield = shield;')
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec4 vPaint; varying float vShield;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = mix( diffuseColor.rgb, vPaint.rgb, clamp( vPaint.a, 0.0, 1.0 ) ) * ( 1.0 - 0.68 * clamp( vShield, 0.0, 1.0 ) );')
+  }
+  return m
+}
+/** Coordonnées de texture figées à la création : la gravure reste collée à la matière qu'on déforme. */
+function uvOf(pos: Float32Array): Float32Array {
+  const uv = new Float32Array((pos.length / 3) * 2)
+  for (let i = 0; i < uv.length / 2; i++) { const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2], l = Math.max(1e-4, Math.hypot(x, y, z)); uv[i * 2] = Math.atan2(z, x) / (Math.PI * 2) + 0.5; uv[i * 2 + 1] = 1 - Math.acos(Math.max(-1, Math.min(1, y / l))) / Math.PI }
+  return uv
+}
+
+export function createStage(d: {
+  scene: THREE.Scene; camera: THREE.PerspectiveCamera; el: HTMLElement; mat: THREE.MeshStandardMaterial
+  params: () => StageParams; status: (s: string) => void; publish: (i: Info) => void; busy: (p: number | null) => void
+  stamp: (uv: { x: number; y: number }, last: { x: number; y: number } | null, at: THREE.Vector3, tool: Tool, r: number) => void
+}) {
+  const { scene, camera, el } = d, clay = new Clay(), group = new THREE.Group(); scene.add(group)
+  clay.load([clay.make(shape('boule'), 'Boule')])
+  const shown = new Map<number, Shown>(), strokes = new Map<number, Stroke>(), queue: ((c: Clay) => string | void)[] = []
+  withPaint(d.mat)
+  const caps = new Map<Render, THREE.MeshMatcapMaterial>()
+  const wireMat = new THREE.MeshBasicMaterial({ color: 0x0b0b10, wireframe: true, transparent: true, opacity: 0.28, polygonOffset: true, polygonOffsetFactor: -1 })
+  const grid = new THREE.GridHelper(6, 30, 0xff8c3c, 0x777777); (grid.material as THREE.Material).transparent = true; (grid.material as THREE.Material).opacity = 0.4; grid.visible = false; scene.add(grid)
+  let drawn = -1, told = '', hover: { x: number; y: number } | null = null, lasso: { pts: number[]; neg: boolean; h: number } | null = null
+
+  // ── Poignées de placement ──
+  const pivot = new THREE.Object3D(); scene.add(pivot)
+  const giz = new TransformControls(camera, el), gizView = giz.getHelper(); scene.add(gizView); gizView.visible = false; giz.enabled = false
+  const inv = new THREE.Matrix4(); let moved = false, grip = { x: 0, y: 0 }
+  giz.addEventListener('mouseDown', () => { pivot.updateMatrix(); inv.copy(pivot.matrix).invert(); moved = false; grip = hover ?? grip })
+  giz.addEventListener('objectChange', () => {
+    // Poignée du centre : three divise par la distance au centre au moment du clic, donc presque zéro. On compte en pixels.
+    if (giz.axis === 'XYZ' && giz.mode === 'scale' && hover) pivot.scale.setScalar(Math.exp((hover.x - grip.x - (hover.y - grip.y)) * 0.005))
+    for (const a of ['x', 'y', 'z'] as const) pivot.scale[a] = Math.max(0.05, Math.min(20, Math.abs(pivot.scale[a]) || 0.05)); pivot.updateMatrix(); if (moved) clay.undo(); clay.transform(new THREE.Matrix4().multiplyMatrices(pivot.matrix, inv).elements); moved = true })
+
+  const show = (p: Piece, active: boolean) => {
+    let s = shown.get(p.id)
+    if (!s || s.idx !== p.idx) {
+      if (s) { group.remove(s.mesh); s.mesh.geometry.dispose() }
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', new THREE.BufferAttribute(p.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(p.pos.length), 3)); g.setAttribute('uv', new THREE.BufferAttribute(uvOf(p.pos), 2))
+      g.setAttribute('shield', new THREE.BufferAttribute(p.mask, 1)); g.setAttribute('paint', new THREE.BufferAttribute(p.paint, 4)); g.setIndex(new THREE.BufferAttribute(p.idx, 1)); g.computeVertexNormals()
+      const mesh = new THREE.Mesh(g, d.mat), wire = new THREE.Mesh(g, wireMat); mesh.frustumCulled = wire.frustumCulled = false; mesh.add(wire); mesh.userData.id = p.id; group.add(mesh)
+      s = { mesh, wire, idx: p.idx, pos: p.pos, mask: p.mask, paint: p.paint, bvh: new MeshBVH(g, { indirect: true } as never), stale: false }; shown.set(p.id, s)
+    }
+    const g = s.mesh.geometry, put = (n: string, a: Float32Array) => { const q = g.getAttribute(n) as THREE.BufferAttribute; q.array = a; q.needsUpdate = true }
+    if (active || s.pos !== p.pos) { put('position', p.pos); s.stale = true; if (active) put('normal', clay.nrm); else g.computeVertexNormals(); s.pos = p.pos }
+    if (active || s.mask !== p.mask) { put('shield', p.mask); s.mask = p.mask }
+    if (active || s.paint !== p.paint) { put('paint', p.paint); s.paint = p.paint }
+    s.mesh.visible = p.on
+  }
+  const sync = () => {
+    if (drawn === clay.version) return
+    drawn = clay.version
+    for (const [id, s] of shown) if (!clay.pieces.some((p) => p.id === id)) { group.remove(s.mesh); s.mesh.geometry.dispose(); shown.delete(id) }
+    for (const p of clay.pieces) show(p, p.id === clay.cur)
+  }
+
+  // ── Viser ──
+  const rc = new THREE.Raycaster(), v2 = new THREE.Vector2(), fwd = new THREE.Vector3()
+  const aim = (x: number, y: number) => { const r = el.getBoundingClientRect(); v2.set(((x - r.left) / r.width) * 2 - 1, 1 - ((y - r.top) / r.height) * 2); rc.setFromCamera(v2, camera); return rc.ray }
+  const pick = (x: number, y: number, only?: number) => {
+    const ray = aim(x, y); let best: { point: THREE.Vector3; distance: number; uv?: THREE.Vector2; id: number } | null = null
+    for (const [id, s] of shown) {
+      if (!s.mesh.visible || (only !== undefined && id !== only)) continue
+      if (s.stale) { s.bvh.refit(); s.stale = false }
+      const h = s.bvh.raycastFirst(ray, THREE.DoubleSide); if (h && (!best || h.distance < best.distance)) best = { point: h.point.clone(), distance: h.distance, uv: h.uv, id }
+    }
+    return best
+  }
+  /** Taille d'un pixel, dans l'unité de la scène, à la profondeur d'un point. */
+  const pixel = (p: THREE.Vector3) => { camera.getWorldDirection(fwd); return (2 * Math.tan((camera.fov * Math.PI) / 360) * Math.max(0.01, p.clone().sub(camera.position).dot(fwd))) / el.clientHeight }
+
+  const opts = (s: Stroke): DabOpts => {
+    const p = d.params(), brush = s.tool as Brush, c = new THREE.Color(p.o.paint), up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion)
+    const a = ['argile', 'brosse', 'gonfler', 'couche', 'tampon'].includes(brush) ? (p.o.alpha === 'image' ? p.image : alphaOf(p.o.alpha === 'aucun' && brush === 'tampon' ? 'etoile' : p.o.alpha)) : null
+    return { brush, r: s.r, s: Math.max(0.02, Math.min(1, p.strength * s.pr)), neg: s.neg, color: [c.r, c.g, c.b], alpha: a, up: [up.x, up.y, up.z] }
+  }
+  const sym = () => symmetries(d.params().o.sym)
+  const texStep = (s: Stroke, x: number, y: number) => { const h = pick(x, y, clay.cur); if (!h?.uv) return; d.stamp(h.uv, s.uv, h.point, s.tool, s.r); s.uv = { x: h.uv.x, y: h.uv.y } }
+
+  const press = (h: number, x: number, y: number, pr: number, m: Mods): 'geste' | 'poignee' | 'vide' | 'choix' | 'occupe' => {
+    const p = d.params(); hover = { x, y }
+    if (job) return 'occupe'
+    if (p.tool === 'gizmo' && !m.shift && !m.ctrl && giz.axis) return 'poignee'
+    if (LASSOS.includes(p.tool) && !m.shift) { if (lasso || strokes.size) return 'occupe'; lasso = { pts: [x, y], neg: p.o.neg !== m.alt, h }; return 'geste' }
+    sync()
+    const hit = pick(x, y); if (!hit) return 'vide'
+    if (hit.id !== clay.cur && !strokes.size) { clay.select(hit.id); d.status(`Objet actif : ${clay.piece.name}.`); return 'choix' }
+    if (hit.id !== clay.cur) return 'occupe'
+    const tool: Tool = m.shift ? 'lisser' : m.ctrl ? 'masque' : p.tool
+    if (tool === 'gizmo') return 'vide'
+    camera.getWorldDirection(fwd)
+    const s: Stroke = { tool, neg: p.o.neg !== m.alt, x, y, tx: x, ty: y, pr, hit: hit.point, from: hit.point.clone(), plane: new THREE.Plane().setFromNormalAndCoplanarPoint(fwd, hit.point), r: p.size * pixel(hit.point), uv: null }
+    if (TEX_TOOLS.includes(tool)) { strokes.set(h, s); texStep(s, x, y); return 'geste' }
+    // Deux mains peuvent brosser ensemble ; attraper ou tamponner demande d'être seul.
+    const solo = (t: Tool) => GRABS.includes(t as Brush) || t === 'tampon' || t === 'couche'
+    if (strokes.size && (solo(tool) || [...strokes.values()].some((q) => solo(q.tool)))) return 'occupe'
+    if (![...strokes.values()].some((q) => !TEX_TOOLS.includes(q.tool))) clay.begin()
+    strokes.set(h, s)
+    if (GRABS.includes(tool as Brush)) clay.grab(hit.point.toArray(), opts(s), sym())
+    else if (tool !== 'etirer' && tool !== 'pousser') clay.dab(hit.point.toArray(), [0, 0, 0], opts(s), sym())
+    return 'geste'
+  }
+  const move = (h: number, x: number, y: number, pr: number) => {
+    hover = { x, y }
+    if (lasso?.h === h) { const q = lasso.pts, n = q.length; if (d.params().o.cutShape !== 'libre') lasso.pts = [q[0], q[1], x, y]; else if (Math.hypot(q[n - 2] - x, q[n - 1] - y) > 5) q.push(x, y); return }
+    const s = strokes.get(h); if (s) { s.tx = x; s.ty = y; s.pr = pr }
+  }
+  /** Fait avancer un geste vers sa cible, par touches régulières le long du trajet. */
+  const advance = (s: Stroke) => {
+    if (s.x === s.tx && s.y === s.ty) return
+    if (GRABS.includes(s.tool as Brush)) { s.x = s.tx; s.y = s.ty; const q = aim(s.x, s.y).intersectPlane(s.plane, new THREE.Vector3()); if (q) clay.pull(q.sub(s.from).toArray(), opts(s)); return }
+    if (s.tool === 'tampon') { s.x = s.tx; s.y = s.ty; const q = aim(s.x, s.y).intersectPlane(s.plane, new THREE.Vector3()); if (!q) return; const r = q.distanceTo(s.from); clay.restart(); clay.dab(s.from.toArray(), [0, 0, 0], { ...opts(s), r: Math.max(s.r * 0.6, r) }, sym()); return }
+    const gap = Math.max(1.5, d.params().size * (s.tool === 'etirer' || s.tool === 'pousser' ? 0.1 : 0.16))
+    for (let k = 0; k < 14; k++) {
+      const dx = s.tx - s.x, dy = s.ty - s.y, l = Math.hypot(dx, dy); if (l < gap) return
+      s.x += (dx / l) * gap; s.y += (dy / l) * gap
+      if (TEX_TOOLS.includes(s.tool)) { texStep(s, s.x, s.y); continue }
+      let to: THREE.Vector3 | null
+      if (s.tool === 'etirer') to = aim(s.x, s.y).intersectPlane(s.plane, new THREE.Vector3())   // la matière suit le pointeur, même hors de l'objet
+      else to = pick(s.x, s.y, clay.cur)?.point ?? null
+      if (!to) continue
+      const mv = to.clone().sub(s.hit)
+      if (mv.length() < s.r * 3) clay.dab((s.tool === 'etirer' ? s.hit : to).toArray(), mv.toArray(), opts(s), sym())
+      s.hit = to
+    }
+  }
+  const release = (h: number) => {
+    if (lasso?.h === h) { const l = lasso, q = polygon(l.pts); lasso = null; if (q) useLasso(q, l.neg); return }
+    const s = strokes.get(h); if (!s) return
+    advance(s); strokes.delete(h)
+    if (TEX_TOOLS.includes(s.tool) || [...strokes.values()].some((q) => !TEX_TOOLS.includes(q.tool))) return
+    const p = d.params(), T = new Set(clay.touched), shapeBrush = !['masque', 'peindre', 'estomper'].includes(s.tool)
+    clay.end()
+    if (p.o.dyn && shapeBrush && s.tool !== 'elastique' && T.size) { const len = s.r * (0.34 - 0.26 * p.o.dynFine); let n = 0; for (let k = 0; k < 4; k++) { const c = clay.refine(len, T); if (!c) break; n += c } if (n) d.status(`Topologie dynamique : + ${n.toLocaleString('fr-FR')} sommets.`) }
+  }
+
+  // ── Lasso, cadre, ligne ──
+  const polygon = (q: number[]): number[] | null => {
+    const k = d.params().o.cutShape
+    if (k === 'libre') { if (q.length < 8) return null; const s = Math.max(1, Math.ceil(q.length / 2 / 90)), o: number[] = []; for (let i = 0; i < q.length; i += 2 * s) o.push(q[i], q[i + 1]); return o }
+    if (q.length < 4) return null
+    const [a, b, x, y] = q, L = Math.hypot(x - a, y - b); if (L < 8) return null
+    if (k === 'rect') return [a, b, x, b, x, y, a, y]
+    const u = (x - a) / L, v = (y - b) / L, B = 6000; return [a - u * B, b - v * B, a + u * B, b + v * B, a + u * B - v * B, b + v * B + u * B, a - u * B - v * B, b - v * B + u * B]
+  }
+  const useLasso = (scr: number[], neg: boolean) => {
+    const r = el.getBoundingClientRect(), poly = scr.map((v, i) => v - (i % 2 ? r.top : r.left)); camera.updateMatrixWorld()
+    const m = [...new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements]
+    if (d.params().tool === 'couper') { voxel('couper', { poly, m, w: r.width, h: r.height }); return }
+    const q = new THREE.Vector3()
+    clay.maskWhere((x, y, z) => { q.set(x, y, z).project(camera); return Math.abs(q.z) < 1 && polyDist(poly, (q.x * 0.5 + 0.5) * r.width, (0.5 - q.y * 0.5) * r.height) < 0 }, neg ? 0 : 1)
+  }
+
+  // ── Remaillage hors du fil d'affichage ──
+  let worker: Worker | null = null, job = 0, jobs = 0, after: (m: Required<MeshIn>) => void = () => {}
+  const voxel = (op: VoxelOp, cut?: Cut) => {
+    if (job || strokes.size) return
+    const p = clay.piece, others = op === 'unir' || op === 'soustraire' || op === 'croiser' ? clay.pieces.filter((q) => q.on && q.id !== p.id) : []
+    // Couper et symétriser gardent la finesse de l'objet ; le reste suit la résolution choisie.
+    let res = d.params().o.voxRes
+    if (op === 'couper' || op === 'symetriser') { const b = new THREE.Box3().setFromArray(p.pos), s = b.getSize(new THREE.Vector3()), size = Math.max(s.x, s.y, s.z); let area = 0; for (let i = 0; i < p.idx.length; i += 3) { const a = p.idx[i] * 3, e = p.idx[i + 1] * 3; area += (p.pos[a] - p.pos[e]) ** 2 + (p.pos[a + 1] - p.pos[e + 1]) ** 2 + (p.pos[a + 2] - p.pos[e + 2]) ** 2 } res = Math.max(50, Math.min(150, size / Math.sqrt(area / (p.idx.length / 3)))) }
+    if (!worker) {
+      worker = new Worker(new URL('./voxel.worker.ts', import.meta.url), { type: 'module' })
+      worker.onmessage = (e: MessageEvent<{ id: number; progress?: number; error?: string; mesh?: Required<MeshIn> }>) => { const q = e.data; if (q.id !== job) return; if (q.progress !== undefined) { d.busy(q.progress); return } job = 0; d.busy(null); if (q.mesh) after(q.mesh); else d.status(`Maillage impossible : ${q.error}.`) }
+      worker.onerror = () => { job = 0; d.busy(null); d.status('Maillage impossible : le calcul s’est arrêté.'); worker?.terminate(); worker = null }
+    }
+    job = ++jobs; d.busy(0)
+    after = (m) => { clay.swap(m, others.map((q) => q.id)); d.status(`${({ remailler: 'Remaillé', unir: 'Fusionné', soustraire: 'Percé', croiser: 'Intersection', couper: 'Coupé', symetriser: 'Symétrisé' })[op]} : ${clay.V.toLocaleString('fr-FR')} sommets.`) }
+    worker.postMessage({ id: job, job: { op, res, cut, meshes: [p, ...others].map((q) => ({ pos: q.pos, idx: q.idx, mask: q.mask, paint: q.paint })) } })
+  }
+
+  // ── Sauvegarde automatique ──
+  let ready = false, saved = clay.version, dead = false, timer: ReturnType<typeof setTimeout> | undefined
+  const first = clay.version
+  loadScene(AUTO).then((s) => { if (dead) return; if (s?.pieces?.length && clay.version === first) { clay.load(s.pieces, s.cur); saved = clay.version } }).catch(() => { /* stockage indisponible : on travaille sans */ }).finally(() => { ready = true })
+  const autosave = () => { if (!ready || saved === clay.version) return; saved = clay.version; clearTimeout(timer); timer = setTimeout(() => { saveScene(AUTO, { pieces: clay.pieces, cur: clay.cur, at: Date.now() }).catch(() => d.status('Sauvegarde automatique impossible (stockage plein ou refusé).')) }, 1200) }
+
+  const box = () => { const b = new THREE.Box3(); sync(); for (const p of clay.pieces) if (p.on) b.union(new THREE.Box3().setFromArray(p.pos)); return b }
+  const frame = () => {
+    const p = d.params()
+    for (const s of strokes.values()) advance(s)
+    if (!strokes.size && !job && !giz.dragging) while (queue.length) { const m = queue.shift()!(clay); if (m) d.status(m) }
+    const fresh = drawn !== clay.version; sync()
+    group.visible = p.active
+    const on = p.active && p.tool === 'gizmo'
+    if (giz.enabled !== on) { giz.enabled = on; gizView.visible = on; if (on) giz.attach(pivot); else giz.detach() }
+    if (on) { giz.setMode(p.o.gizmo); if (!giz.dragging && (fresh || pivot.userData.id !== clay.cur)) { pivot.userData.id = clay.cur; new THREE.Box3().setFromArray(clay.piece.pos).getCenter(pivot.position); pivot.rotation.set(0, 0, 0); pivot.scale.set(1, 1, 1) } } else pivot.userData.id = 0
+    let mat: THREE.Material = d.mat
+    if (p.o.render !== 'matiere') { let q = caps.get(p.o.render); if (!q) { q = withPaint(new THREE.MeshMatcapMaterial({ matcap: matcap(p.o.render), bumpMap: d.mat.bumpMap })); caps.set(p.o.render, q) } q.bumpScale = d.mat.bumpScale; mat = q }
+    if (mat.transparent !== p.o.xray) { mat.transparent = p.o.xray; mat.opacity = p.o.xray ? 0.45 : 1; mat.depthWrite = !p.o.xray; mat.needsUpdate = true }
+    for (const s of shown.values()) { s.mesh.material = mat; s.wire.visible = p.o.wire }
+    grid.visible = p.active && p.o.grid; if (grid.visible && fresh && !strokes.size) grid.position.y = box().min.y
+    if (!strokes.size && !giz.dragging) {
+      const c = clay.piece, key = `${clay.version}|${clay.past.length}|${clay.future.length}`
+      if (key !== told) { told = key; d.publish({ verts: clay.V, tris: c.idx.length / 3, pieces: clay.pieces.map((q) => ({ id: q.id, name: q.name, on: q.on, verts: q.pos.length / 3 })), cur: clay.cur, layers: c.layers.map(({ id, name, w, on: k }) => ({ id, name, w, on: k })), layer: c.layer, undo: clay.past.length, redo: clay.future.length }) }
+      autosave()
+    }
+  }
+  /** Anneau de la brosse, points symétriques et tracé du lasso. */
+  const overlay = (c: CanvasRenderingContext2D) => {
+    const p = d.params(); if (!p.active) return
+    if (lasso) {
+      const q = polygon(lasso.pts) ?? lasso.pts; c.beginPath(); for (let i = 0; i < q.length; i += 2) if (i) c.lineTo(q[i], q[i + 1]); else c.moveTo(q[i], q[i + 1]); c.closePath()
+      c.fillStyle = p.tool === 'couper' ? 'rgba(230,70,60,0.25)' : 'rgba(255,170,90,0.22)'; c.fill(); c.lineWidth = 2; c.strokeStyle = '#ff8c3c'; c.stroke(); return
+    }
+    if (!hover || p.tool === 'gizmo') return
+    c.lineWidth = 1.6; c.strokeStyle = p.o.neg ? '#e0483c' : '#f07d12'
+    if (!LASSOS.includes(p.tool)) { c.beginPath(); c.arc(hover.x, hover.y, p.size, 0, Math.PI * 2); c.stroke() }
+    c.fillStyle = c.strokeStyle; c.beginPath(); c.arc(hover.x, hover.y, 2.5, 0, Math.PI * 2); c.fill()
+    const s = [...strokes.values()][0]; if (!s) return
+    const v = new THREE.Vector3(), r = el.getBoundingClientRect()
+    for (const m of sym().slice(1)) { v.set(m[0] * s.hit.x + m[1] * s.hit.y + m[2] * s.hit.z, m[3] * s.hit.x + m[4] * s.hit.y + m[5] * s.hit.z, m[6] * s.hit.x + m[7] * s.hit.y + m[8] * s.hit.z).project(camera); c.beginPath(); c.arc((v.x * 0.5 + 0.5) * r.width, (0.5 - v.y * 0.5) * r.height, 3.5, 0, Math.PI * 2); c.fill() }
+  }
+  /** Tous les objets visibles en un maillage ; `color` : peinture mêlée à la couleur de la matière. */
+  const joined = (color?: string): THREE.BufferGeometry => {
+    const v = clay.pieces.filter((p) => p.on), m = joinMeshes(v.length ? v : [clay.piece]), g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3)); g.setIndex(new THREE.BufferAttribute(m.idx, 1)); g.computeVertexNormals()
+    if (color) { const b = new THREE.Color(color), q = [b.r, b.g, b.b], c = new Float32Array(m.pos.length); for (let i = 0; i < c.length / 3; i++) { const a = Math.min(1, m.paint[i * 4 + 3]); for (let j = 0; j < 3; j++) c[i * 3 + j] = q[j] * (1 - a) + m.paint[i * 4 + j] * a } g.setAttribute('color', new THREE.BufferAttribute(c, 3)) } else g.setAttribute('uv', new THREE.BufferAttribute(uvOf(m.pos), 2))
+    return g
+  }
+  return {
+    clay, press, move, release, frame, overlay, voxel, joined, box,
+    run: (f: (c: Clay) => string | void) => { queue.push(f) },
+    hover: (h: { x: number; y: number } | null) => { hover = h },
+    busyNow: () => strokes.size > 0 || !!lasso || giz.dragging,
+    /** Abandonne le geste d'un pointeur (un second doigt s'est posé). */
+    cancel: (h: number) => { if (lasso?.h === h) { lasso = null; return } const s = strokes.get(h); if (!s) return; strokes.delete(h); if (!TEX_TOOLS.includes(s.tool) && !strokes.size) { clay.end(); clay.undo(); clay.future.pop() } },
+    dispose: () => { dead = true; clearTimeout(timer); if (ready && saved !== first) saveScene(AUTO, { pieces: clay.pieces, cur: clay.cur, at: Date.now() }).catch(() => {}); worker?.terminate(); giz.detach(); giz.dispose(); for (const s of shown.values()) s.mesh.geometry.dispose(); for (const m of caps.values()) { m.matcap?.dispose(); m.dispose() } wireMat.dispose(); grid.dispose() },
+  }
+}
+export type Stage = ReturnType<typeof createStage>

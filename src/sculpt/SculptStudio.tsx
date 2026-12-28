@@ -2,10 +2,9 @@
  * Studio de Sculpture — pâte à modeler virtuelle + métamorphose (webcam + MediaPipe).
  *
  * DEUX TEMPS.
- * 1) SCULPTER : une boule de pâte déformable (icosphère). Les doigts sont des outils qui
- *    déforment directement le maillage — Étirer (tirer la matière), Pousser (creuser),
- *    Pincer (crête/pointe), Gonfler, Lisser. Pince pouce+index = presser ; symétrie
- *    bilatérale optionnelle. C'est du vrai modelage : on tire des pointes, on creuse, on lisse.
+ * 1) SCULPTER : modelage à la façon des logiciels de sculpture (brosses, masque, peinture,
+ *    calques, objets, remaillage). Moteur dans clay.ts, scène dans clayStage.ts, interface dans
+ *    ClayUI.tsx. Souris, stylet, doigt, ou mains filmées (pince pouce+index = presser).
  * 2) MÉTAMORPHOSER : la forme sculptée devient le "holon" d'un système de métamorphoses
  *    itérées façon XenoDream — symétrie radiale N, miroir, torsion, réplication fractale —
  *    piloté aux mains (écartement/hauteur/inclinaison/pince) ou aux curseurs.
@@ -19,7 +18,7 @@ import * as THREE from 'three'
 import { pollHands, handClock, autoConnectLeap } from '../senses/Leap'
 import { LeapToggle } from '../ui/LeapToggle'
 import { FilesetResolver, GestureRecognizer } from '@mediapipe/tasks-vision'
-import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
@@ -32,30 +31,20 @@ import { takeScan } from '../kinect/handoff'
 import { type FinishStats } from './finish'
 import { makeProject, saveProject, loadProject, listProjects, deleteProject, projectToBlob, projectFromFile, type SculptProject, type ProjectMeta } from './project'
 import { AtelierMenu } from '../ui/ateliers'
+import { decimate } from '../kinect/refine'
+import type { MeshIn } from './clay'
+import { createStage, NO_MODS, type Stage, type Mods } from './clayStage'
+import { toMesh, shape, alphaFromImage, listScenes, saveScene, loadScene, dropScene, type Alpha } from './clayKit'
+import { ClayPanel, SideBar, ToolColumn, ViewBox, OPTS, NO_INFO, type Info, type Opts, type Tool, type Run } from './ClayUI'
 
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm'
 const GESTURE_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task'
 const TIP_THUMB = 4, TIP_INDEX = 8, MID_MCP = 9, WRIST = 0
 const FINGER_CHAINS = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [0, 9, 10, 11, 12], [0, 13, 14, 15, 16], [0, 17, 18, 19, 20]]
 const clamp = (a: number, b: number, v: number) => Math.max(a, Math.min(b, v))
-const SUBDIV = 14         // icosphere detail → ~2300 welded verts (sculptable)
 const MCAP = 800          // metamorphose instance cap
 const MORPH_TRIS = 5_000_000   // triangles affichés au plus : un objet lourd a moins de copies
 
-type Tool = 'grab' | 'push' | 'pinch' | 'inflate' | 'smooth' | 'stipple' | 'cells' | 'groove'
-const FORM_TOOLS: Tool[] = ['grab', 'push', 'pinch', 'inflate', 'smooth']
-const TEX_TOOLS: Tool[] = ['stipple', 'cells', 'groove']
-const isTex = (t: Tool) => TEX_TOOLS.includes(t)
-const TOOLS: { kind: Tool; label: string; hint: string }[] = [
-  { kind: 'grab', label: '✊ Étirer', hint: 'Attrape et tire la matière avec le doigt (fais des pointes, des bras).' },
-  { kind: 'push', label: '👇 Pousser', hint: 'Enfonce la surface vers l\'intérieur (creuse, aplatit).' },
-  { kind: 'pinch', label: '🤏 Pincer', hint: 'Ramène la matière vers un point (crêtes, pointes fines).' },
-  { kind: 'inflate', label: '🎈 Gonfler', hint: 'Repousse la surface vers l\'extérieur (bosses, renflements).' },
-  { kind: 'smooth', label: '🧽 Lisser', hint: 'Adoucit et égalise la surface.' },
-  { kind: 'stipple', label: '⋮⋮ Pointiller', hint: 'Grave une pluie de petits points dans la surface (texture pointillée).' },
-  { kind: 'cells', label: '🪨 Cellules', hint: 'Creuse des alvéoles organiques (comme des galets/cellules).' },
-  { kind: 'groove', label: '〰 Strier', hint: 'Grave des rainures/lignes en suivant le doigt.' },
-]
 type MorphStyle = 'fractal' | 'grid' | 'radial' | 'spiral'
 const MORPH_STYLES: { kind: MorphStyle; label: string }[] = [
   { kind: 'fractal', label: '🧬 Fractal (itéré)' }, { kind: 'grid', label: '🧱 Grille / blocs 3D' },
@@ -317,10 +306,27 @@ export function SculptStudio() {
       else setAiNote(`⚙ IA distante indisponible (${why}), et aucun mot reconnu localement : rien n'a été changé.${blind} Mots compris : ${ORG_AI_HINTS}`)
     } finally { setAiBusy(false) }
   }
-  const [tool, setTool] = useState<Tool>('grab')
-  const [brushSize, setBrushSize] = useState(0.35)
-  const [strength, setStrength] = useState(0.6)
-  const [symX, setSymX] = useState(true)
+  const [tool, setTool] = useState<Tool>('argile')
+  const [brushSize, setBrushSize] = useState(() => (window.innerWidth < 760 ? 36 : 60))   // rayon en pixels : zoomer donne une brosse plus fine
+  const [strength, setStrength] = useState(0.5)
+  const [opts, setOptsState] = useState<Opts>(OPTS)
+  const setOpts = (q: Partial<Opts>) => setOptsState((o) => ({ ...o, ...q }))
+  const [clayInfo, setClayInfo] = useState<Info>(NO_INFO)
+  const [voxBusy, setVoxBusy] = useState<number | null>(null)
+  const [alphaImg, setAlphaImg] = useState<Alpha | null>(null)
+  const [scenes, setScenes] = useState<string[]>([])
+  const refreshScenes = () => { listScenes().then(setScenes).catch(() => { /* stockage indisponible */ }) }
+  useEffect(refreshScenes, [])
+  const stageRef = useRef<Stage | null>(null), cubeRef = useRef<HTMLDivElement>(null)
+  const viewRef = useRef<{ look: (az: number, po: number) => void; fit: () => void } | null>(null)
+  const runClay: Run = (f) => stageRef.current?.run(f)
+  const onAlpha = async (f: File) => { try { setAlphaImg(await alphaFromImage(f)); setOpts({ alpha: 'image' }) } catch { setStatus('Image illisible.') } }
+  const store = {
+    list: scenes,
+    save: (n: string) => { const c = stageRef.current?.clay; if (c) saveScene(n, { pieces: c.pieces, cur: c.cur, color: colorA, at: Date.now() }).then(() => { refreshScenes(); setStatus(`✓ « ${n} » enregistrée.`) }).catch(() => setStatus('Enregistrement impossible (stockage plein ou refusé).')) },
+    open: (n: string) => { loadScene(n).then((q) => { if (!q) return; if (q.color) setColorA(q.color); runClay((c) => { c.load(q.pieces, q.cur); return `✓ « ${n} » ouverte.` }) }).catch(() => setStatus('Sculpture illisible.')) },
+    drop: (n: string) => { dropScene(n).then(refreshScenes).catch(() => { /* rien à faire */ }) },
+  }
   const [surfPattern, setSurfPattern] = useState<SurfPattern>('none')
   const [texScale, setTexScale] = useState(0.5)
   const [texDepth, setTexDepth] = useState(0.5)
@@ -359,10 +365,10 @@ export function SculptStudio() {
   const [status, setStatus] = useState('Initialisation de la caméra et du modèle…')
   const [error, setError] = useState<string | null>(null)
 
-  const paramsRef = useRef({ handsPaused, mode, tool, brushSize, strength, symX, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode })
-  paramsRef.current = { handsPaused, mode, tool, brushSize, strength, symX, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode }
+  const paramsRef = useRef({ handsPaused, mode, tool, brushSize, strength, opts, alphaImg, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode })
+  paramsRef.current = { handsPaused, mode, tool, brushSize, strength, opts, alphaImg, surfPattern, texScale, texDepth, morphStyle, depth, radial, gridN, turns, mirror, twist, spread, childScale, defTwist, defTaper, defNoise, noiseScale, noiseType, handDrive, colorA, colorB, colorC, lamp, spin, material, showSkeleton, bgMode }
   const clearTexRef = useRef(false)
-  const resetRef = useRef(false), undoRef = useRef(false), redoRef = useRef(false)
+  const resetRef = useRef(false)
   const exportRef = useRef<null | 'stl' | 'glb'>(null)
   const orgGeoRef = useRef<THREE.BufferGeometry | null>(null)   // dernier maillage organique reçu du worker
   const orgShadeRef = useRef<Float32Array | null>(null)          // [hauteur de relief, occlusion] par sommet
@@ -444,32 +450,6 @@ export function SculptStudio() {
     const lampL = new THREE.PointLight(0xffc27a, 0, 5, 1.4); lampL.castShadow = true; lampL.shadow.mapSize.set(512, 512); lampL.shadow.bias = -0.004; lampL.shadow.camera.near = 0.02; lampL.visible = false; scene.add(lampL)
     const rimL = new THREE.DirectionalLight(0x88bbff, 0.5); rimL.position.set(-2, 1, -2); scene.add(rimL)
 
-    // ── Deformable clay blob : icosphere WELDED into an indexed geometry (shared vertices)
-    // so deforming a vertex moves the whole surface continuously (no cracks). ──
-    // The sculptable geometry is SWAPPABLE : it starts as an icosphere, but a form generated
-    // by the organic module can be adopted in its place (« Sculpter cette forme »), so the
-    // hand/mouse tools work on generated shapes too. installSculptGeo() rebuilds everything
-    // that is indexed by vertex (rest pose, UVs, adjacency) for whatever mesh it is handed.
-    let geo!: THREE.BufferGeometry, posAttr!: THREE.BufferAttribute, V = 0
-    let rest!: Float32Array, adj: number[][] = []
-    const installSculptGeo = (src: THREE.BufferGeometry) => {
-      const g = src.getIndex() ? src : mergeVertices(src)
-      g.computeVertexNormals()
-      geo = g
-      posAttr = g.getAttribute('position') as THREE.BufferAttribute
-      V = posAttr.count
-      rest = new Float32Array(posAttr.array as Float32Array)   // pose de repos (pour « remise à zéro »)
-      // Equirectangular UV from the rest directions (fixed → the texture sticks to the
-      // surface as it's sculpted). Drives the bump map for carved surface texture.
-      const uv = new Float32Array(V * 2)
-      for (let i = 0; i < V; i++) { const x = rest[i * 3], y = rest[i * 3 + 1], z = rest[i * 3 + 2], l = Math.max(1e-4, Math.hypot(x, y, z)); uv[i * 2] = Math.atan2(z, x) / (Math.PI * 2) + 0.5; uv[i * 2 + 1] = 1 - Math.acos(clamp(-1, 1, y / l)) / Math.PI }
-      g.setAttribute('uv', new THREE.BufferAttribute(uv, 2))
-      // adjacency for the smooth tool
-      adj = Array.from({ length: V }, () => [] as number[])
-      const idx = g.getIndex()
-      if (idx) { const a = idx.array as ArrayLike<number>; for (let i = 0; i < a.length; i += 3) { const t = [a[i], a[i + 1], a[i + 2]]; for (let j = 0; j < 3; j++) { const x = t[j], y = t[(j + 1) % 3]; if (!adj[x].includes(y)) adj[x].push(y) } } }
-    }
-    installSculptGeo(mergeVertices(new THREE.IcosahedronGeometry(1, SUBDIV)))
     // Bump canvas : the carved-relief height map (grey 128 = flat, darker = recessed).
     // Filled procedurally by the global surface finish AND painted locally by the hand tools.
     const BW = 2048, BH = 1024
@@ -477,7 +457,6 @@ export function SculptStudio() {
     const bctx = bumpCanvas.getContext('2d')!; bctx.fillStyle = '#808080'; bctx.fillRect(0, 0, BW, BH)
     const bumpTex = new THREE.CanvasTexture(bumpCanvas); bumpTex.wrapS = THREE.RepeatWrapping; bumpTex.wrapT = THREE.ClampToEdgeWrapping
     const clayMat = new THREE.MeshStandardMaterial({ color: new THREE.Color('#c8794a'), roughness: 0.85, metalness: 0, flatShading: false, bumpMap: bumpTex, bumpScale: 1, displacementMap: bumpTex, displacementScale: 0, displacementBias: 0 })
-    const blob = new THREE.Mesh(geo, clayMat); blob.frustumCulled = false; scene.add(blob)
 
     // ── Organic-parametric mesh (mode « organique ») : geometry arrives from the worker.
     // Gets its own PMREM environment so glossy glaze / chrome actually reflect something. ──
@@ -527,7 +506,7 @@ export function SculptStudio() {
     }
     // Stamp a hand texture-tool mark at a UV location.
     let stampSeed = 1
-    const stampTexture = (u: number, vv: number, tool: Tool, sizeN: number, dir: { x: number; y: number } | null) => {
+    const stampTexture = (u: number, vv: number, tool: string, sizeN: number, dir: { x: number; y: number } | null) => {
       const px = ((u % 1) + 1) % 1 * BW, py = clamp(0, 1, 1 - vv) * BH
       const rad = 8 + sizeN * 90
       const rng = mkRng(stampSeed++)
@@ -549,98 +528,110 @@ export function SculptStudio() {
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vMir;')
         .replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('gl_FrontFacing ? 1.0 : - 1.0', '( gl_FrontFacing ? 1.0 : - 1.0 ) * vMir'))
     }
-    // warpGeo : a deformed copy of the sculpted blob (generative deformers applied) used for
-    // the metamorphose instances — keeps the editable blob geometry untouched.
-    let warpGeo = geo.clone()
+    // Métamorphoser part d'une copie de la sculpture : `morphGeo` (tous les objets visibles, plus
+    // ou moins allégée selon le nombre de copies), et `warpGeo`, la même déformée, que les
+    // instances affichent. `shapeV` date la forme.
+    let morphGeo = new THREE.BufferGeometry(), warpGeo = new THREE.BufferGeometry(), V = 0, shapeV = -1, lods: THREE.BufferGeometry[] = []
+    const useMorph = (g: THREE.BufferGeometry) => { if (g === morphGeo) return; morphGeo = g; V = g.getAttribute('position').count; warpGeo.dispose(); warpGeo = g.clone(); inst.geometry = warpGeo }
     const inst = new THREE.InstancedMesh(warpGeo, instMat, MCAP)
     inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage); inst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MCAP * 3), 3)
     inst.count = 0; inst.frustumCulled = false; inst.visible = false; scene.add(inst)
+    const trisOf = (g: THREE.BufferGeometry) => (g.getIndex()?.count ?? 0) / 3
+    const buildLods = () => {
+      for (const g of lods) g.dispose()
+      lods = [stage.joined()]
+      for (const goal of [30000, 6000]) if (trisOf(lods[0]) > goal * 1.3) {
+        const m = decimate({ positions: lods[0].getAttribute('position').array as Float32Array, colors: null, indices: Uint32Array.from(lods[0].getIndex()!.array) }, goal)
+        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(m.positions, 3)); g.setIndex(new THREE.BufferAttribute(m.indices, 1)); g.computeVertexNormals(); g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(m.positions.length / 3 * 2).fill(0.5), 2)); lods.push(g)
+      }
+    }
 
     // Camera orbit
     const target = new THREE.Vector3(0, 0, 0)
     let camDist = 3.4, camAz = 0.3, camPolar = 1.25
+    // En sculpture on regarde l'objet de partout, dessous compris, et de très près.
+    const sculpting = () => paramsRef.current.mode === 'sculpt'
+    const turn = (dx: number, dy: number) => { camAz -= dx * 0.006; camPolar = sculpting() ? clamp(0.001, Math.PI - 0.001, camPolar - dy * 0.006) : clamp(0.2, 1.6, camPolar - dy * 0.006) }
+    const zoom = (k: number) => { camDist = sculpting() ? clamp(0.25, 14, camDist * k) : clamp(2, 9, camDist * k) }
+    const pan = (dx: number, dy: number) => { const k = (2 * Math.tan((camera.fov * Math.PI) / 360) * camDist) / window.innerHeight; target.addScaledVector(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion), -dx * k).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion), dy * k) }
+    let goal: { az: number; po: number } | null = null
     const applyCam = () => { const sp = Math.sin(camPolar), cp = Math.cos(camPolar); camera.position.set(target.x + camDist * sp * Math.sin(camAz), target.y + camDist * cp, target.z + camDist * sp * Math.cos(camAz)); camera.lookAt(target) }
     applyCam()
     const resize = () => { const w = window.innerWidth, h = window.innerHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); overlay.width = w; overlay.height = h }
     resize(); window.addEventListener('resize', resize)
-    // Souris + tactile — sculpter SANS webcam. 1 doigt / clic gauche = sculpter (le pointeur
-    // est injecté comme « main » d'index 2 dans le loop) ; clic droit / 2 doigts = orbite +
-    // pinch-zoom. Molette = zoom.
-    let ptrDown = false; const ptrNDC = { x: 0, y: 0 }
     const el = renderer.domElement
-    const ptrs = new Map<number, { x: number; y: number }>()
-    let orbitDrag = false, lastX = 0, lastY = 0, pinchD = 0
-    const toNDC = (e: PointerEvent) => { ptrNDC.x = (e.clientX / window.innerWidth) * 2 - 1; ptrNDC.y = -((e.clientY / window.innerHeight) * 2 - 1) }
-    const onDown = (e: PointerEvent) => { el.setPointerCapture?.(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY })
-      if (ptrs.size === 2) { const q = [...ptrs.values()]; pinchD = Math.hypot(q[0].x - q[1].x, q[0].y - q[1].y); lastX = (q[0].x + q[1].x) / 2; lastY = (q[0].y + q[1].y) / 2; ptrDown = false; orbitDrag = false; return }
-      if ((e.pointerType === 'mouse' && e.button === 2) || paramsRef.current.mode !== 'sculpt') { orbitDrag = true; lastX = e.clientX; lastY = e.clientY } else { toNDC(e); ptrDown = true } }
-    const onMove = (e: PointerEvent) => { if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY })
-      if (ptrs.size >= 2) { const q = [...ptrs.values()]; const d = Math.hypot(q[0].x - q[1].x, q[0].y - q[1].y); const mx = (q[0].x + q[1].x) / 2, my = (q[0].y + q[1].y) / 2; if (pinchD > 0) camDist = clamp(2, 9, camDist * (pinchD / Math.max(1, d))); camAz -= (mx - lastX) * 0.006; camPolar = clamp(0.2, 1.6, camPolar - (my - lastY) * 0.006); pinchD = d; lastX = mx; lastY = my; return }
-      if (orbitDrag) { camAz -= (e.clientX - lastX) * 0.006; camPolar = clamp(0.2, 1.6, camPolar - (e.clientY - lastY) * 0.006); lastX = e.clientX; lastY = e.clientY } else if (ptrDown) toNDC(e) }
-    const onUp = (e: PointerEvent) => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinchD = 0; if (ptrs.size === 0) { orbitDrag = false; ptrDown = false } }
-    const onWheel = (e: WheelEvent) => { camDist = clamp(2, 9, camDist + e.deltaY * 0.003) }
-    el.addEventListener('pointerdown', onDown); el.addEventListener('pointermove', onMove); el.addEventListener('pointerup', onUp); el.addEventListener('pointercancel', onUp); el.addEventListener('wheel', onWheel, { passive: true }); el.addEventListener('contextmenu', (ev) => ev.preventDefault())
+    // ── Le modelage : moteur, gestes, poignées. Créé avant nos écouteurs : les poignées voient le pointeur en premier. ──
+    const stage = createStage({
+      scene, camera, el, mat: clayMat, status: setStatus, publish: setClayInfo, busy: setVoxBusy,
+      params: () => { const q = paramsRef.current; return { active: q.mode === 'sculpt', tool: q.tool, size: q.brushSize, strength: q.strength, o: q.opts, image: q.alphaImg, color: q.colorA } },
+      stamp: (uv, last, at, t, r) => {
+        const dir = last ? { x: uv.x - last.x, y: -(uv.y - last.y) } : null
+        stampTexture(uv.x, uv.y, t, r, dir)
+        if (paramsRef.current.opts.sym.x) { const l = Math.max(1e-4, at.length()); stampTexture(Math.atan2(at.z, -at.x) / (Math.PI * 2) + 0.5, 1 - Math.acos(clamp(-1, 1, at.y / l)) / Math.PI, t, r, dir ? { x: -dir.x, y: dir.y } : null) }
+      },
+    })
+    stageRef.current = stage
+    viewRef.current = {
+      look: (az, po) => { goal = { az, po } },
+      fit: () => { const b = stage.box(); if (b.isEmpty()) return; b.getCenter(target); camDist = clamp(0.5, 14, (b.getSize(new THREE.Vector3()).length() / 2) / Math.sin((camera.fov * Math.PI) / 360) * 1.05 / Math.min(1, camera.aspect)) },
+    }
+    if (import.meta.env.DEV) (window as unknown as { __clay: unknown }).__clay = { stage, view: viewRef.current, camera }
 
-    const raycaster = new THREE.Raycaster()
-    const v2 = new THREE.Vector2(), tmp = new THREE.Vector3(), fwd = new THREE.Vector3()
-    const rayToMesh = (nx: number, ny: number) => { v2.set(nx, ny); raycaster.setFromCamera(v2, camera); const h = raycaster.intersectObject(blob, false); return h[0] ?? null }
-    const _plane = new THREE.Plane()
-    const rayToPlane = (nx: number, ny: number, pl: THREE.Plane) => { v2.set(nx, ny); raycaster.setFromCamera(v2, camera); return raycaster.ray.intersectPlane(pl, new THREE.Vector3()) }
+    // Souris, stylet, doigts. Sur la matière : l'outil ; dans le vide, clic droit ou deux doigts :
+    // tourner ; clic du milieu ou Maj + clic droit : déplacer la vue ; molette : zoom.
+    const ptrs = new Map<number, { x: number; y: number }>()
+    let drag: null | 'tourner' | 'deplacer' = null, penId = -1, lastX = 0, lastY = 0, pinchD = 0
+    const PTR = 2                                         // « main » de la souris, à côté des deux mains filmées
+    const mods = (e: PointerEvent): Mods => ({ shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey })
+    const force = (e: PointerEvent) => (e.pointerType === 'pen' ? clamp(0.05, 1.6, e.pressure * 2) : 1)
+    const onDown = (e: PointerEvent) => {
+      try { el.setPointerCapture(e.pointerId) } catch { /* pointeur déjà parti */ }
+      ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); lastX = e.clientX; lastY = e.clientY; goal = null
+      if (ptrs.size === 2) { const q = [...ptrs.values()]; pinchD = Math.hypot(q[0].x - q[1].x, q[0].y - q[1].y); lastX = (q[0].x + q[1].x) / 2; lastY = (q[0].y + q[1].y) / 2; if (penId >= 0) { stage.cancel(PTR); penId = -1 } drag = null; return }
+      if (ptrs.size > 2) return
+      if (e.button === 1 || (e.button === 2 && e.shiftKey)) { drag = 'deplacer'; e.preventDefault(); return }
+      if (e.button === 2 || !sculpting()) { drag = 'tourner'; return }
+      const r = stage.press(PTR, e.clientX, e.clientY, force(e), mods(e))
+      if (r === 'geste') penId = e.pointerId; else if (r === 'vide') drag = 'tourner'
+    }
+    const onMove = (e: PointerEvent) => {
+      if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (ptrs.size >= 2) { const q = [...ptrs.values()], d = Math.hypot(q[0].x - q[1].x, q[0].y - q[1].y), mx = (q[0].x + q[1].x) / 2, my = (q[0].y + q[1].y) / 2; if (pinchD > 0) zoom(pinchD / Math.max(1, d)); if (ptrs.size > 2) pan(mx - lastX, my - lastY); else turn(mx - lastX, my - lastY); pinchD = d; lastX = mx; lastY = my; return }
+      if (drag) { const dx = e.clientX - lastX, dy = e.clientY - lastY; if (drag === 'tourner') turn(dx, dy); else pan(dx, dy); lastX = e.clientX; lastY = e.clientY; stage.hover(null); return }
+      if (e.pointerId === penId) stage.move(PTR, e.clientX, e.clientY, force(e))
+      else if (e.pointerType !== 'touch') stage.hover({ x: e.clientX, y: e.clientY })
+    }
+    const onUp = (e: PointerEvent) => { ptrs.delete(e.pointerId); if (ptrs.size < 2) pinchD = 0; if (e.pointerId === penId) { penId = -1; stage.release(PTR); if (e.pointerType === 'touch') stage.hover(null) } if (ptrs.size === 1) { const q = [...ptrs.values()][0]; lastX = q.x; lastY = q.y } if (ptrs.size === 0) drag = null }
+    const onLeave = () => { if (penId < 0) stage.hover(null) }
+    const onWheel = (e: WheelEvent) => zoom(Math.exp(e.deltaY * 0.001))
+    const noMenu = (e: Event) => e.preventDefault()
+    el.style.touchAction = 'none'
+    el.addEventListener('pointerdown', onDown); el.addEventListener('pointermove', onMove); el.addEventListener('pointerup', onUp); el.addEventListener('pointercancel', onUp); el.addEventListener('pointerleave', onLeave); el.addEventListener('wheel', onWheel, { passive: true }); el.addEventListener('contextmenu', noMenu)
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (!sculpting() || t?.closest('input:not([type=range]):not([type=checkbox]), textarea, select')) return
+      const k = e.key.toLowerCase()
+      if (e.ctrlKey || e.metaKey) { if (k === 'z' || k === 'y') { e.preventDefault(); const re = k === 'y' || e.shiftKey; stage.run((c) => (re ? (c.redo() ? '↷ Rétabli.' : 'Rien à rétablir.') : c.undo() ? '↶ Annulé.' : 'Rien à annuler.')) } return }
+      if (k === 'alt') { e.preventDefault(); return }
+      if (e.altKey) return
+      if (k === '[') setBrushSize((v) => Math.max(6, Math.round(v / 1.15))); else if (k === ']') setBrushSize((v) => Math.min(260, Math.round(v * 1.15) + 1))
+      else if (k === 'f') viewRef.current?.fit(); else if (k === 'w') setOptsState((o) => ({ ...o, wire: !o.wire })); else if (k === 'x') setOptsState((o) => ({ ...o, xray: !o.xray })); else if (k === 'g') setOptsState((o) => ({ ...o, grid: !o.grid }))
+    }
+    window.addEventListener('keydown', onKey)
 
     let skelHands: { x: number; y: number }[][] = []
-
-    // ── Undo / redo (position snapshots) ──
-    let past: Float32Array[] = [], future: Float32Array[] = []
-    const pushHistory = () => { past.push(new Float32Array(posAttr.array as Float32Array)); if (past.length > 30) past.shift(); future = [] }
-    const restore = (s: Float32Array) => { (posAttr.array as Float32Array).set(s); posAttr.needsUpdate = true; geo.computeVertexNormals() }
-
-    // Apply a brush at a world point. `delta` used by grab (drag). Returns nothing.
-    const grabSets = new Map<number, { i: number; f: number }[]>()   // per-hand sticky grab set
-    const grabPlane = new Map<number, THREE.Plane>(), grabLast = new Map<number, THREE.Vector3>()
-    const applyBrush = (center: THREE.Vector3, hand: number, tool: Tool, radius: number, str: number, deltaV: THREE.Vector3 | null, mirrorX: boolean) => {
-      const arr = posAttr.array as Float32Array
-      const nrm = geo.getAttribute('normal').array as Float32Array
-      const doOne = (cx: number, cy: number, cz: number, dx: number, dy: number, dz: number, gset: { i: number; f: number }[] | null) => {
-        if (tool === 'grab' && gset) { for (const g of gset) { arr[g.i * 3] += dx * g.f; arr[g.i * 3 + 1] += dy * g.f; arr[g.i * 3 + 2] += dz * g.f }; return }
-        const r2 = radius * radius
-        for (let i = 0; i < V; i++) {
-          const px = arr[i * 3], py = arr[i * 3 + 1], pz = arr[i * 3 + 2]
-          const ex = px - cx, ey = py - cy, ez = pz - cz, d2 = ex * ex + ey * ey + ez * ez
-          if (d2 > r2) continue
-          const t = Math.sqrt(d2) / radius, f = (1 - t) * (1 - t) * str
-          if (tool === 'push') { arr[i * 3] -= nrm[i * 3] * radius * 0.6 * f; arr[i * 3 + 1] -= nrm[i * 3 + 1] * radius * 0.6 * f; arr[i * 3 + 2] -= nrm[i * 3 + 2] * radius * 0.6 * f }
-          else if (tool === 'inflate') { arr[i * 3] += nrm[i * 3] * radius * 0.6 * f; arr[i * 3 + 1] += nrm[i * 3 + 1] * radius * 0.6 * f; arr[i * 3 + 2] += nrm[i * 3 + 2] * radius * 0.6 * f }
-          else if (tool === 'pinch') { arr[i * 3] += (cx - px) * 0.5 * f; arr[i * 3 + 1] += (cy - py) * 0.5 * f; arr[i * 3 + 2] += (cz - pz) * 0.5 * f }
-          else if (tool === 'smooth') { const nb = adj[i]; if (nb.length) { let ax = 0, ay = 0, az = 0; for (const j of nb) { ax += arr[j * 3]; ay += arr[j * 3 + 1]; az += arr[j * 3 + 2] } ax /= nb.length; ay /= nb.length; az /= nb.length; arr[i * 3] += (ax - px) * f; arr[i * 3 + 1] += (ay - py) * f; arr[i * 3 + 2] += (az - pz) * f } }
-        }
-      }
-      const gset = tool === 'grab' ? (grabSets.get(hand) ?? null) : null
-      const dx = deltaV?.x ?? 0, dy = deltaV?.y ?? 0, dz = deltaV?.z ?? 0
-      doOne(center.x, center.y, center.z, dx, dy, dz, gset)
-      if (mirrorX) { const gm = tool === 'grab' ? (grabSets.get(hand + 100) ?? null) : null; doOne(-center.x, center.y, center.z, -dx, dy, dz, gm) }
-    }
 
     // ── Metamorphose : replicate + deform the sculpted blob ──
     const cA = new THREE.Color(), cB = new THREE.Color(), cTmp = new THREE.Color()
     const _rk = new THREE.Matrix4(), _mir = new THREE.Matrix4().makeScale(-1, 1, 1)
     let lastSig = '', capNote = ''
-    // La pâte change de maillage (objet importé, pièce générée adoptée, boule neuve) : tout ce
-    // qui est rangé par sommet repart de zéro — l'historique, et la copie déformée que les
-    // instances de la métamorphose affichent (elle gardait sinon l'ancienne topologie).
     let foreign = false
-    const swapClay = (src: THREE.BufferGeometry, isForeign: boolean) => {
-      const old = blob.geometry
-      installSculptGeo(src)
-      blob.geometry = geo
-      if (old !== geo) old.dispose()
-      past.length = 0; future = []
-      warpGeo.dispose(); warpGeo = geo.clone(); inst.geometry = warpGeo
-      lastSig = ''; foreign = isForeign
-    }
+    /** Un maillage neuf prend la place de la sculpture (réversible par Annuler). */
+    const swapClay = (m: MeshIn, name: string, isForeign: boolean) => { stage.clay.only(m, name.slice(0, 40)); lastSig = ''; foreign = isForeign }
     // Generative deformers baked into warpGeo (twist around Y, taper, 3D-noise displacement).
     const buildWarp = (dTwist: number, dTaper: number, dNoise: number, nScale: number, nType: NoiseType) => {
-      const src = geo.getAttribute('position').array as Float32Array
-      const nrm = geo.getAttribute('normal').array as Float32Array
+      const src = morphGeo.getAttribute('position').array as Float32Array
+      const nrm = morphGeo.getAttribute('normal').array as Float32Array
       const dst = warpGeo.getAttribute('position').array as Float32Array
       for (let i = 0; i < V; i++) {
         let x = src[i * 3], y = src[i * 3 + 1], z = src[i * 3 + 2]
@@ -691,8 +682,9 @@ export function SculptStudio() {
       return out
     }
     const regenMorph = (p: typeof paramsRef.current, tw: number, sp: number, cs: number) => {
+      const nodes = placement(p, tw, sp, cs), asked = nodes.length * (p.mirror && p.morphStyle !== 'grid' ? 2 : 1)
+      useMorph(lods.find((g) => trisOf(g) * Math.min(MCAP, asked) <= MORPH_TRIS) ?? lods[lods.length - 1])   // la plus fine qui tient
       buildWarp(p.defTwist, p.defTaper, p.defNoise, p.noiseScale, p.noiseType)
-      const nodes = placement(p, tw, sp, cs)
       cA.set(p.colorA); cB.set(p.colorB)
       const bb = new THREE.Box3(), pv = new THREE.Vector3(), maxD = Math.max(1, p.morphStyle === 'fractal' ? p.depth : 4)
       // Un objet importé peut peser 30 000 triangles : 800 copies ne s'afficheraient plus.
@@ -716,12 +708,12 @@ export function SculptStudio() {
       let merged: THREE.BufferGeometry | null
       if (p.mode === 'organic') { const og = orgMesh.geometry; merged = og.getAttribute('position')?.count ? og.clone() : null; if (!merged) { setStatus('Rien à exporter — génère d\'abord une forme.'); return } }
       else if (p.mode === 'morph' && inst.count > 0) { const geoms: THREE.BufferGeometry[] = []; const m4 = new THREE.Matrix4(); const wt = (warpGeo.getIndex()?.count ?? warpGeo.getAttribute('position').count) / 3; const n = Math.min(inst.count, 400, Math.max(1, Math.floor(3_000_000 / Math.max(1, wt)))); for (let i = 0; i < n; i++) { inst.getMatrixAt(i, m4); const g = warpGeo.clone().applyMatrix4(m4); geoms.push(g) } merged = mergeGeometries(geoms, false); geoms.forEach((g) => g.dispose()) }
-      else merged = geo.clone()
+      else merged = stage.joined(p.colorA)
       if (!merged) { setStatus('Export impossible.'); return }
       // Pièce générée : le fichier sort en millimètres, à la taille à façonner (retrait compensé).
       if (fmt === 'stl' && p.mode === 'organic') { const k = fabRef.current.scale; merged.scale(k, k, k) }
-      if (fmt === 'stl') { const stl = new STLExporter().parse(new THREE.Mesh(merged, new THREE.MeshStandardMaterial()), { binary: false }); downloadBlob(new Blob([stl], { type: 'model/stl' }), `sculpt-${Date.now()}.stl`); merged.dispose(); setStatus('Export STL.') }
-      else { const g = new THREE.Group(); const glazed = p.mode === 'organic' && !!merged.getAttribute('color'); g.add(new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: new THREE.Color(glazed ? '#ffffff' : p.colorA), vertexColors: glazed, roughness: 0.8, side: THREE.DoubleSide }))); new GLTFExporter().parse(g, (res) => { downloadBlob(new Blob([res as ArrayBuffer], { type: 'model/gltf-binary' }), `sculpt-${Date.now()}.glb`); merged!.dispose() }, () => setStatus('Échec GLB.'), { binary: true }); setStatus('Export GLB.') }
+      if (fmt === 'stl') { const stl = new STLExporter().parse(new THREE.Mesh(merged, new THREE.MeshStandardMaterial()), { binary: true }) as unknown as DataView; downloadBlob(new Blob([stl.buffer as ArrayBuffer], { type: 'model/stl' }), `sculpt-${Date.now()}.stl`); merged.dispose(); setStatus('Export STL.') }
+      else { const g = new THREE.Group(); const glazed = p.mode !== 'morph' && !!merged.getAttribute('color'); g.add(new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: new THREE.Color(glazed ? '#ffffff' : p.colorA), vertexColors: glazed, roughness: 0.8, side: THREE.DoubleSide }))); new GLTFExporter().parse(g, (res) => { downloadBlob(new Blob([res as ArrayBuffer], { type: 'model/gltf-binary' }), `sculpt-${Date.now()}.glb`); merged!.dispose() }, () => setStatus('Échec GLB.'), { binary: true }); setStatus('Export GLB.') }
     }
 
     // ── Recording ──
@@ -739,18 +731,15 @@ export function SculptStudio() {
     const stopRec = () => { if (recActive && recorder) { recorder.stop(); recActive = false; setRecording(false) } }
     recCtl.current = { start: startRec, stop: stopRec }
 
-    // per-hand engagement state (for grab & stroke undo)
-    const engaged = [false, false]; const texLast: ({ x: number; y: number } | null)[] = [null, null]; let anySculpt = false, wasSculpt = false
-    let lastT = performance.now(), spinT = 0, geoDirty = false, lastTexSig = ''
+    const engaged = [false, false]
+    let lastT = performance.now(), spinT = 0, lastTexSig = ''
     const smx = { tw: twist, sp: spread, cs: childScale }
     const loop = () => {
       if (!running) return
       const p = paramsRef.current
       const nowT = performance.now(), dt = clamp(0.001, 0.05, (nowT - lastT) / 1000); lastT = nowT
       if (exportRef.current) { doExport(exportRef.current); exportRef.current = null }
-      if (resetRef.current) { resetRef.current = false; if (foreign) { swapClay(mergeVertices(new THREE.IcosahedronGeometry(1, SUBDIV)), false); setClayName(''); setStatus('Boule de pâte neuve.') } else { pushHistory(); (posAttr.array as Float32Array).set(rest); posAttr.needsUpdate = true; geo.computeVertexNormals(); setStatus('Boule de pâte réinitialisée.') } }
-      if (undoRef.current) { undoRef.current = false; if (past.length) { future.push(new Float32Array(posAttr.array as Float32Array)); restore(past.pop()!); setStatus('↶ Annulé.') } else setStatus('Rien à annuler.') }
-      if (redoRef.current) { redoRef.current = false; if (future.length) { past.push(new Float32Array(posAttr.array as Float32Array)); restore(future.pop()!); setStatus('↷ Refait.') } else setStatus('Rien à refaire.') }
+      if (resetRef.current) { resetRef.current = false; stage.run((c) => { c.only(shape('boule'), 'Boule'); foreign = false; lastSig = ''; setClayName(''); return 'Boule de pâte neuve (Annuler rend la sculpture).' }) }
       { const m = MATERIALS.find((x) => x.kind === p.material)!; clayMat.metalness = m.metal; clayMat.roughness = m.rough; clayMat.color.set(p.colorA); clayMat.envMapIntensity = m.metal > 0.2 ? 1.1 : 0.3 }
       // Reinforced texture : stronger bump (fine shading) + real geometry displacement
       // (silhouette relief), both driven by the depth slider. displacementBias centres the
@@ -760,7 +749,7 @@ export function SculptStudio() {
       instMat.bumpScale = p.texDepth * 1.8; instMat.displacementScale = disp * 0.7; instMat.displacementBias = -disp * 0.35
       if (clearTexRef.current) { clearTexRef.current = false; bctx.fillStyle = '#808080'; bctx.fillRect(0, 0, BW, BH); bumpTex.needsUpdate = true; lastTexSig = 'cleared'; setStatus('Texture effacée.') }
       { const tsig = `${p.surfPattern}|${p.texScale.toFixed(2)}`; if (tsig !== lastTexSig) { paintGlobal(p.surfPattern, p.texScale); lastTexSig = tsig } }
-      blob.visible = p.mode === 'sculpt'; inst.visible = p.mode === 'morph'; orgMesh.visible = p.mode === 'organic'
+      inst.visible = p.mode === 'morph'; orgMesh.visible = p.mode === 'organic'
       // Pick up a freshly generated organic mesh (built off-thread) and drive its finish.
       if (orgDirtyRef.current && orgGeoRef.current) {
         orgDirtyRef.current = false
@@ -781,8 +770,8 @@ export function SculptStudio() {
       // « Utiliser ma forme sculptée » : snapshot the current clay as the organic body.
       if (captureRef.current) {
         captureRef.current = false
-        orgSourceRef.current = geomToData(geo)
-        setOrgSourceName(`forme sculptée · ${V.toLocaleString('fr-FR')} sommets`)
+        const g = stage.joined(); orgSourceRef.current = geomToData(g); g.dispose()
+        setOrgSourceName(`forme sculptée · ${stage.clay.V.toLocaleString('fr-FR')} sommets`)
         setOrgSourceVer((v) => v + 1)
         setOrg((o) => ({ ...o, form: 'mesh' }))   // sinon le bouton paraît sans effet
         setMode('organic')
@@ -794,7 +783,8 @@ export function SculptStudio() {
         adoptRef.current = false
         const src = orgMesh.geometry
         if (src.getAttribute('position')?.count) {
-          swapClay(src.clone(), true)
+          swapClay(toMesh(src), 'Pièce générée', true)          // l'émail devient de la peinture
+          const V = stage.clay.V
           setClayName(`pièce générée · ${V.toLocaleString('fr-FR')} sommets`)
           setStatus(`Forme adoptée — ${V.toLocaleString('fr-FR')} sommets. ${p.mode === 'morph' ? 'Elle est répliquée et déformée.' : 'Travaille-la à la main ou à la souris.'}`)
         } else setStatus('Génère d\'abord une forme avant de la reprendre.')
@@ -804,7 +794,8 @@ export function SculptStudio() {
         const { data, name } = clayImportRef.current
         clayImportRef.current = null
         try {
-          swapClay(dataToGeom(data), true)
+          const m = toMesh(dataToGeom(data))
+          if (p.mode === 'sculpt' && (foreign || stage.clay.past.length)) stage.clay.add(m, name.split(' · ')[0].slice(0, 40)); else swapClay(m, name.split(' · ')[0], true)   // en sculpture, il rejoint ce qui est déjà commencé
           setClayName(name)
           setStatus(`${name} importé — ${p.mode === 'morph' ? 'répliqué et déformé par la métamorphose' : 'il se sculpte comme la pâte'}.`)
         } catch (e) { setStatus(`Import impossible : ${(e as Error).message}`) }
@@ -834,7 +825,6 @@ export function SculptStudio() {
         if (p.mode === 'organic' && p.spin) orgMesh.rotation.y += dt * 0.35
       }
 
-      anySculpt = false
       let hpar = { sp: p.spread, tw: p.twist, cs: p.childScale, driving: false }
       if (p.handsPaused) skelHands = []      // pause : les mains n'agissent plus (souris toujours active)
       const res = p.handsPaused ? null : pollHands(video, landmarker, clock)   // Leap Motion s'il est connecté, sinon caméra
@@ -842,7 +832,6 @@ export function SculptStudio() {
         const hands = res.landmarks ?? []
         skelHands = hands.slice(0, 2).map((lm) => lm.map((k: { x: number; y: number }) => ({ x: (1 - k.x) * overlay.width, y: k.y * overlay.height })))
         if (!hands.length) skelHands = []
-        blob.updateMatrixWorld()
         for (let i = 0; i < Math.min(2, hands.length); i++) {
           const lm = hands[i]
           const hs = Math.max(0.02, Math.hypot(lm[WRIST].x - lm[MID_MCP].x, lm[WRIST].y - lm[MID_MCP].y))
@@ -850,38 +839,9 @@ export function SculptStudio() {
           const press = clamp(0, 1, (0.7 - pinch) / 0.45)
           const nx = (1 - lm[TIP_INDEX].x) * 2 - 1, ny = -(lm[TIP_INDEX].y * 2 - 1)
           if (p.mode === 'sculpt') {
-            if (press > 0.2) {
-              anySculpt = true
-              const radius = p.brushSize, str = clamp(0, 1, p.strength) * clamp(0, 1, (press - 0.2) / 0.6) * Math.min(1, dt * 12)
-              if (isTex(p.tool)) {
-                // TEXTURE tools : carve into the bump canvas at the touched UV (fine detail).
-                const hit = rayToMesh(nx, ny)
-                if (hit && hit.uv) {
-                  engaged[i] = true
-                  const lu = texLast[i]; const dir = lu ? { x: hit.uv.x - lu.x, y: -(hit.uv.y - lu.y) } : null
-                  stampTexture(hit.uv.x, hit.uv.y, p.tool, radius, dir)
-                  if (p.symX) { const mp = hit.point, l = Math.max(1e-4, Math.hypot(-mp.x, mp.y, mp.z)); const mu = Math.atan2(mp.z, -mp.x) / (Math.PI * 2) + 0.5, mv = 1 - Math.acos(clamp(-1, 1, mp.y / l)) / Math.PI; stampTexture(mu, mv, p.tool, radius, dir ? { x: -dir.x, y: dir.y } : null) }
-                  texLast[i] = { x: hit.uv.x, y: hit.uv.y }
-                }
-              } else {
-                if (!engaged[i]) {
-                  const hit = rayToMesh(nx, ny)
-                  if (hit) {
-                    engaged[i] = true
-                    if (p.tool === 'grab') {
-                      const build = (cx: number, cy: number, cz: number, key: number) => { const arr = posAttr.array as Float32Array; const set: { i: number; f: number }[] = []; const r2 = radius * radius; for (let q = 0; q < V; q++) { const ex = arr[q * 3] - cx, ey = arr[q * 3 + 1] - cy, ez = arr[q * 3 + 2] - cz, d2 = ex * ex + ey * ey + ez * ez; if (d2 <= r2) { const t = Math.sqrt(d2) / radius; set.push({ i: q, f: (1 - t) * (1 - t) }) } } grabSets.set(key, set) }
-                      build(hit.point.x, hit.point.y, hit.point.z, i); if (p.symX) build(-hit.point.x, hit.point.y, hit.point.z, i + 100)
-                      camera.getWorldDirection(fwd); _plane.setFromNormalAndCoplanarPoint(fwd, hit.point); grabPlane.set(i, _plane.clone()); grabLast.set(i, hit.point.clone())
-                    }
-                  }
-                }
-                if (engaged[i]) {
-                  if (p.tool === 'grab') { const pl = grabPlane.get(i)!; const cur = rayToPlane(nx, ny, pl); if (cur) { const last = grabLast.get(i)!; tmp.subVectors(cur, last).multiplyScalar(clamp(0, 1.2, str * 3)); applyBrush(last, i, 'grab', radius, str, tmp, p.symX); grabLast.set(i, cur) } }
-                  else { const hit = rayToMesh(nx, ny); if (hit) applyBrush(hit.point, i, p.tool, radius, str, null, p.symX) }
-                  geoDirty = true
-                }
-              }
-            } else { engaged[i] = false; grabSets.delete(i); grabSets.delete(i + 100); texLast[i] = null }
+            const x = (nx + 1) / 2 * overlay.width, y = (1 - ny) / 2 * overlay.height, pr = clamp(0.1, 1, (press - 0.2) / 0.6)
+            if (press > 0.2) { if (engaged[i]) stage.move(i, x, y, pr); else engaged[i] = stage.press(i, x, y, pr, NO_MODS) === 'geste' }
+            else if (engaged[i]) { engaged[i] = false; stage.release(i) }
           }
         }
         // Metamorphose driven by hands (écartement/hauteur/inclinaison/pince)
@@ -892,40 +852,23 @@ export function SculptStudio() {
           else { hpar.sp = clamp(0.15, 1.4, (1 - H[0].y) * 1.4); hpar.tw = clamp(-2.5, 2.5, (0.5 - H[0].y) * 5) }
         }
       }
-      // Souris / tactile (index de « main » 2) — même logique de sculpture que les mains,
-      // pilotée par le pointeur, sans webcam. Réutilise engaged/grabSets/grabPlane/grabLast.
-      if (p.mode === 'sculpt' && ptrDown) {
-        const nx = ptrNDC.x, ny = ptrNDC.y
-        anySculpt = true
-        const radius = p.brushSize, str = clamp(0, 1, p.strength) * Math.min(1, dt * 12)
-        if (isTex(p.tool)) {
-          const hit = rayToMesh(nx, ny)
-          if (hit && hit.uv) { const lu = texLast[2]; const dir = lu ? { x: hit.uv.x - lu.x, y: -(hit.uv.y - lu.y) } : null; stampTexture(hit.uv.x, hit.uv.y, p.tool, radius, dir); if (p.symX) { const mp = hit.point, l = Math.max(1e-4, Math.hypot(-mp.x, mp.y, mp.z)); const mu = Math.atan2(mp.z, -mp.x) / (Math.PI * 2) + 0.5, mv = 1 - Math.acos(clamp(-1, 1, mp.y / l)) / Math.PI; stampTexture(mu, mv, p.tool, radius, dir ? { x: -dir.x, y: dir.y } : null) } texLast[2] = { x: hit.uv.x, y: hit.uv.y } }
-        } else {
-          if (!engaged[2]) {
-            const hit = rayToMesh(nx, ny)
-            if (hit) { engaged[2] = true; if (p.tool === 'grab') { const build = (cx: number, cy: number, cz: number, key: number) => { const arr = posAttr.array as Float32Array; const set: { i: number; f: number }[] = []; const r2 = radius * radius; for (let q = 0; q < V; q++) { const ex = arr[q * 3] - cx, ey = arr[q * 3 + 1] - cy, ez = arr[q * 3 + 2] - cz, d2 = ex * ex + ey * ey + ez * ez; if (d2 <= r2) { const t = Math.sqrt(d2) / radius; set.push({ i: q, f: (1 - t) * (1 - t) }) } } grabSets.set(key, set) }; build(hit.point.x, hit.point.y, hit.point.z, 2); if (p.symX) build(-hit.point.x, hit.point.y, hit.point.z, 102); camera.getWorldDirection(fwd); _plane.setFromNormalAndCoplanarPoint(fwd, hit.point); grabPlane.set(2, _plane.clone()); grabLast.set(2, hit.point.clone()) } }
-          }
-          if (engaged[2]) {
-            if (p.tool === 'grab') { const pl = grabPlane.get(2); if (pl) { const cur = rayToPlane(nx, ny, pl); if (cur) { const last = grabLast.get(2)!; tmp.subVectors(cur, last).multiplyScalar(clamp(0, 1.2, str * 3)); applyBrush(last, 2, 'grab', radius, str, tmp, p.symX); grabLast.set(2, cur) } } }
-            else { const hit = rayToMesh(nx, ny); if (hit) applyBrush(hit.point, 2, p.tool, radius, str, null, p.symX) }
-            geoDirty = true
-          }
-        }
-      } else if (engaged[2]) { engaged[2] = false; grabSets.delete(2); grabSets.delete(102); texLast[2] = null }
-
-      if (p.mode === 'sculpt' && geoDirty) { posAttr.needsUpdate = true; geo.computeVertexNormals(); geo.computeBoundingSphere(); geoDirty = false }
-      // stroke-based undo snapshot (before a new stroke)
-      if (p.mode === 'sculpt') { if (anySculpt && !wasSculpt) pushHistory(); wasSculpt = anySculpt }
+      // une main sortie du champ, ou un changement de mode : le geste se termine
+      for (let i = 0; i < 2; i++) if (engaged[i] && (p.mode !== 'sculpt' || p.handsPaused || (res && i >= (res.landmarks?.length ?? 0)))) { engaged[i] = false; stage.release(i) }
+      stage.frame()
 
       if (p.mode === 'morph') {
+        if (shapeV !== stage.clay.version) { shapeV = stage.clay.version; buildLods() }
         let tw = hpar.tw, sp = hpar.sp, cs = hpar.cs
         if (hpar.driving) { tw = smx.tw += (tw - smx.tw) * 0.15; sp = smx.sp += (sp - smx.sp) * 0.15; cs = smx.cs += (cs - smx.cs) * 0.15 } else { smx.tw = tw; smx.sp = sp; smx.cs = cs }
-        const sig = `${p.morphStyle}|${p.depth}|${p.radial}|${p.gridN}|${p.turns}|${p.mirror}|${p.colorA}|${p.colorB}|${p.defTwist}|${p.defTaper}|${p.defNoise}|${p.noiseScale}|${p.noiseType}|${tw.toFixed(3)}|${sp.toFixed(3)}|${cs.toFixed(3)}|${geo.attributes.position.version}`
+        const sig = `${p.morphStyle}|${p.depth}|${p.radial}|${p.gridN}|${p.turns}|${p.mirror}|${p.colorA}|${p.colorB}|${p.defTwist}|${p.defTaper}|${p.defNoise}|${p.noiseScale}|${p.noiseType}|${tw.toFixed(3)}|${sp.toFixed(3)}|${cs.toFixed(3)}|${shapeV}`
         if (sig !== lastSig) { regenMorph(p, tw, sp, cs); lastSig = sig }
       }
 
-      if (p.mode === 'sculpt') { blob.rotation.y = 0 } else { spinT += dt * 0.3; inst.rotation.y = spinT }
+      if (p.mode !== 'sculpt') { spinT += dt * 0.3; inst.rotation.y = spinT; target.set(0, 0, 0); camPolar = clamp(0.2, 1.6, camPolar); camDist = clamp(2, 9, camDist) }
+      if (goal) { const da = Math.atan2(Math.sin(goal.az - camAz), Math.cos(goal.az - camAz)), dp = goal.po - camPolar, k = 1 - Math.exp(-dt * 14); camAz += da * k; camPolar += dp * k; if (Math.abs(da) + Math.abs(dp) < 0.002) { camAz = goal.az; camPolar = goal.po; goal = null } }
+      // En sculpture la lumière suit l'œil : le relief se lit sous tous les angles.
+      if (p.mode === 'sculpt') { keyL.position.set(-1.6, 2.4, 2.6).applyQuaternion(camera.quaternion); rimL.position.set(2, 0.6, -2).applyQuaternion(camera.quaternion) } else { keyL.position.set(2, 3, 2.5); rimL.position.set(-2, 1, -2) }
+      if (cubeRef.current) cubeRef.current.style.transform = `rotateX(${(camPolar - Math.PI / 2) * 57.29578}deg) rotateY(${-camAz * 57.29578}deg)`
       applyCam(); renderer.render(scene, camera)
 
       // Overlay
@@ -933,6 +876,7 @@ export function SculptStudio() {
       if (p.showSkeleton) { octx.lineWidth = 2; octx.strokeStyle = 'rgba(255,255,255,0.4)'; for (const hnd of skelHands) { for (const chain of FINGER_CHAINS) { octx.beginPath(); chain.forEach((ci, k) => { const pt = hnd[ci]; if (!pt) return; if (k === 0) octx.moveTo(pt.x, pt.y); else octx.lineTo(pt.x, pt.y) }); octx.stroke() } for (const pt of hnd) { octx.beginPath(); octx.arc(pt.x, pt.y, 2.5, 0, Math.PI * 2); octx.fillStyle = 'rgba(255,140,60,0.6)'; octx.fill() } } }
       // fingertip tool markers
       for (let i = 0; i < skelHands.length; i++) { const tip = skelHands[i][TIP_INDEX]; if (!tip) continue; const on = engaged[i]; octx.beginPath(); octx.arc(tip.x, tip.y, on ? 13 : 8, 0, Math.PI * 2); octx.fillStyle = on ? 'rgba(255,140,60,0.6)' : 'rgba(255,255,255,0.35)'; octx.globalAlpha = 0.9; octx.fill(); octx.globalAlpha = 1; octx.lineWidth = 2.5; octx.strokeStyle = '#ff8c3c'; octx.stroke() }
+      stage.overlay(octx)
       if (recActive && recCtx && recCanvas) { const w = recCanvas.width, h = recCanvas.height; if (p.bgMode === 'webcam' && video.readyState >= 2) { recCtx.save(); recCtx.translate(w, 0); recCtx.scale(-1, 1); recCtx.drawImage(video, 0, 0, w, h); recCtx.restore() } else { recCtx.fillStyle = p.bgMode === 'studio' ? '#bdb9b1' : '#0a0806'; recCtx.fillRect(0, 0, w, h) } recCtx.drawImage(renderer.domElement, 0, 0, w, h); recCtx.drawImage(overlay, 0, 0, w, h) }
       rafId = requestAnimationFrame(loop)
     }
@@ -952,11 +896,12 @@ export function SculptStudio() {
     return () => {
       running = false; if (rafId) cancelAnimationFrame(rafId)
       window.removeEventListener('resize', resize)
-      el.removeEventListener('pointerdown', onDown); el.removeEventListener('pointermove', onMove); el.removeEventListener('pointerup', onUp); el.removeEventListener('pointercancel', onUp); el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('pointerdown', onDown); el.removeEventListener('pointermove', onMove); el.removeEventListener('pointerup', onUp); el.removeEventListener('pointercancel', onUp); el.removeEventListener('pointerleave', onLeave); el.removeEventListener('wheel', onWheel); el.removeEventListener('contextmenu', noMenu); window.removeEventListener('keydown', onKey)
+      stage.dispose(); stageRef.current = null
       try { landmarker?.close() } catch { /* noop */ }
       if (stream) stream.getTracks().forEach((t) => t.stop()); video.srcObject = null
       try { if (recActive && recorder) recorder.stop() } catch { /* noop */ }
-      geo.dispose(); warpGeo.dispose(); clayMat.dispose(); instMat.dispose(); inst.dispose(); bumpTex.dispose()
+      for (const g of lods) g.dispose(); warpGeo.dispose(); clayMat.dispose(); instMat.dispose(); inst.dispose(); bumpTex.dispose()
       orgMesh.geometry.dispose(); orgMat.dispose(); ground.geometry.dispose(); (ground.material as THREE.Material).dispose(); envTex?.dispose(); pmrem.dispose()
       renderer.dispose(); if (renderer.domElement.parentElement === mount) mount.removeChild(renderer.domElement)
     }
@@ -968,8 +913,6 @@ export function SculptStudio() {
     if (bgMode === 'webcam' && videoRef.current && videoRef.current.readyState >= 2) { c.save(); c.translate(out.width, 0); c.scale(-1, 1); c.drawImage(videoRef.current, 0, 0, out.width, out.height); c.restore() } else { c.fillStyle = bgMode === 'studio' ? '#bdb9b1' : '#0a0806'; c.fillRect(0, 0, out.width, out.height) }
     c.drawImage(three, 0, 0, out.width, out.height); out.toBlob((b) => { if (b) downloadBlob(b, `sculpt-${Date.now()}.png`) }, 'image/png')
   }
-
-  const toolHint = TOOLS.find((t) => t.kind === tool)?.hint ?? ''
 
   // ── Trois zones : à gauche CRÉER (modes, puis réglages par onglets), en haut à droite VOIR
   //    (vue, mains, capteur), en bas FICHIER (importer, projets, exports). Ce qui sert tout le
@@ -1046,27 +989,14 @@ export function SculptStudio() {
           {/* corps : seul lui défile */}
           <div style={{ padding: '6px 16px 16px', overflowY: 'auto', minHeight: 0, flex: 1 }}>
           {mode === 'sculpt' && <>
-            <div style={{ fontSize: 10, color: '#ffcf9a', marginBottom: 10, lineHeight: 1.35, background: 'rgba(255,140,0,0.08)', padding: 7, borderRadius: 6 }}>☝️ <b>Pince</b> pouce+index pour toucher la pâte, puis <b>bouge le doigt</b> pour la travailler. Deux mains = deux outils.<br />🖱️/👆 <b>Sans caméra</b> : 1 doigt / clic gauche = <b>sculpter</b> · clic droit ou 2 doigts = <b>tourner + zoom</b>.</div>
-            <Field label="Outil de modelage">
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>{TOOLS.map((t) => (<button key={t.kind} onClick={() => setTool(t.kind)} style={{ ...selStyle, fontSize: 12, padding: 7, background: tool === t.kind ? 'rgba(255,140,60,0.28)' : 'rgba(255,255,255,0.08)', borderColor: tool === t.kind ? 'rgba(255,140,60,0.6)' : 'rgba(255,255,255,0.18)' }}>{t.label}</button>))}</div>
-              <p style={{ color: '#9a8a78', fontSize: 10, margin: '6px 0 0', lineHeight: 1.35 }}>{toolHint}</p>
-            </Field>
-            <Field label={`Taille de l'outil — ${Math.round(brushSize * 100)}`}><input type="range" min={0.12} max={0.8} step={0.02} value={brushSize} onChange={(e) => setBrushSize(+e.target.value)} style={rngStyle} /></Field>
-            <Field label={`Force — ${Math.round(strength * 100)}%`}><input type="range" min={0.1} max={1} step={0.05} value={strength} onChange={(e) => setStrength(+e.target.value)} style={rngStyle} /></Field>
-            <label style={chkRow}><input type="checkbox" checked={symX} onChange={(e) => setSymX(e.target.checked)} style={{ accentColor: '#ff8c3c' }} /> 🦋 Symétrie gauche/droite</label>
-            <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-              <button onClick={() => { undoRef.current = true }} style={{ ...selStyle, flex: 1, fontSize: 12 }}>↶ Annuler</button>
-              <button onClick={() => { redoRef.current = true }} style={{ ...selStyle, flex: 1, fontSize: 12 }}>↷ Refaire</button>
-              <button onClick={() => { resetRef.current = true }} style={{ ...selStyle, flex: 1, fontSize: 12, background: 'rgba(255,80,80,0.2)', borderColor: 'rgba(255,80,80,0.45)' }}>⟲ Boule</button>
-            </div>
-            <details style={sect}><summary style={sum}>Texture de surface{surfPattern !== 'none' ? ' ●' : ''}</summary>
+            <p style={{ ...hint, marginTop: 0 }}>🖱️ Glisse sur la matière pour sculpter, dans le vide pour tourner. ☝️ Devant la caméra : pince pouce + index pour toucher la pâte.</p>
+            <ClayPanel tool={tool} o={opts} set={setOpts} run={runClay} info={clayInfo} busy={voxBusy} voxel={(op) => stageRef.current?.voxel(op)} onAlpha={onAlpha} hasImage={!!alphaImg} matiere={matiere} store={store} reset={() => { resetRef.current = true }} texture={<>
           <Field label="Finition globale (tout d'un coup)"><select value={surfPattern} onChange={(e) => setSurfPattern(e.target.value as SurfPattern)} style={selStyle}>{SURF_PATTERNS.map((s) => <option key={s.kind} value={s.kind}>{s.label}</option>)}</select></Field>
           <Field label={`Échelle du motif — ${Math.round(texScale * 100)}%`}><input type="range" min={0.1} max={1} step={0.05} value={texScale} onChange={(e) => setTexScale(+e.target.value)} style={rngStyle} /></Field>
           <Field label={`Profondeur du relief — ${Math.round(texDepth * 100)}%`}><input type="range" min={0} max={1} step={0.05} value={texDepth} onChange={(e) => setTexDepth(+e.target.value)} style={rngStyle} /></Field>
           <button onClick={() => { clearTexRef.current = true }} style={{ ...selStyle, marginBottom: 4, fontSize: 12 }}>🧽 Effacer la texture</button>
-          <p style={{ color: '#7a6a58', fontSize: 10, margin: '4px 0 0', lineHeight: 1.35 }}>Astuce : choisis un outil ⋮⋮/🪨/〰 ci-dessus pour graver le motif <b>à la main</b> localement.</p>
-            </details>
-            <details style={sect}><summary style={sum}>Matière</summary>{matiere}</details>
+          <p style={{ color: '#7a6a58', fontSize: 10, margin: '4px 0 0', lineHeight: 1.35 }}>Astuce : choisis un outil Pointiller, Alvéoles ou Strier dans la colonne pour graver le motif <b>à la main</b> localement.</p>
+            </>} />
           </>}
 
           {mode === 'morph' && <>
@@ -1318,6 +1248,12 @@ export function SculptStudio() {
         </div>
       )}
 
+      {mode === 'sculpt' && <>
+        <ToolColumn tool={tool} setTool={setTool} narrow={narrow} />
+        {!(narrow && panelOpen) && <SideBar left={panelOpen && !narrow ? 324 : narrow ? 6 : 16} top={panelOpen && !narrow ? 16 : 66} size={brushSize} setSize={setBrushSize} force={strength} setForce={setStrength} o={opts} set={setOpts} run={runClay} info={clayInfo} />}
+        <ViewBox cube={cubeRef} look={(az, po) => viewRef.current?.look(az, po)} fit={() => viewRef.current?.fit()} o={opts} set={setOpts} narrow={narrow} />
+      </>}
+
       {/* ── VOIR : la vue, les mains, le capteur ── */}
       <div style={{ ...barStyle, top: 16, right: 16 }}>
         <button onClick={() => setHandsPaused((v) => !v)} aria-pressed={handsPaused} style={barBtn(handsPaused, '90,200,255')} title="Fige le suivi des mains : la caméra n'agit plus sur la matière. Orbite, cadrage, souris et curseurs restent actifs. (Leap ou caméra)">{handsPaused ? '▶' : '⏸'}{narrow ? '' : handsPaused ? ' Mains en pause' : ' Mains'}</button>
@@ -1329,7 +1265,7 @@ export function SculptStudio() {
       {pop === 'leap' && <div style={{ ...popStyle, top: 70, right: 16, width: 'min(290px, calc(100vw - 32px))' }}><LeapToggle accent="#ff8c3c" /></div>}
 
       {/* ── FICHIER : faire entrer un objet, garder un projet, sortir une image ou un maillage ── */}
-      {pop === 'proj' && <div style={{ ...popStyle, bottom: 74, left: fileLeft, transform: 'translateX(-50%)', width: 'min(320px, calc(100vw - 32px))', maxHeight: '60vh', overflowY: 'auto' }}>
+      {pop === 'proj' && mode !== 'sculpt' && <div style={{ ...popStyle, bottom: 74, left: fileLeft, transform: 'translateX(-50%)', width: 'min(320px, calc(100vw - 32px))', maxHeight: '60vh', overflowY: 'auto' }}>
           <Field label="Nom du projet">
             <input value={projName} onChange={(e) => setProjName(e.target.value)} placeholder="mon-vase" style={{ width: '100%', background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', padding: 8, borderRadius: 6, fontSize: 12, fontFamily: 'inherit' }} />
             <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
@@ -1348,18 +1284,18 @@ export function SculptStudio() {
           </Field>
       </div>}
       <div style={{ ...barStyle, bottom: 16, left: fileLeft, transform: 'translateX(-50%)', maxWidth: 'calc(100vw - 24px)' }}>
-        <label style={{ ...barBtn(false), background: 'rgba(120,220,200,0.18)', borderColor: 'rgba(120,220,200,0.5)' }} title={`STL, OBJ, GLB, PLY, 3MF ou SVG. ${mode === 'organic' ? "L'objet devient le corps : il reçoit relief, coque, ajours et déformations." : mode === 'morph' ? "L'objet prend la place de la pâte : il est répliqué et déformé." : "L'objet prend la place de la pâte : il se sculpte."}`}>
+        <label style={{ ...barBtn(false), background: 'rgba(120,220,200,0.18)', borderColor: 'rgba(120,220,200,0.5)' }} title={`STL, OBJ, GLB, PLY, 3MF ou SVG. ${mode === 'organic' ? "L'objet devient le corps : il reçoit relief, coque, ajours et déformations." : mode === 'morph' ? "L'objet prend la place de la pâte : il est répliqué et déformé." : "L'objet s'ajoute à la sculpture et devient l'objet actif."}`}>
           📥{narrow ? '' : ` Importer${mode === 'morph' ? ' à métamorphoser' : mode === 'sculpt' ? ' à sculpter' : ' comme corps'}`}
           <input type="file" accept={IMPORT_ACCEPT} aria-label="Importer un objet 3D" onChange={(e) => { onImport(e.target.files?.[0] ?? null); e.currentTarget.value = '' }} style={{ display: 'none' }} />
         </label>
-        <button onClick={() => setPop(pop === 'proj' ? null : 'proj')} aria-expanded={pop === 'proj'} style={barBtn(pop === 'proj')} title="Enregistrer, rouvrir ou partager les réglages d'une pièce">💾{narrow ? '' : ' Projets'}</button>
+        {mode !== 'sculpt' && <button onClick={() => setPop(pop === 'proj' ? null : 'proj')} aria-expanded={pop === 'proj'} style={barBtn(pop === 'proj')} title="Enregistrer, rouvrir ou partager les réglages d'une pièce">💾{narrow ? '' : ' Projets'}</button>}
         <span style={{ width: 1, alignSelf: 'stretch', background: 'rgba(255,255,255,0.18)', margin: '0 2px' }} />
         <button onClick={exportPng} style={barBtn()} title="Image de la vue">📸{narrow ? '' : ' PNG'}</button>
         <button onClick={() => { exportRef.current = 'glb' }} style={barBtn()} title="Maillage avec ses couleurs">🗿 .glb</button>
         <button onClick={() => { exportRef.current = 'stl' }} style={barBtn()} title="Maillage pour impression 3D">🖨️ .stl</button>
         <button onClick={() => { recording ? recCtl.current?.stop() : recCtl.current?.start() }} style={barBtn(recording, '255,40,60')} title="Enregistrer la vue en vidéo (WebM)">{recording ? '⏹' : '🔴'}{narrow ? '' : recording ? ' Arrêter' : ' Vidéo'}</button>
       </div>
-      {!narrow && <div style={{ position: 'absolute', right: 20, top: 66, zIndex: 9, fontSize: 10, color: bgMode === 'studio' ? '#6f6a62' : '#8a8a8a', pointerEvents: 'none', textAlign: 'right', lineHeight: 1.4 }}>{mode === 'sculpt' ? 'clic gauche : sculpter · clic droit : tourner' : 'glisser : tourner'} · molette : zoom</div>}
+      {!narrow && mode !== 'sculpt' && <div style={{ position: 'absolute', right: 20, top: 66, zIndex: 9, fontSize: 10, color: bgMode === 'studio' ? '#6f6a62' : '#8a8a8a', pointerEvents: 'none', textAlign: 'right', lineHeight: 1.4 }}>glisser : tourner · molette : zoom</div>}
     </div>
   )
 }
