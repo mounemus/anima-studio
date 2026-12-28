@@ -11,18 +11,18 @@ export interface ToolSet {
   rope: number; smooth: number                   // corde (px) et lissage du geste
   alpha: AlphaKind; at: AlphaT; spin: number     // motif, placement, rotation au hasard
   fall: FallKind; pts: number[]; shift: number; cyl: boolean
-  flat: boolean; front: boolean; linked: boolean; dyn: boolean; mask: boolean; auto: number; normR: number; posR: number; lock: boolean
+  flat: boolean; front: boolean; linked: boolean; dyn: boolean; mask: boolean; stay: boolean; auto: number; normR: number; posR: number; lock: boolean
   pForce: number; pSize: number; pCurve: number  // pression du stylet (ou de la pince)
   k: number[]
 }
 const BASE: ToolSet = {
   size: 60, force: 0.5, neg: false, space: 'ecran', mode: 'points', gap: 0.16, even: false, rope: 0, smooth: 0,
   alpha: 'aucun', at: { scale: 1, rot: 0, flip: false, inv: false, tile: 1, proj: 'surface' }, spin: 0,
-  fall: 'outil', pts: [1, 0.85, 0.5, 0.15, 0], shift: 0, cyl: false, flat: false, front: false, linked: false, dyn: true, mask: true, auto: 0, normR: 0.6, posR: 0.6, lock: false, pForce: 1, pSize: 0, pCurve: 1, k: [],
+  fall: 'outil', pts: [1, 0.85, 0.5, 0.15, 0], shift: 0, cyl: false, flat: false, front: false, linked: false, dyn: true, mask: true, stay: false, auto: 0, normR: 0.6, posR: 0.6, lock: false, pForce: 1, pSize: 0, pCurve: 1, k: [],
 }
 const OWN: Record<string, Partial<ToolSet>> = {
   tampon: { mode: 'rayon', alpha: 'etoile', force: 0.8, front: true }, etirer: { gap: 0.1 }, pousser: { gap: 0.1 }, deplacer: { size: 90, force: 0.75 }, elastique: { size: 90, force: 0.75 },
-  masque: { force: 0.8 }, peindre: { force: 0.8 }, pli: { size: 36 }, pincer: { size: 36 },
+  masque: { force: 0.8 }, peindre: { force: 0.8 }, pli: { size: 36 }, pincer: { size: 36 }, cacher: { front: true, force: 1 }, groupe: { front: true, force: 1 }, tube: { size: 14 }, gommer: { force: 0.8 },
 }
 export type Sets = Record<string, Partial<ToolSet>>
 export const origin = (tool: string): ToolSet => ({ ...BASE, ...OWN[tool], at: { ...BASE.at }, k: (SPECS[tool as Brush] ?? []).map((s) => s.def) })

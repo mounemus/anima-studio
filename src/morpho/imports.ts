@@ -99,7 +99,10 @@ export async function loadGeometry(file: File, colors = false): Promise<THREE.Bu
     const { ThreeMFLoader } = await import('three/examples/jsm/loaders/3MFLoader.js')
     geo = collect(new ThreeMFLoader().parse(await file.arrayBuffer()))
   } else throw new Error(`Format .${ext} non supporté (${IMPORT_FORMATS})`)
-  return fitUnit(geo, 1.7)
+  geo.computeBoundingBox(); const s = geo.boundingBox!.getSize(new THREE.Vector3()), big = Math.max(s.x, s.y, s.z), out = fitUnit(geo, 1.7)
+  // Combien de millimètres vaut une unité : STL, 3MF et OBJ sont en millimètres par usage, glTF en mètres par norme.
+  out.userData.mm = (big / 1.7) * (/\.gl(b|tf)$/i.test(file.name) ? 1000 : 1)
+  return out
 }
 
 /** Fichier → données légères (30 000 triangles environ), pour les ateliers qui recalculent la forme. */

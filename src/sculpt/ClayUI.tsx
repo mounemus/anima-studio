@@ -1,15 +1,21 @@
 /** Interface du modelage à la main : colonne d'outils, réglettes, cube de vue, onglets du panneau. */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
-import { SPECS, type Brush, type Clay, type Sym } from './clay'
+import { MAX_GROUPS, SPECS, type Brush, type Clay, type Sym } from './clay'
 import type { VoxelOp } from './voxel'
-import { ALPHAS, RENDERS, SHAPES, alphaOf, shape, thumb, type Alpha, type Render } from './clayKit'
+import { ALPHAS, RENDERS, SHAPES, alphaOf, shape, thumb, type Alpha, type Render, type Shape } from './clayKit'
+import { NO_BEND, around, bender, type Bend } from './forge'
 import { FALLS, height, type ToolSet } from './toolset'
 
 export type TexTool = 'stipple' | 'cells' | 'groove'
-export type Tool = Brush | TexTool | 'gizmo' | 'couper' | 'lasso'
+export type Tool = Brush | TexTool | 'gizmo' | 'tourner' | 'echelle' | 'deformer' | 'treillis' | 'tube' | 'tour' | 'inserer' | 'mesurer' | 'couper' | 'scinder' | 'lasso'
 export const TEX_TOOLS: Tool[] = ['stipple', 'cells', 'groove']
-export const LASSOS: Tool[] = ['couper', 'lasso']
-const C = { ajout: '#f1e6d8', tirer: '#b7b0ff', plan: '#a5e86a', prot: '#d9b48a', coul: '#f4ee9a', obj: '#8fd8ff', tex: '#ffb27d' }
+const LASSOS: Tool[] = ['couper', 'scinder', 'lasso']
+/** Outils qui entourent à l'écran ; Cacher et Groupes le font aussi quand on le demande. */
+export const isLasso = (t: Tool, o: { zone: boolean }) => LASSOS.includes(t) || (o.zone && (t === 'cacher' || t === 'groupe'))
+export const GIZMOS: Partial<Record<Tool, 'translate' | 'rotate' | 'scale'>> = { gizmo: 'translate', tourner: 'rotate', echelle: 'scale' }
+/** Outils sans brosse : sur l'objet comme à côté, glisser tourne la vue. */
+export const IDLE: Tool[] = ['gizmo', 'tourner', 'echelle', 'deformer']
+const C = { ajout: '#f1e6d8', tirer: '#b7b0ff', plan: '#a5e86a', prot: '#d9b48a', coul: '#f4ee9a', form: '#ffd23f', obj: '#8fd8ff', tex: '#ffb27d' }
 export const TOOLS: { kind: Tool; icon: string; label: string; c: string; hint: string }[] = [
   { kind: 'argile', icon: '🧱', label: 'Argile', c: C.ajout, hint: 'Ajoute de la matière par bandes, comme des boudins aplatis. Inverser : creuse.' },
   { kind: 'brosse', icon: '〽️', label: 'Brosse', c: C.ajout, hint: 'Soulève la surface d’un bloc. Inverser : enfonce.' },
@@ -30,20 +36,33 @@ export const TOOLS: { kind: Tool; icon: string; label: string; c: string; hint: 
   { kind: 'lasso', icon: '➰', label: 'Lasso', c: C.prot, hint: 'Entoure une zone à l’écran : tout ce qui est dessous, devant comme derrière, est masqué. Inverser : libère.' },
   { kind: 'peindre', icon: '🖌️', label: 'Peindre', c: C.coul, hint: 'Peint sur la surface. Inverser : gomme et retrouve la matière. La finesse dépend du nombre de sommets.' },
   { kind: 'estomper', icon: '🌫️', label: 'Estomper', c: C.coul, hint: 'Fond les couleurs voisines.' },
+  { kind: 'cacher', icon: '🙈', label: 'Cacher', c: C.prot, hint: 'Cache la zone brossée : elle disparaît et plus aucun outil n’y touche. Inverser : la montre de nouveau. Rien n’est supprimé.' },
+  { kind: 'groupe', icon: '🟨', label: 'Groupes', c: C.prot, hint: 'Colore la surface en groupes de faces. Un groupe se masque, se cache, s’isole ou se détache d’un clic. Inverser : retire du groupe.' },
   { kind: 'couper', icon: '✂️', label: 'Couper', c: C.plan, hint: 'Entoure ce qu’il faut retirer : la coupe traverse l’objet et se referme. La surface est remaillée.' },
-  { kind: 'gizmo', icon: '✥', label: 'Placer', c: C.obj, hint: 'Déplace, tourne ou redimensionne l’objet actif avec les poignées. La partie masquée ne bouge pas.' },
+  { kind: 'scinder', icon: '🪓', label: 'Scinder', c: C.plan, hint: 'Comme Couper, mais garde les deux morceaux : l’objet devient deux objets fermés.' },
+  { kind: 'gommer', icon: '🧹', label: 'Gommer', c: C.ajout, hint: 'Efface, là où tu brosses, ce que le calque actif a sculpté.' },
+  { kind: 'gizmo', icon: '✥', label: 'Bouger', c: C.obj, hint: 'Déplace l’objet actif avec les flèches. Ce qui est masqué ou caché ne bouge pas.' },
+  { kind: 'tourner', icon: '🔄', label: 'Tourner', c: C.obj, hint: 'Tourne l’objet actif avec les anneaux, ou au degré près ci-dessous.' },
+  { kind: 'echelle', icon: '⤢', label: 'Échelle', c: C.obj, hint: 'Redimensionne : les cubes étirent un axe, celui du centre garde les proportions. Les cotes exactes se tapent ci-dessous.' },
+  { kind: 'deformer', icon: '🌀', label: 'Courber', c: C.obj, hint: 'Courbe, vrille, effile ou étire tout l’objet le long d’un axe. La partie masquée reste en place.' },
+  { kind: 'treillis', icon: '🔲', label: 'Treillis', c: C.obj, hint: 'Une cage de points autour de l’objet : tire un point, la matière suit en douceur. La symétrie s’applique.' },
+  { kind: 'tube', icon: '🧵', label: 'Tube', c: C.form, hint: 'Trace un chemin, sur l’objet ou à côté : un tube le suit. Ses points se tirent ensuite. Clic droit : tourner la vue.' },
+  { kind: 'tour', icon: '🏺', label: 'Tour', c: C.form, hint: 'Dessine un profil à côté de l’axe bleu : il tourne et devient un vase, une perle, un pied. Un simple clic pose un vase de départ.' },
+  { kind: 'inserer', icon: '➕', label: 'Insérer', c: C.form, hint: 'Clique sur la surface et tire : une forme s’y pose, dressée, à la taille du geste.' },
+  { kind: 'mesurer', icon: '📏', label: 'Mesurer', c: C.obj, hint: 'Glisse d’un point à un autre pour lire la distance.' },
   { kind: 'stipple', icon: '⋮⋮', label: 'Pointiller', c: C.tex, hint: 'Grave des points dans la texture (à l’affichage seulement, pas dans le maillage exporté).' },
   { kind: 'cells', icon: '🪨', label: 'Alvéoles', c: C.tex, hint: 'Grave des alvéoles dans la texture (à l’affichage seulement).' },
   { kind: 'groove', icon: '🪵', label: 'Strier', c: C.tex, hint: 'Grave des rainures dans la texture (à l’affichage seulement).' },
 ]
 
-export interface Info { verts: number; tris: number; pieces: { id: number; name: string; on: boolean; verts: number }[]; cur: number; layers: { id: number; name: string; w: number; on: boolean }[]; layer: number; undo: number; redo: number }
-export const NO_INFO: Info = { verts: 0, tris: 0, pieces: [], cur: 0, layers: [], layer: 0, undo: 0, redo: 0 }
+export interface Info { verts: number; tris: number; pieces: { id: number; name: string; on: boolean; verts: number }[]; cur: number; layers: { id: number; name: string; w: number; on: boolean }[]; layer: number; undo: number; redo: number; living: string; dist: number; hidden: number; groups: number[]; box: { min: number[]; max: number[] } }
+export const NO_INFO: Info = { verts: 0, tris: 0, pieces: [], cur: 0, layers: [], layer: 0, undo: 0, redo: 0, living: '', dist: 0, hidden: 0, groups: [], box: { min: [0, 0, 0], max: [0, 0, 0] } }
+export interface Craft { taper: number; wall: number; cage: number; shape: Shape }
 export interface Opts {
   sym: Sym; share: boolean; paint: string; dyn: boolean; dynFine: number; voxRes: number; cutShape: 'libre' | 'rect' | 'ligne'
-  gizmo: 'translate' | 'rotate' | 'scale'; wire: boolean; xray: boolean; grid: boolean; render: Render; thick: number
+  zone: boolean; group: number; groups: boolean; pivot: 'centre' | 'base' | 'origine'; craft: Craft; mm: number; wire: boolean; xray: boolean; grid: boolean; render: Render; thick: number
 }
-export const OPTS: Opts = { sym: { x: true, y: false, z: false, radial: 1 }, share: false, paint: '#d8483a', dyn: false, dynFine: 0.5, voxRes: 90, cutShape: 'libre', gizmo: 'translate', wire: false, xray: false, grid: false, render: 'matiere', thick: 0.08 }
+export const OPTS: Opts = { sym: { x: true, y: false, z: false, radial: 1 }, share: false, paint: '#d8483a', dyn: false, dynFine: 0.5, voxRes: 90, cutShape: 'libre', zone: false, group: 1, groups: false, pivot: 'centre', craft: { taper: 0, wall: 0, cage: 3, shape: 'boule' }, mm: 0, wire: false, xray: false, grid: false, render: 'matiere', thick: 0.08 }
 export type Run = (f: (c: Clay) => string | void) => void
 
 const btn: CSSProperties = { width: '100%', background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', padding: 7, borderRadius: 6, fontSize: 11, cursor: 'pointer', fontFamily: 'inherit', justifyContent: 'center' }
@@ -55,11 +74,19 @@ const range: CSSProperties = { width: '100%', accentColor: '#ff8c3c' }
 const Box = ({ t, children }: { t: string; children: ReactNode }) => <div style={{ marginBottom: 12 }}><div style={{ fontSize: 11, color: '#ff8c3c', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 }}>{t}</div>{children}</div>
 const n = (v: number) => v.toLocaleString('fr-FR')
 
+const FAMILIES: { t: string; k: Tool[] }[] = [
+  { t: 'Sculpter', k: ['argile', 'brosse', 'deplacer', 'etirer', 'elastique', 'lisser', 'gonfler', 'pli', 'pincer', 'couche', 'aplatir', 'racler', 'combler', 'pousser', 'tampon', 'gommer'] },
+  { t: 'Protéger', k: ['masque', 'lasso', 'cacher', 'groupe'] },
+  { t: 'Transformer', k: ['gizmo', 'tourner', 'echelle', 'deformer', 'treillis', 'mesurer'] },
+  { t: 'Créer, couper', k: ['tube', 'tour', 'inserer', 'couper', 'scinder'] },
+  { t: 'Peindre, graver', k: ['peindre', 'estomper', 'stipple', 'cells', 'groove'] },
+]
 /** Colonne des outils, à droite. */
 export function ToolColumn({ tool, setTool, narrow }: { tool: Tool; setTool: (t: Tool) => void; narrow: boolean }) {
-  return <div role="toolbar" aria-label="Outils de sculpture" aria-orientation="vertical" style={{ ...box, position: 'absolute', zIndex: 9, right: narrow ? 6 : 16, top: narrow ? 66 : 72, maxHeight: `calc(100vh - ${narrow ? 150 : 90}px)`, overflowY: 'auto', overflowX: 'hidden', padding: 5, display: 'grid', gridTemplateColumns: narrow ? '54px' : '58px 58px', gap: 3, boxSizing: 'border-box' }}>
-    {TOOLS.map((t) => <button key={t.kind} onClick={() => setTool(t.kind)} title={t.hint} aria-pressed={tool === t.kind} style={{ background: tool === t.kind ? 'rgba(255,255,255,0.24)' : 'transparent', border: `1px solid ${tool === t.kind ? 'rgba(255,255,255,0.4)' : 'transparent'}`, borderRadius: 9, color: t.c, padding: '4px 0', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 1, fontFamily: 'inherit', minHeight: 44 }}>
-      <span style={{ fontSize: 17, lineHeight: 1.1 }}>{t.icon}</span><span style={{ fontSize: 10 }}>{t.label}</span></button>)}
+  return <div role="toolbar" aria-label="Outils de sculpture" aria-orientation="vertical" style={{ ...box, position: 'absolute', zIndex: 9, right: narrow ? 6 : 16, top: narrow ? 66 : 72, maxHeight: `calc(100vh - ${narrow ? 150 : 90}px)`, overflowY: 'auto', overflowX: 'hidden', padding: 5, boxSizing: 'border-box' }}>
+    {FAMILIES.map((f) => <div key={f.t} role="group" aria-label={f.t}>{!narrow && <div style={{ fontSize: 9, color: '#9a8a78', textTransform: 'uppercase', letterSpacing: 0.8, padding: '5px 4px 2px' }}>{f.t}</div>}<div style={{ display: 'grid', gridTemplateColumns: narrow ? '54px' : '54px 54px 54px', gap: 2 }}>
+      {f.k.map((k) => TOOLS.find((t) => t.kind === k)!).map((t) => <button key={t.kind} onClick={() => setTool(t.kind)} title={t.hint} aria-pressed={tool === t.kind} style={{ background: tool === t.kind ? 'rgba(255,255,255,0.24)' : 'transparent', border: `1px solid ${tool === t.kind ? 'rgba(255,255,255,0.4)' : 'transparent'}`, borderRadius: 9, color: t.c, padding: '3px 0', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 1, fontFamily: 'inherit', minHeight: narrow ? 44 : 41 }}>
+        <span style={{ fontSize: 16, lineHeight: 1.1 }}>{t.icon}</span><span style={{ fontSize: 9.5 }}>{t.label}</span></button>)}</div></div>)}
   </div>
 }
 
@@ -87,7 +114,7 @@ const FACES: { t: string; css: string; bg: string; az: number; po: number }[] = 
 /** Cube de vue et bascules d'affichage. `cube` est tourné par la boucle d'affichage. */
 export function ViewBox({ cube, look, fit, o, set, narrow }: { cube: RefObject<HTMLDivElement | null>; look: (az: number, po: number) => void; fit: () => void; o: Opts; set: (p: Partial<Opts>) => void; narrow: boolean }) {
   const b = (on: boolean): CSSProperties => ({ ...btn, ...lit(on), width: 34, height: 30, padding: 0, fontSize: 14, background: on ? 'rgba(255,140,60,0.55)' : 'rgba(12,9,8,0.72)' })
-  return <div style={{ position: 'absolute', zIndex: 8, right: narrow ? 88 : 158, top: narrow ? 72 : 80, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+  return <div style={{ position: 'absolute', zIndex: 8, right: narrow ? 88 : 208, top: narrow ? 72 : 80, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
     <div style={{ width: 50, height: 50, perspective: 220, margin: 12 }}><div ref={cube} style={{ width: 50, height: 50, position: 'relative', transformStyle: 'preserve-3d' }}>{FACES.map((f) => <button key={f.t} title={`Vue : ${f.t.toLowerCase()}`} onClick={() => look(f.az, f.po)} style={{ position: 'absolute', inset: 0, width: 50, height: 50, transform: `${f.css} translateZ(25px)`, backfaceVisibility: 'hidden', background: f.bg, border: '1px solid rgba(0,0,0,0.35)', borderRadius: 5, color: '#0c0c12', fontSize: 10.5, fontWeight: 700, padding: 0, cursor: 'pointer', fontFamily: 'inherit', justifyContent: 'center' }}>{f.t}</button>)}</div></div>
     <div style={{ display: 'grid', gridTemplateColumns: '34px 34px', gap: 4 }}>
       <button style={b(false)} title="Tout voir (F)" onClick={fit}>⛶</button>
@@ -124,7 +151,7 @@ type Page = 'trait' | 'motif' | 'profil' | 'filtre' | 'pression'
 /** Réglages de l'outil en main : trait, motif, profil, filtre, pression. */
 function BrushSettings({ tool, q, d, put, putAll, image, onAlpha }: { tool: Tool; q: ToolSet; d: ToolSet; put: (v: Partial<ToolSet>) => void; putAll: (v: Partial<ToolSet>) => void; image: Alpha | null; onAlpha: (f: File) => void }) {
   const [page, setPage] = useState<Page>('trait')
-  const grab = tool === 'deplacer' || tool === 'elastique', drags = grab || tool === 'etirer' || tool === 'pousser', tex = TEX_TOOLS.includes(tool), paint = ['masque', 'peindre', 'estomper'].includes(tool), at = (v: Partial<ToolSet['at']>) => put({ at: { ...q.at, ...v } })
+  const grab = tool === 'deplacer' || tool === 'elastique', drags = grab || tool === 'etirer' || tool === 'pousser', tex = TEX_TOOLS.includes(tool), paint = ['masque', 'peindre', 'estomper', 'cacher', 'groupe', 'gommer'].includes(tool), at = (v: Partial<ToolSet['at']>) => put({ at: { ...q.at, ...v } })
   const pages = ([['trait', '〰 Trait', 'Rayon, espacement, stabilisation'], ['motif', '▦ Motif', 'Motif imprimé par la brosse'], ['profil', '⌓ Profil', 'Du centre au bord'], ['filtre', '⛛ Filtre', 'Ce que la brosse a le droit de toucher'], ['pression', '✒ Stylet', 'Effet de la pression']] as const).filter(([k]) => (tex ? k === 'trait' || k === 'pression' : grab ? k !== 'motif' : true))
   const cur = pages.some(([k]) => k === page) ? page : 'trait'
   return <>
@@ -160,9 +187,10 @@ function BrushSettings({ tool, q, d, put, putAll, image, onAlpha }: { tool: Tool
       {!grab && tool !== 'lisser' && tool !== 'estomper' && tool !== 'couche' && tool !== 'tampon' && !drags && <Check l="Accumuler dans un même trait" v={!q.flat} on={(v) => put({ flat: !v })} title="Coché : repasser ajoute encore. Décoché : le trait garde une épaisseur, ou une opacité, constante" />}
       <Check l="Faces visibles seulement" v={q.front} on={(front) => put({ front })} title="Ne modifie que les sommets tournés vers toi : l’arrière d’une paroi mince reste intact" />
       <Check l="Surface reliée seulement" v={q.linked} on={(linked) => put({ linked })} title="Ne touche pas un doigt voisin ou l’autre lèvre" />
+      <Check l="Rester dans le groupe touché" v={q.stay} on={(stay) => put({ stay })} title="Le geste ne sort pas du groupe de faces où il a commencé" />
       {!paint && tool !== 'elastique' && <Check l="Autoriser la topologie dynamique" v={q.dyn} on={(dyn) => put({ dyn })} title="Sans effet tant que « Affiner là où je sculpte » est éteint" />}
       {tool !== 'masque' && <Check l="Respecter le masque" v={q.mask} on={(mask) => put({ mask })} title="Décoché : l’outil travaille aussi la zone protégée" />}
-      <button onClick={() => putAll({ front: q.front, linked: q.linked, dyn: q.dyn, mask: q.mask })} style={{ ...btn, width: '100%', marginBottom: 10 }}>⇉ Ce filtre pour tous les outils</button>
+      <button onClick={() => putAll({ front: q.front, linked: q.linked, dyn: q.dyn, mask: q.mask, stay: q.stay })} style={{ ...btn, width: '100%', marginBottom: 10 }}>⇉ Ce filtre pour tous les outils</button>
       {!grab && !paint && <>
         {tool !== 'lisser' && <Row l="Lissage automatique" v={q.auto} min={0} max={1} def={0} on={(auto) => put({ auto })} title="Adoucit après chaque touche" />}
         <Row l="Lecture de l’orientation" v={q.normR} min={0.05} max={1} def={0.6} on={(normR) => put({ normR })} title="Part du rayon où la brosse lit dans quel sens est la surface. Petit : elle épouse les détails" />
@@ -177,7 +205,50 @@ function BrushSettings({ tool, q, d, put, putAll, image, onAlpha }: { tool: Tool
   </>
 }
 
-export function ClayPanel(p: { tool: Tool; q: ToolSet; d: ToolSet; put: (v: Partial<ToolSet>) => void; putAll: (v: Partial<ToolSet>) => void; reinit: () => void; image: Alpha | null; o: Opts; set: (q: Partial<Opts>) => void; run: Run; info: Info; busy: number | null; voxel: (op: VoxelOp) => void; onAlpha: (f: File) => void; matiere: ReactNode; texture: ReactNode; store: { list: string[]; save: (name: string) => void; open: (name: string) => void; drop: (name: string) => void }; reset: () => void }) {
+/** Teinte d'un groupe : la même formule que dans l'affichage. */
+const hue = (g: number) => `rgb(${[0, 0.33, 0.67].map((o) => Math.round(255 * Math.sqrt(0.5 + 0.45 * Math.cos(6.2832 * (g * 0.381966 + o))))).join()})`
+const AX = ['X', 'Y', 'Z'] as const, three: CSSProperties = { ...two, gridTemplateColumns: '1fr 1fr 1fr' }
+/** Rotation, cotes et rangement au chiffre près. Les réglettes agissent en direct, en une seule étape d'annulation. */
+function Numbers({ o, set, run, info }: { o: Opts; set: (q: Partial<Opts>) => void; run: Run; info: Info }) {
+  const zero = { r: [0, 0, 0], s: 100 }, [v, setV] = useState(zero), [link, setLink] = useState(true), unit = o.mm || 1, size = info.box.max.map((m, i) => (m - info.box.min[i]) * unit)
+  useEffect(() => { if (info.living !== 'chiffres') setV({ r: [0, 0, 0], s: 100 }) }, [info.living])
+  const centre = (c: Clay) => { const b = c.bounds(), m = b.min.map((q, i) => (q + b.max[i]) / 2); return o.pivot === 'origine' ? [0, 0, 0] : o.pivot === 'base' ? [m[0], b.min[1], m[2]] : m }
+  const go = (n: typeof zero) => { setV(n); run((c) => { if (c.living === 'chiffres') { c.undo(); c.future.pop() } const m = around(centre(c), n.r, [n.s / 100, n.s / 100, n.s / 100]); c.live('chiffres', () => c.transform(m)) }) }
+  const side = (i: number, w: number) => { if (!(w > 0) || !size[i]) return; const k = Math.max(0.01, Math.min(100, w / size[i])); if (Math.abs(k - 1) < 1e-4) return; run((c) => c.transform(around(centre(c), [0, 0, 0], AX.map((_, j) => (link || i === j ? k : 1))))) }
+  return <>
+    <Box t="Autour de"><Pick v={o.pivot} all={[['centre', 'Centre', 'Le milieu de la partie libre'], ['base', 'Base', 'Le dessous de l’objet'], ['origine', 'Origine', 'Le centre de la scène']]} on={(pivot) => set({ pivot })} /></Box>
+    <Box t="Rotation">{AX.map((a, i) => <Row key={a} l={`Axe ${a}`} v={v.r[i]} min={-180} max={180} step={1} def={0} show={`${v.r[i]}°`} on={(x) => go({ ...v, r: v.r.map((q, j) => (j === i ? x : q)) })} />)}
+      <div style={three}>{AX.map((a, i) => <button key={a} style={btn} onClick={() => run((c) => c.transform(around(centre(c), AX.map((_, j) => (j === i ? 90 : 0)))))}>↻ 90° {a}</button>)}</div></Box>
+    <Box t="Échelle"><Row l="Ensemble" v={v.s} min={10} max={300} step={1} def={100} show={`${v.s} %`} on={(s) => go({ ...v, s })} />
+      <div style={three}>{AX.map((a, i) => <label key={a} style={small}>{['Largeur X', 'Hauteur Y', 'Profond. Z'][i]}<input key={size[i].toFixed(3)} type="number" min={0} step="any" defaultValue={+size[i].toFixed(o.mm ? 2 : 3)} aria-label={`Cote ${a}`} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} onBlur={(e) => { if (Math.abs(+e.target.value - +size[i].toFixed(o.mm ? 2 : 3)) > 1e-9) side(i, +e.target.value) }} style={{ ...btn, cursor: 'text', boxSizing: 'border-box' }} /></label>)}</div>
+      <Check l="Garder les proportions" v={link} on={setLink} title="Taper une cote redimensionne tout l’objet" /><p style={small}>{o.mm ? 'En millimètres.' : 'En unités de la scène. L’échelle réelle se règle avec l’outil Mesurer.'}</p></Box>
+    <Box t="Miroir"><div style={three}>{AX.map((a, i) => <button key={a} style={btn} onClick={() => run((c) => c.transform(around(centre(c), [0, 0, 0], AX.map((_, j) => (j === i ? -1 : 1)))))}>⇋ {a}</button>)}</div></Box>
+    <Box t="Aligner sur les autres objets">{AX.map((a, i) => <div key={a} style={{ display: 'grid', gridTemplateColumns: '22px 1fr 1fr 1fr', gap: 4, marginBottom: 4, alignItems: 'center', fontSize: 11, color: '#cdbfae' }}>{a}{(['min', 'mid', 'max'] as const).map((h) => <button key={h} style={{ ...btn, padding: 5 }} onClick={() => run((c) => (c.align(i as 0 | 1 | 2, h, 'autres') ? undefined : 'Il faut un autre objet visible.'))}>{{ min: ['gauche', 'bas', 'arrière'][i], mid: 'milieu', max: ['droite', 'haut', 'avant'][i] }[h]}</button>)}</div>)}
+      <div style={two}><button style={btn} onClick={() => run((c) => { for (const k of [0, 1, 2] as const) c.align(k, 'mid', 'origine') })}>⊕ Au centre</button><button style={btn} onClick={() => run((c) => { c.align(1, 'min', 'origine') })}>⤓ Base à zéro</button></div></Box>
+  </>
+}
+/** Groupes de faces : choisir, créer, isoler. */
+function Groups({ o, set, run, info, act }: { o: Opts; set: (q: Partial<Opts>) => void; run: Run; info: Info; act: (l: string, f: () => void, t?: string, off?: boolean) => ReactNode }) {
+  const g = o.group, has = info.groups.includes(g), list = [...new Set([...info.groups, g])].sort((a, b) => a - b)
+  return <><Box t="Groupe en main"><div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>{list.map((k) => <button key={k} aria-label={`Groupe ${k}`} aria-pressed={k === g} title={`Groupe ${k}`} onClick={() => set({ group: k })} style={{ width: 28, height: 28, borderRadius: 7, background: hue(k), border: k === g ? '3px solid #fff' : '1px solid rgba(0,0,0,0.4)', color: '#111', fontSize: 10, fontWeight: 700, cursor: 'pointer', padding: 0, justifyContent: 'center' }}>{k}</button>)}<button aria-label="Nouveau groupe" title="Nouveau groupe" onClick={() => { let k = 1; while (list.includes(k) && k < MAX_GROUPS) k++; set({ group: k }) }} style={{ ...btn, width: 28, height: 28, padding: 0 }}>＋</button></div>
+    <div style={two}>{act('🛡️ Masquer', () => run((c) => c.markWhere('mask', (_x, _y, _z, i) => c.piece.grp?.[i] === g, 1)), 'Protège ce groupe', !has)}{act('Masquer le reste', () => run((c) => c.markWhere('mask', (_x, _y, _z, i) => c.piece.grp?.[i] !== g, 1)), 'Ne laisse que ce groupe à sculpter', !has)}{act('🙈 Cacher', () => run((c) => c.hide('groupe', g)), '', !has)}{act('Voir lui seul', () => run((c) => c.hide('autres', g)), 'Cache tout le reste', !has)}{act('👁 Tout montrer', () => run((c) => c.hide('montrer')), '', !info.hidden)}{act('✂️ Détacher', () => run((c) => (c.detach((i) => c.piece.grp?.[i] === g, `Groupe ${g}`) ? 'Le groupe est un objet à part, rebouché.' : 'Impossible : ce groupe est vide ou couvre tout l’objet.')), 'Fait de ce groupe un objet à part, rebouché', !has)}</div></Box>
+    <Box t="Créer des groupes"><div style={two}>{act('Depuis le masque', () => run((c) => c.markWhere('grp', (_x, _y, _z, i) => c.piece.mask[i] > 0.5, g)), 'Met la partie masquée dans le groupe en main')}{act('Par morceaux', () => run((c) => `${c.group('morceaux')} morceaux séparés.`), 'Un groupe par morceau non relié')}{act('Par direction', () => run((c) => `${c.group('directions')} groupes : gauche, droite, haut, bas, avant, arrière.`), 'Six groupes selon l’orientation des faces')}{act('Tout effacer', () => run((c) => { c.group('effacer') }), '', !info.groups.length)}</div>
+    <Check l="Voir les couleurs avec tous les outils" v={o.groups} on={(groups) => set({ groups })} title="Sinon elles ne se montrent qu’ici" /><p style={small}>Remailler, couper et fusionner effacent les groupes ; subdiviser et peindre les gardent.</p></Box></>
+}
+/** Courber, vriller, effiler, étirer. */
+function Bender({ run, info }: { run: Run; info: Info }) {
+  const [v, setV] = useState<Bend>(NO_BEND)
+  useEffect(() => { if (info.living !== 'courber') setV((q) => ({ ...NO_BEND, axis: q.axis, turn: q.turn })) }, [info.living])
+  const go = (q: Partial<Bend>) => { const n = { ...v, ...q }; setV(n); if (info.living !== 'courber' && !n.bend && !n.twist && !n.taper && !n.stretch) return; run((c) => { if (c.living === 'courber') { c.undo(); c.future.pop() } const b = c.bounds(); c.live('courber', () => c.warp(bender(b, n))) }) }
+  return <Box t="Déformer">
+    <Pick v={String(v.axis)} all={[['0', 'Le long de X', 'Largeur'], ['1', 'de Y', 'Hauteur'], ['2', 'de Z', 'Profondeur']]} on={(a) => go({ axis: +a as 0 | 1 | 2 })} />
+    <Row l="Courber" v={v.bend} min={-360} max={360} step={1} def={0} show={`${v.bend}°`} on={(bend) => go({ bend })} /><Check l="Dans l’autre plan" v={v.turn} on={(turn) => go({ turn })} title="Courbe vers l’autre côté de l’axe" />
+    <Row l="Vriller" v={v.twist} min={-360} max={360} step={1} def={0} show={`${v.twist}°`} on={(twist) => go({ twist })} /><Row l="Effiler" v={v.taper} min={-1} max={1} def={0} on={(taper) => go({ taper })} /><Row l="Étirer" v={v.stretch} min={-0.8} max={2} def={0} show={`${Math.round(v.stretch * 100)} %`} on={(stretch) => go({ stretch })} title="Garde le volume" />
+    <p style={small}>Les réglettes agissent ensemble, en une seule étape d’annulation. Un maillage grossier se courbe en facettes : subdivise d’abord.</p>
+  </Box>
+}
+
+export function ClayPanel(p: { validate: () => void; tool: Tool; q: ToolSet; d: ToolSet; put: (v: Partial<ToolSet>) => void; putAll: (v: Partial<ToolSet>) => void; reinit: () => void; image: Alpha | null; o: Opts; set: (q: Partial<Opts>) => void; run: Run; info: Info; busy: number | null; voxel: (op: VoxelOp) => void; onAlpha: (f: File) => void; matiere: ReactNode; texture: ReactNode; store: { list: string[]; save: (name: string) => void; open: (name: string) => void; drop: (name: string) => void }; reset: () => void }) {
   const { tool, q, d, put, o, set, run, info } = p, [tab, setTab] = useState<Tab>('outil'), [name, setName] = useState('')
   const t = TOOLS.find((x) => x.kind === tool)!, sliding = useRef(false)
   useEffect(() => { const up = () => { sliding.current = false }; window.addEventListener('pointerup', up); window.addEventListener('keyup', up); return () => { window.removeEventListener('pointerup', up); window.removeEventListener('keyup', up) } }, [])
@@ -200,9 +271,23 @@ export function ClayPanel(p: { tool: Tool; q: ToolSet; d: ToolSet; put: (v: Part
         <label style={small}>Épaisseur de l’extrait : {o.thick.toFixed(2)}<input type="range" min={0.02} max={0.4} step={0.01} value={o.thick} onChange={(e) => set({ thick: +e.target.value })} style={range} /></label>
         {act('🧥 Extraire en nouvel objet', () => run((c) => (c.extract(o.thick) ? 'La partie masquée est devenue un objet : vêtement, coque, casque.' : 'Peins d’abord un masque.')), 'La partie masquée devient une coque fermée, posée sur la surface')}
       </Box>}
-      {LASSOS.includes(tool) && <Box t="Forme du tracé"><div style={{ ...two, gridTemplateColumns: '1fr 1fr 1fr' }}>{([['libre', '➰ Libre'], ['rect', '▭ Cadre'], ['ligne', '╱ Ligne']] as const).map(([k, l]) => <button key={k} style={{ ...btn, ...lit(o.cutShape === k) }} aria-pressed={o.cutShape === k} onClick={() => set({ cutShape: k })}>{l}</button>)}</div>{o.cutShape === 'ligne' && <p style={small}>Prend tout ce qui est du côté hachuré.</p>}</Box>}
-      {tool === 'gizmo' && <Box t="Poignées"><div style={{ ...two, gridTemplateColumns: '1fr 1fr 1fr' }}>{([['translate', '✥ Bouger'], ['rotate', '🔄 Tourner'], ['scale', '⤢ Taille']] as const).map(([k, l]) => <button key={k} style={{ ...btn, ...lit(o.gizmo === k) }} aria-pressed={o.gizmo === k} onClick={() => set({ gizmo: k })}>{l}</button>)}</div></Box>}
-      {!LASSOS.includes(tool) && tool !== 'gizmo' && <Box t="Réglages de cet outil">
+      {['cacher', 'groupe'].includes(tool) && <Pick v={o.zone ? 'zone' : 'brosse'} all={[['brosse', '🖌 À la brosse', 'Brosse la surface'], ['zone', '➰ En entourant', 'Entoure une zone à l’écran, devant comme derrière']]} on={(k) => set({ zone: k === 'zone' })} />}
+      {isLasso(tool, o) && <Box t="Forme du tracé"><div style={three}>{([['libre', '➰ Libre'], ['rect', '▭ Cadre'], ['ligne', '╱ Ligne']] as const).map(([k, l]) => <button key={k} style={{ ...btn, ...lit(o.cutShape === k) }} aria-pressed={o.cutShape === k} onClick={() => set({ cutShape: k })}>{l}</button>)}</div>{o.cutShape === 'ligne' && <p style={small}>Prend tout ce qui est du côté hachuré.</p>}</Box>}
+      {tool === 'cacher' && <Box t="Caché"><div style={two}>{act('👁 Tout montrer', () => run((c) => c.hide('montrer')), '', !info.hidden)}{act('⇄ Inverser', () => run((c) => c.hide('inverser')), 'Montre ce qui est caché, cache le reste', !info.hidden)}{act('🛡️ Cacher le masqué', () => run((c) => c.hide('masque')))}{act('Cacher le reste', () => run((c) => c.hide('libre')), 'Ne garde à l’écran que la partie masquée')}</div>
+        {act('✂️ Détacher en objet', () => run((c) => { const h = c.piece.hid; return h && c.detach((i) => !!h[i], `${c.piece.name} détaché`) ? 'La partie cachée est un objet à part, rebouché.' : 'Rien de caché.' }), 'La partie cachée devient un objet à part ; les deux sont rebouchés', !info.hidden)}
+        <p style={small}>{info.hidden ? `${n(info.hidden)} sommets cachés.` : 'Rien n’est caché.'} Remailler, couper et fusionner montrent tout de nouveau. L’export contient aussi ce qui est caché.</p></Box>}
+      {tool === 'groupe' && <Groups o={o} set={set} run={run} info={info} act={act} />}
+      {GIZMOS[tool] && <Numbers o={o} set={set} run={run} info={info} />}
+      {tool === 'deformer' && <Bender run={run} info={info} />}
+      {tool === 'treillis' && <Box t="Cage"><Pick v={String(o.craft.cage)} all={[['2', '2³', 'Les huit coins'], ['3', '3³', ''], ['4', '4³', ''], ['5', '5³', 'Le plus fin']]} on={(c) => set({ craft: { ...o.craft, cage: +c } })} /></Box>}
+      {tool === 'tube' && <Box t="Tube"><Row l="Taille" v={q.size} min={3} max={120} step={1} def={14} show={`${q.size} px`} on={(size) => put({ size })} /><Row l="Effiler" v={o.craft.taper} min={0} max={1} def={0} on={(taper) => set({ craft: { ...o.craft, taper } })} title="Le bout s’amincit : corne, queue, branche de lunettes" /></Box>}
+      {tool === 'tour' && <Box t="Pièce tournée"><Row l="Épaisseur de paroi" v={o.craft.wall} min={0} max={0.3} step={0.01} def={0} show={o.craft.wall ? o.craft.wall.toFixed(2) : 'pleine'} on={(wall) => set({ craft: { ...o.craft, wall } })} title="Au-dessus de zéro : un récipient ouvert en haut" /></Box>}
+      {tool === 'inserer' && <Box t="Forme"><div style={two}>{SHAPES.map((x) => <button key={x.kind} style={{ ...btn, ...lit(o.craft.shape === x.kind) }} aria-pressed={o.craft.shape === x.kind} onClick={() => set({ craft: { ...o.craft, shape: x.kind } })}>{x.label}</button>)}</div><p style={small}>Pour fondre l’insertion dans l’objet : onglet Objets, Unir.</p></Box>}
+      {['treillis', 'tube', 'tour', 'inserer'].includes(tool) && <Box t="Forme en cours">{act('✓ Valider', p.validate, 'Range les points ; tu peux en commencer une autre', !['treillis', 'tube', 'tour', 'inserer'].includes(info.living))}</Box>}
+      {tool === 'mesurer' && <Box t="Mesure"><p style={{ ...small, color: '#ece2d8', fontSize: 13 }}>{info.dist ? (o.mm ? `${(info.dist * o.mm).toFixed(2)} mm` : `${info.dist.toFixed(3)} unité`) : 'Glisse sur l’objet.'}</p>
+        <label style={{ ...small, display: 'block' }}>Distance réelle, en millimètres<input key={`${info.dist}|${o.mm}`} type="number" min={0} step="any" disabled={!info.dist} defaultValue={o.mm && info.dist ? +(info.dist * o.mm).toFixed(2) : ''} aria-label="Distance réelle en millimètres" onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }} onBlur={(e) => { const v = +e.target.value; if (v > 0 && info.dist && Math.abs(v - info.dist * o.mm) > 0.006) set({ mm: v / info.dist }) }} style={{ ...btn, cursor: 'text', boxSizing: 'border-box' }} /></label>
+        <p style={small}>{o.mm ? `Échelle : 1 unité = ${o.mm.toFixed(2)} mm. Le fichier .stl sort à cette taille.` : 'Pas encore d’échelle réelle. Un STL importé donne la sienne tout seul.'}</p></Box>}
+      {!isLasso(tool, o) && !IDLE.includes(tool) && !['treillis', 'tube', 'tour', 'inserer', 'mesurer'].includes(tool) && <Box t="Réglages de cet outil">
         <BrushSettings tool={tool} q={q} d={d} put={put} putAll={p.putAll} image={p.image} onAlpha={p.onAlpha} />
         <Check l="Même taille pour tous les outils" v={o.share} on={(share) => set({ share })} title="Sinon chaque outil garde sa taille" />
         {act('↺ Réglages d’origine de l’outil', p.reinit)}
@@ -232,7 +317,7 @@ export function ClayPanel(p: { tool: Tool; q: ToolSet; d: ToolSet; put: (v: Part
     </>}
 
     {tab === 'scene' && <>
-      <Box t="Ajouter"><div style={two}>{SHAPES.map((s) => <button key={s.kind} style={btn} onClick={() => run((c) => { c.add(shape(s.kind), s.label.slice(s.label.indexOf(' ') + 1)); return 'Objet ajouté au centre : place-le avec l’outil Placer.' })}>{s.label}</button>)}</div></Box>
+      <Box t="Ajouter"><div style={two}>{SHAPES.map((s) => <button key={s.kind} style={btn} onClick={() => run((c) => { c.add(shape(s.kind), s.label.slice(s.label.indexOf(' ') + 1)); return 'Objet ajouté au centre : place-le avec Bouger, Tourner et Échelle.' })}>{s.label}</button>)}</div></Box>
       <Box t={`Objets (${info.pieces.length})`}>{info.pieces.map((q) => <div key={q.id} style={{ display: 'flex', gap: 4, marginBottom: 4 }}>
         <button style={{ ...btn, ...lit(q.id === info.cur), textAlign: 'left', justifyContent: 'flex-start', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: q.on ? 1 : 0.5 }} title="Rendre actif (double-clic : renommer)" onClick={() => run((c) => c.select(q.id))} onDoubleClick={() => { const v = window.prompt('Nom de l’objet', q.name)?.trim(); if (v) run((c) => c.set(q.id, { name: v.slice(0, 40) })) }}>{q.name} · {n(q.verts)}</button>
         <button style={{ ...btn, width: 32 }} aria-label={q.on ? 'Cacher' : 'Montrer'} title={q.on ? 'Cacher' : 'Montrer'} onClick={() => run((c) => c.set(q.id, { on: !q.on }))}>{q.on ? '👁' : '🚫'}</button>

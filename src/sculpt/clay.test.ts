@@ -55,7 +55,7 @@ describe('brosses', () => {
     }
   })
   it('le masque protège', () => {
-    const c = clay(); c.maskWhere((x) => x > 0, 1); const p = c.piece.pos.slice(); stroke(c, 'brosse')
+    const c = clay(); c.markWhere('mask', (x) => x > 0, 1); const p = c.piece.pos.slice(); stroke(c, 'brosse')
     let kept = true, moved = false; for (let i = 0; i < p.length; i += 3) { const d = Math.abs(c.piece.pos[i + 2] - p[i + 2]); if (p[i] > 0 && d > 0) kept = false; if (p[i] < 0 && d > 1e-3) moved = true }
     expect(kept && moved).toBe(true)
   })
@@ -91,7 +91,7 @@ describe('historique, objets, calques', () => {
     c.setLayer(id, { on: true }); c.subdivide(); c.dropLayer(id, false); expect(maxR(c.piece.pos)).toBeLessThanOrEqual(maxR(base) + 1e-4)
   })
   it('extraire la partie masquée donne une coque fermée', () => {
-    const c = clay(); c.maskWhere((_x, y) => y > 0.5, 1); expect(c.extract(0.1)).toBe(true); expect(c.pieces).toHaveLength(2)
+    const c = clay(); c.markWhere('mask', (_x, y) => y > 0.5, 1); expect(c.extract(0.1)).toBe(true); expect(c.pieces).toHaveLength(2)
     expect(census(c.piece)).toEqual({ boundary: 0, nonManifold: 0 }); expect(vol(c.piece)).toBeGreaterThan(0)
   })
   it('une transformation en miroir garde les faces vers le dehors', () => { const c = clay(); c.transform(new THREE.Matrix4().makeScale(-1, 1, 1).elements); expect(vol(c.piece)).toBeGreaterThan(0) })
@@ -100,7 +100,7 @@ describe('historique, objets, calques', () => {
 describe('topologie', () => {
   it('subdiviser et affiner laissent un maillage fermé', () => {
     const c = clay(ball(1, 6)); const v = c.V; c.subdivide(); expect(c.V).toBe(v * 4 - 6); expect(census(c.piece)).toEqual({ boundary: 0, nonManifold: 0 })
-    c.maskWhere((x) => x > 0, 1); expect(c.refineMask()).toBeGreaterThan(0); expect(census(c.piece)).toEqual({ boundary: 0, nonManifold: 0 })
+    c.markWhere('mask', (x) => x > 0, 1); expect(c.refineMask()).toBeGreaterThan(0); expect(census(c.piece)).toEqual({ boundary: 0, nonManifold: 0 })
     c.edit(); expect(c.refine(0.08, null)).toBeGreaterThan(0); expect(census(c.piece)).toEqual({ boundary: 0, nonManifold: 0 }); expect(vol(c.piece)).toBeGreaterThan(3.8)
   })
   const B = 4.18879

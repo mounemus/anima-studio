@@ -208,7 +208,7 @@ export function SculptStudio() {
   const [orgSourceName, setOrgSourceName] = useState('')
   const [orgSourceVer, setOrgSourceVer] = useState(0)     // change ⇒ régénère
   // Objet importé qui remplace la pâte : il se sculpte et se réplique (Métamorphoser).
-  const clayImportRef = useRef<{ mesh: MeshIn; name: string } | null>(null)
+  const clayImportRef = useRef<{ mesh: MeshIn; name: string; mm: number } | null>(null)
   const [clayName, setClayName] = useState('')           // '' = la boule de pâte
 
   const doSaveProject = () => {
@@ -245,9 +245,9 @@ export function SculptStudio() {
       if (mode !== 'organic') {
         await new Promise((r) => setTimeout(r, 30))                       // laisse le message s'afficher avant la lecture
         const g = await loadGeometry(f, true), full = (g.getIndex()?.count ?? g.getAttribute('position').count) / 3
-        let mesh = toMesh(g); g.dispose()
+        const mm = Number(g.userData.mm) || 0; let mesh = toMesh(g); g.dispose()
         if (full > IMPORT_MAX) { const m = decimate({ positions: mesh.pos, colors: null, indices: mesh.idx }, IMPORT_MAX * 0.9); mesh = { pos: m.positions, idx: m.indices } }
-        clayImportRef.current = { mesh, name: `${f.name} · ${(mesh.idx.length / 3).toLocaleString('fr-FR')} tri${full > IMPORT_MAX ? ` (allégé, ${Math.round(full).toLocaleString('fr-FR')} dans le fichier)` : ''}` }
+        clayImportRef.current = { mesh, mm, name: `${f.name} · ${(mesh.idx.length / 3).toLocaleString('fr-FR')} tri${full > IMPORT_MAX ? ` (allégé, ${Math.round(full).toLocaleString('fr-FR')} dans le fichier)` : ''}` }
         return
       }
       const { data, name, tris } = await importFile(f)
@@ -319,7 +319,8 @@ export function SculptStudio() {
   const [sets, setSets] = useState<Sets>(loadSets)        // chaque outil garde ses réglages
   useEffect(() => { const t = setTimeout(() => saveSets(sets), 400); return () => clearTimeout(t) }, [sets])
   const putSet = (v: Partial<ToolSet>, t: Tool = tool) => setSets((all) => { const out = { ...all, [t]: { ...all[t], ...v } }; if (v.size !== undefined && optsRef.current.share) for (const x of TOOLS) out[x.kind] = { ...out[x.kind], size: v.size }; return out })
-  const [opts, setOptsState] = useState<Opts>(OPTS)
+  const [opts, setOptsState] = useState<Opts>(() => { let mm = 0; try { mm = Number(localStorage.getItem('digiart:sculpt:mm')) || 0 } catch { /* stockage indisponible */ } return { ...OPTS, mm } })
+  useEffect(() => { try { localStorage.setItem('digiart:sculpt:mm', String(opts.mm)) } catch { /* stockage indisponible */ } }, [opts.mm])
   const setOpts = (q: Partial<Opts>) => setOptsState((o) => ({ ...o, ...q }))
   const optsRef = useRef(opts); optsRef.current = opts
   const [clayInfo, setClayInfo] = useState<Info>(NO_INFO)
@@ -723,6 +724,7 @@ export function SculptStudio() {
       if (!merged) { setStatus('Export impossible.'); return }
       // Pièce générée : le fichier sort en millimètres, à la taille à façonner (retrait compensé).
       if (fmt === 'stl' && p.mode === 'organic') { const k = fabRef.current.scale; merged.scale(k, k, k) }
+      else if (fmt === 'stl' && p.mode === 'sculpt' && p.opts.mm) merged.scale(p.opts.mm, p.opts.mm, p.opts.mm)
       if (fmt === 'stl') { const stl = new STLExporter().parse(new THREE.Mesh(merged, new THREE.MeshStandardMaterial()), { binary: true }) as unknown as DataView; downloadBlob(new Blob([stl.buffer as ArrayBuffer], { type: 'model/stl' }), `sculpt-${Date.now()}.stl`); merged.dispose(); setStatus('Export STL.') }
       else { const g = new THREE.Group(); const glazed = p.mode !== 'morph' && !!merged.getAttribute('color'); g.add(new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: new THREE.Color(glazed ? '#ffffff' : p.colorA), vertexColors: glazed, roughness: 0.8, side: THREE.DoubleSide }))); new GLTFExporter().parse(g, (res) => { downloadBlob(new Blob([res as ArrayBuffer], { type: 'model/gltf-binary' }), `sculpt-${Date.now()}.glb`); merged!.dispose() }, () => setStatus('Échec GLB.'), { binary: true }); setStatus('Export GLB.') }
     }
@@ -750,7 +752,7 @@ export function SculptStudio() {
       const p = paramsRef.current
       const nowT = performance.now(), dt = clamp(0.001, 0.05, (nowT - lastT) / 1000); lastT = nowT
       if (exportRef.current) { doExport(exportRef.current); exportRef.current = null }
-      if (resetRef.current) { resetRef.current = false; stage.run((c) => { c.only(stage.ball(), 'Boule'); lastSig = ''; setClayName(''); return 'Boule de pâte neuve (Annuler rend la sculpture).' }) }
+      if (resetRef.current) { resetRef.current = false; stage.run((c) => { c.only(stage.ball(), 'Boule'); setOpts({ mm: 0 }); lastSig = ''; setClayName(''); return 'Boule de pâte neuve (Annuler rend la sculpture).' }) }
       { const m = MATERIALS.find((x) => x.kind === p.material)!; clayMat.metalness = m.metal; clayMat.roughness = m.rough; clayMat.color.set(p.colorA); clayMat.envMapIntensity = m.metal > 0.2 ? 1.1 : 0.3 }
       // Reinforced texture : stronger bump (fine shading) + real geometry displacement
       // (silhouette relief), both driven by the depth slider. displacementBias centres the
@@ -802,11 +804,13 @@ export function SculptStudio() {
       }
       // Objet importé : il devient la pâte, donc la forme que Métamorphoser réplique.
       if (clayImportRef.current) {
-        const { mesh: m, name } = clayImportRef.current
+        const { mesh: m, name, mm } = clayImportRef.current
         clayImportRef.current = null
         try {
           // Une sculpture déjà commencée reste là, cachée : au même endroit, elle masquerait l'objet qui arrive.
           const joins = p.mode === 'sculpt' && !stage.blank()
+          // Deux fichiers dans la même scène gardent leurs tailles l'un par rapport à l'autre.
+          if (joins && p.opts.mm && mm) { const k = mm / p.opts.mm; if (k > 0.02 && k < 50) for (let i = 0; i < m.pos.length; i++) m.pos[i] *= k } else setOpts({ mm })
           if (joins) stage.clay.add(m, name.split(' · ')[0].slice(0, 40), true); else swapClay(m, name.split(' · ')[0])
           viewRef.current?.fit(); setClayName(name)
           setStatus(`${name} importé — ${p.mode === 'morph' ? 'répliqué et déformé par la métamorphose' : 'il se sculpte comme la pâte'}.${joins ? ' Tes autres objets sont cachés : onglet Objets pour les revoir.' : ''}`)
@@ -1002,7 +1006,7 @@ export function SculptStudio() {
           <div style={{ padding: '6px 16px 16px', overflowY: 'auto', minHeight: 0, flex: 1 }}>
           {mode === 'sculpt' && <>
             <p style={{ ...hint, marginTop: 0 }}>🖱️ Glisse sur la matière pour sculpter, dans le vide pour tourner. ☝️ Devant la caméra : pince pouce + index pour toucher la pâte.</p>
-            <ClayPanel tool={tool} q={setOf(sets, tool)} d={origin(tool)} put={(v) => putSet(v)} putAll={(v) => { setSets((all) => { const out = { ...all }; for (const x of TOOLS) out[x.kind] = { ...out[x.kind], ...v }; return out }); setStatus('Filtre appliqué à tous les outils.') }} reinit={() => setSets((all) => { const out = { ...all }; delete out[tool]; return out })} image={alphaImg} o={opts} set={setOpts} run={runClay} info={clayInfo} busy={voxBusy} voxel={(op) => stageRef.current?.voxel(op)} onAlpha={onAlpha} matiere={matiere} store={store} reset={() => { resetRef.current = true }} texture={<>
+            <ClayPanel validate={() => stageRef.current?.validate()} tool={tool} q={setOf(sets, tool)} d={origin(tool)} put={(v) => putSet(v)} putAll={(v) => { setSets((all) => { const out = { ...all }; for (const x of TOOLS) out[x.kind] = { ...out[x.kind], ...v }; return out }); setStatus('Filtre appliqué à tous les outils.') }} reinit={() => setSets((all) => { const out = { ...all }; delete out[tool]; return out })} image={alphaImg} o={opts} set={setOpts} run={runClay} info={clayInfo} busy={voxBusy} voxel={(op) => stageRef.current?.voxel(op)} onAlpha={onAlpha} matiere={matiere} store={store} reset={() => { resetRef.current = true }} texture={<>
           <Field label="Finition globale (tout d'un coup)"><select value={surfPattern} onChange={(e) => setSurfPattern(e.target.value as SurfPattern)} style={selStyle}>{SURF_PATTERNS.map((s) => <option key={s.kind} value={s.kind}>{s.label}</option>)}</select></Field>
           <Field label={`Échelle du motif — ${Math.round(texScale * 100)}%`}><input type="range" min={0.1} max={1} step={0.05} value={texScale} onChange={(e) => setTexScale(+e.target.value)} style={rngStyle} /></Field>
           <Field label={`Profondeur du relief — ${Math.round(texDepth * 100)}%`}><input type="range" min={0} max={1} step={0.05} value={texDepth} onChange={(e) => setTexDepth(+e.target.value)} style={rngStyle} /></Field>

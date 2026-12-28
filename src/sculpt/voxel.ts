@@ -13,7 +13,7 @@ import type { MeshIn } from './clay'
 
 export type VoxelOp = 'remailler' | 'unir' | 'soustraire' | 'croiser' | 'couper' | 'symetriser'
 /** Coupe : contour en pixels, matrice vue × projection (colonnes), taille de l'écran. */
-export interface Cut { poly: number[]; m: number[]; w: number; h: number }
+export interface Cut { inv?: boolean; poly: number[]; m: number[]; w: number; h: number }
 export interface VoxelJob { op: VoxelOp; res: number; meshes: MeshIn[]; cut?: Cut }
 
 /** Distance signée d'un point à un polygone, négative dedans. */
@@ -85,7 +85,7 @@ export function bake(m: MeshIn, g: Grid): Baked {
 }
 
 /** Rend `null` quand il ne reste rien. */
-export function voxelize(job: VoxelJob, report: (t: number) => void = () => {}): Required<MeshIn> | null {
+export function voxelize(job: VoxelJob, report: (t: number) => void = () => {}): Required<Omit<MeshIn, 'grp'>> | null {
   const { meshes: ms, op } = job
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
   for (const m of ms) for (let i = 0; i < m.pos.length; i++) { const q = i % 3; if (m.pos[i] < lo[q]) lo[q] = m.pos[i]; if (m.pos[i] > hi[q]) hi[q] = m.pos[i] }
@@ -101,10 +101,10 @@ export function voxelize(job: VoxelJob, report: (t: number) => void = () => {}):
     if (op === 'symetriser') return baked[0].d[at(Math.abs(x), y, z)]
     if (op === 'couper' && cut) {
       const d = baked[0].d[k]; if (d >= h * 1.7) return d
-      const X = x + c[0], Y = y + c[1], Z = z + c[2], m = cut.m, w = m[3] * X + m[7] * Y + m[11] * Z + m[15]; if (w <= 0) return d
+      const X = x + c[0], Y = y + c[1], Z = z + c[2], m = cut.m, w = m[3] * X + m[7] * Y + m[11] * Z + m[15]; if (w <= 0) return cut.inv ? 1 : d
       const sx = ((m[0] * X + m[4] * Y + m[8] * Z + m[12]) / w * 0.5 + 0.5) * cut.w, sy = (0.5 - (m[1] * X + m[5] * Y + m[9] * Z + m[13]) / w * 0.5) * cut.h
       const px = (2 * w) / (Math.hypot(m[1], m[5], m[9]) * cut.h)        // un pixel, à cette distance, dans l'unité de la scène
-      return Math.max(d, -polyDist(cut.poly, sx, sy) * px)
+      return Math.max(d, polyDist(cut.poly, sx, sy) * (cut.inv ? px : -px))
     }
     let d = baked[0].d[k]
     for (let i = 1; i < baked.length; i++) { const e = baked[i].d[k]; d = op === 'soustraire' ? Math.max(d, -e) : op === 'croiser' ? Math.max(d, e) : Math.min(d, e) }
