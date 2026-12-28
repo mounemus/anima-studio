@@ -4,7 +4,8 @@ import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
 import { meshToField, fitGeometry } from './meshField'
 import { marchingCubes } from '../morpho/marching'
-import { organicField, buildOrganic, ORG_DEFAULTS } from './organic'
+import { organicField, buildOrganic, ORG_DEFAULTS, type OrganicParams } from './organic'
+import { finishMesh } from './finish'
 
 const BOUND = 1.15
 
@@ -94,6 +95,38 @@ describe('integration : a sculpted/imported mesh goes through the organic pipeli
   it('form "mesh" with NO body falls back to a primitive instead of crashing', () => {
     const g = buildOrganic({ ...ORG_DEFAULTS, form: 'mesh', res: 36 }, undefined, null)
     expect(g.getAttribute('position').count).toBeGreaterThan(0)
+  })
+})
+
+describe('objet creux à paroi mince', () => {
+  // Une paroi d'une case de grille, dont la face extérieure ondule : elle s'amincit puis se croise.
+  const vase = () => {
+    const pos: number[] = [], idx: number[] = [], C = 120, R = 90, at = (s: number, j: number, i: number) => (s * (R + 1) + j) * C + (i % C)
+    for (let s = 0; s < 2; s++) for (let j = 0; j <= R; j++) for (let i = 0; i < C; i++) { const a = (i / C) * 2 * Math.PI, y = (s ? 0.03 : 0) + (j / R) * (2 - (s ? 0.03 : 0)), r = (s ? 0.42 : 0.45 + 0.035 * Math.sin(9 * y) * Math.cos(4 * a)) * (1 + 0.2 * Math.sin(3 * y)); pos.push(r * Math.cos(a), y, r * Math.sin(a)) }
+    for (let s = 0; s < 2; s++) for (let j = 0; j < R; j++) for (let i = 0; i < C; i++) { const q = [at(s, j, i), at(s, j + 1, i), at(s, j + 1, i + 1), at(s, j, i + 1)]; if (s) q.reverse(); idx.push(q[0], q[1], q[2], q[0], q[2], q[3]) }
+    for (let i = 0; i < C; i++) { const a = at(0, R, i), b = at(0, R, i + 1), c = at(1, R, i), d = at(1, R, i + 1); idx.push(a, c, b, b, c, d) }
+    for (let s = 0; s < 2; s++) { const m = pos.length / 3; pos.push(0, s ? 0.03 : 0, 0); for (let i = 0; i < C; i++) { const q = [m, at(s, 0, i), at(s, 0, i + 1)]; if (s) q.reverse(); idx.push(...q) } }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); return g
+  }
+  const body = meshToField(vase(), { grid: 96 })
+  const P = (o: Partial<OrganicParams>) => ({ ...ORG_DEFAULTS, form: 'mesh', pore: 'aucun', mirror: false, res: 110, ...o }) as OrganicParams
+  const made = (o: Partial<OrganicParams>) => finishMesh(marchingCubes(organicField(P(o), body), 110, BOUND, 0, undefined, true), { smooth: 0 })
+  /** Trous traversants : 0 pour une forme pleine ou un vase. */
+  const genus = (g: THREE.BufferGeometry) => { const ix = g.getIndex()!.array, e = new Set<number>(), v = new Set<number>(); for (let i = 0; i < ix.length; i += 3) for (let j = 0; j < 3; j++) { const a = ix[i + j], b = ix[i + (j + 1) % 3]; v.add(a); e.add(Math.min(a, b) * 4e6 + Math.max(a, b)) } return 1 - (v.size - e.size + ix.length / 3) / 2 }
+  it('elle reste entière, creuse, et se sait paroi', () => {
+    const { geo, stats } = made({})
+    expect(body.wall).toBe(true); expect(stats.components).toBe(1); expect(stats.watertight).toBe(true); expect(Math.abs(genus(geo))).toBeLessThanOrEqual(2)
+    expect(body(0, 0, 0), 'le vase s\'est rempli').toBeGreaterThan(0.1)
+  }, 30000)
+  it('les effets la gardent d\'une pièce ; un relief reste dehors, un ajour la perce', () => {
+    for (const o of [{ relief: 'rosettes', reliefHeight: 0.05 }, { relief: 'cannelures', reliefHeight: 0.03, reliefSunk: true }, { relief: 'trame', reliefHeight: 0.05 }] as Partial<OrganicParams>[]) { const { geo, stats } = made(o); expect(stats.components - stats.removed, o.relief).toBe(1); expect(Math.abs(genus(geo)), o.relief).toBeLessThanOrEqual(4) }
+    for (const pore of ['alveoles', 'cellules', 'boucles'] as const) { const { geo, stats } = made({ pore, blend: 0.09, noiseAmp: 0.035, noiseFreq: 3 }); expect(stats.components - stats.removed, pore).toBe(1); expect(genus(geo), pore).toBeGreaterThan(20) }
+    expect(body.hollow!(0, 0, 0)).toBe(1); expect(body.hollow!(0.8, 0, 0)).toBe(0)
+  }, 60000)
+  it('deux objets qui se croisent se réunissent', () => {
+    const a = new THREE.IcosahedronGeometry(1, 4).toNonIndexed(), b = a.clone().translate(0.6, 0, 0), p = new Float32Array([...a.getAttribute('position').array, ...b.getAttribute('position').array])
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); const f = meshToField(g, { grid: 40 })
+    expect(f(0, 0, 0), 'le recouvrement est creux').toBeLessThan(0); expect(f.wall).toBe(false)
   })
 })
 

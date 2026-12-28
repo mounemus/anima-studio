@@ -22,7 +22,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js'
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
-import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, ORG_PRESETS, MATH_FORMS, isMathForm, mathIsWall, twistLabel, reliefCount, isScattered, profileRadius, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
+import { ORG_DEFAULTS, ORG_FORMS, ORG_PORES, ORG_RELIEFS, ORG_PRESETS, inMass, MATH_FORMS, isMathForm, mathIsWall, twistLabel, reliefCount, isScattered, profileRadius, type OrganicParams, type OrgForm, type OrgPore, type OrgRelief } from './organic'
 import { plasterMix, type MoldSpec, type Box } from './mold'
 import { textToOrganic, sanitiseOrganic, sanitiseLook, organicApiError, ORG_AI_HINTS, PALETTES, type OrgLook } from './organicAI'
 import { paletteColors } from './shade'
@@ -118,6 +118,14 @@ const PROFILES: { name: string; r: number[] }[] = [
 ]
 /** Masse volumique (g/cm³) pour estimer un poids. */
 const DENSITIES: { name: string; d: number }[] = [{ name: 'Terre crue (pâte)', d: 1.9 }, { name: 'Grès / porcelaine cuits', d: 2.3 }, { name: 'PLA', d: 1.24 }, { name: 'Résine', d: 1.15 }, { name: 'Plâtre', d: 1.1 }, { name: 'Bronze', d: 8.7 }]
+/** Un corps importé ou sculpté : assez de mailles pour ses parois, et un effet visible d'emblée s'il n'y en a aucun. */
+const dressed = (o: OrganicParams): OrganicParams => ({ ...o, ...(o.relief === 'aucun' && o.pore === 'aucun' ? { relief: 'rosettes' as const, reliefDensity: 0.4, reliefHeight: 0.05, reliefSize: 1, blend: 0.03 } : {}), form: 'mesh', res: Math.max(o.res, 128) })
+/** Allège une source : une case plus large qu'une paroi en collerait les deux faces, d'où un plafond haut. */
+const slim = (d: MeshData, goal: number): MeshData => {
+  if (!d.idx || d.idx.length / 3 <= goal) return d
+  const m = decimate({ positions: Float32Array.from(d.pos), colors: null, indices: Uint32Array.from(d.idx) }, goal)
+  return { pos: Array.from(m.positions), idx: Array.from(m.indices) }
+}
 const FOOTED_FORMS: OrgForm[] = ['ovoide', 'colonne', 'lyre', 'goutte', 'gourde', 'dome', 'profil', 'mesh']
 interface Fab { realH: number; shrink: number; density: number; parts: 1 | 2; wallMm: number; key: MoldSpec['key']; keySize: number; tolMm: number }
 const FAB_KEY = 'digiart:sculpt:atelier'
@@ -157,6 +165,7 @@ export function SculptStudio() {
   const [orgProgress, setOrgProgress] = useState(0)
   const [mainOnly, setMainOnly] = useState(false)          // ne garder que la plus grosse pièce
   const [orgStats, setOrgStats] = useState<FinishStats | null>(null)
+  const [orgWall, setOrgWall] = useState(false)           // l'objet sculpté ou importé est une paroi mince
   // ── Atelier : mesures réelles et moule ──
   const [measure, setMeasure] = useState<{ volume: number; capacity: number[] | null; size: [number, number, number] } | null>(null)
   const [fab, setFabState] = useState<Fab>(loadFab)
@@ -214,7 +223,7 @@ export function SculptStudio() {
   const [clayName, setClayName] = useState('')           // '' = la boule de pâte
 
   const doSaveProject = () => {
-    const p = makeProject(projName, { org, orgSmooth, mainOnly, material, colorA, colorB, colorC, lamp, sourceName: orgSourceName || undefined, source: orgSourceRef.current })
+    const p = makeProject(projName, { org, orgSmooth, mainOnly, material, colorA, colorB, colorC, lamp, sourceName: orgSourceName || undefined, source: orgSourceRef.current && slim(orgSourceRef.current, 60000) })
     const err = saveProject(p)
     setProjMsg(err ?? `✓ « ${p.name} » enregistré.`)
     if (!err) { setProjName(p.name); refreshProjects() }
@@ -256,7 +265,7 @@ export function SculptStudio() {
       orgSourceRef.current = data
       setOrgSourceName(`${name} · ${tris.toLocaleString('fr-FR')} tri`)
       setOrgSourceVer((v) => v + 1)
-      setOrg((o) => ({ ...o, form: 'mesh' })); setMode('organic')
+      setOrg(dressed); setMode('organic')
       setStatus(`${name} importé — traité en organique paramétrique. Sa forme est recalculée : pour garder tous ses détails, importe-le dans « Sculpter ».`)
     } catch (e) { setStatus(`Import impossible : ${(e as Error).message}`) }
   }
@@ -403,7 +412,7 @@ export function SculptStudio() {
     let w: Worker | null = null
     try { w = new Worker(new URL('./organic.worker.ts', import.meta.url), { type: 'module' }) } catch { w = null }
     orgWorkerRef.current = w
-    if (w) w.onmessage = (e: MessageEvent<{ id: number; position?: Float32Array; normal?: Float32Array | null; index?: Uint32Array | null; shade?: Float32Array; tris?: number; stats?: FinishStats; empty?: boolean; error?: string; progress?: number; measure?: { volume: number; capacity: number[] | null }; parts?: { position: Float32Array; normal: Float32Array; index: Uint32Array; volume: number; watertight: boolean }[]; undercut?: number; block?: Box }>) => {
+    if (w) w.onmessage = (e: MessageEvent<{ id: number; position?: Float32Array; normal?: Float32Array | null; index?: Uint32Array | null; shade?: Float32Array; tris?: number; wall?: boolean; stats?: FinishStats; empty?: boolean; error?: string; progress?: number; measure?: { volume: number; capacity: number[] | null }; parts?: { position: Float32Array; normal: Float32Array; index: Uint32Array; volume: number; watertight: boolean }[]; undercut?: number; block?: Box }>) => {
       const d = e.data
       if (d.id < 0) {                                           // le moule
         if (d.id !== moldJobRef.current) return
@@ -428,7 +437,7 @@ export function SculptStudio() {
       orgGeoRef.current = g; orgShadeRef.current = d.shade ?? null; orgDirtyRef.current = true
       g.computeBoundingBox(); const bb = g.boundingBox!
       setMeasure(d.measure ? { ...d.measure, size: [bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z] } : null)
-      setOrgTris(d.tris ?? 0); if (d.stats) setOrgStats(d.stats)
+      setOrgTris(d.tris ?? 0); if (d.stats) setOrgStats(d.stats); setOrgWall(!!d.wall)
       setStatus(`Forme organique générée — ${(d.tris ?? 0).toLocaleString('fr-FR')} triangles.`)
     }
     return () => { w?.terminate(); orgWorkerRef.current = null }
@@ -790,12 +799,11 @@ export function SculptStudio() {
       // « Utiliser ma forme sculptée » : snapshot the current clay as the organic body.
       if (captureRef.current) {
         captureRef.current = false
-        // Le corps est rangé dans le projet et mis en grille : 60 000 triangles suffisent.
-        const g = stage.joined(), t = (g.getIndex()?.count ?? 0) / 3; if (t > 60000) { const m = decimate({ positions: g.getAttribute('position').array as Float32Array, colors: null, indices: g.getIndex()!.array as Uint32Array }, 60000); orgSourceRef.current = { pos: Array.from(m.positions), idx: Array.from(m.indices) } } else orgSourceRef.current = geomToData(g)
+        const g = stage.joined(); orgSourceRef.current = slim(geomToData(g), 250000)
         g.dispose(); setKeepMine(true)
         setOrgSourceName(`forme sculptée · ${stage.clay.V.toLocaleString('fr-FR')} sommets`)
         setOrgSourceVer((v) => v + 1)
-        setOrg((o) => ({ ...o, form: 'mesh', twist: 0, taper: 0, bend: 0, open: 0, foot: 0, ruffle: 0, mirror: false }))   // sinon le bouton paraît sans effet
+        setOrg((o) => ({ ...dressed(o), twist: 0, taper: 0, bend: 0, open: 0, foot: 0, ruffle: 0, mirror: false }))   // sinon le bouton paraît sans effet
         setMode('organic')
         setStatus('Ta sculpture est le corps. Choisis un effet, une pièce de départ ou règle « Surface » : elle garde sa forme.')
       }
@@ -1171,6 +1179,7 @@ export function SculptStudio() {
             </details>
             <details open style={sect}><summary style={sum}>Perforation — ce qui s'enlève{org.pore !== 'aucun' ? ' ●' : ''}</summary>
               {mathIsWall(org.form, org) && <p style={{ ...hint, color: '#ffcf9a' }}>Ce corps est déjà une paroi (voile, ruban, tube ou cage) : ni ajour ni coque ne s'y appliquent. Les reliefs, eux, s'y posent.</p>}
+              {orgWall && org.form === 'mesh' && <p style={{ ...hint, color: '#ffcf9a' }}>Ta sculpture est déjà une paroi mince : la coque ne s'y applique pas, et les reliefs restent à l'extérieur.{inMass(org.pore) ? ' Cet ajour taillé dans la masse la réduirait en miettes : il est remplacé par des cellules irrégulières.' : ''}</p>}
               <Field label="Ajour"><select value={org.pore} onChange={(e) => setOrgP('pore', e.target.value as OrgPore)} style={selStyle}>{ORG_PORES.map((f) => <option key={f.kind} value={f.kind}>{f.label}</option>)}</select></Field>
               {org.pore !== 'aucun' && org.pore !== 'lattice' && org.pore !== 'cellules' && <>
                 {(() => { const surf = org.pore === 'grille' || org.pore === 'alveoles' || org.pore === 'resille' || org.pore === 'trame'; return <>

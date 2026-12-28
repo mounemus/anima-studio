@@ -16,6 +16,7 @@
  */
 import * as THREE from 'three'
 import { marchingCubes, type Field } from '../morpho/marching'
+import type { BodyField } from './meshField'
 import {
   sdSphere, sdTorus, sdBox, metaballs, gyroid, voronoiWalls,
   fSubtract, fShell, fDisplace, smin, opTwist, opTaper, opBend, opStretch, opMirrorX,
@@ -359,6 +360,8 @@ function ruffled(body: Field, amp: number, count: number, y0: number, y1: number
 }
 
 /** The field that gets SUBTRACTED from the body to open it up. `null` = no perforation. */
+/** Ajours en volume, par opposition à ceux tracés sur la surface. */
+export const inMass = (k: OrgPore) => k === 'pores' || k === 'boucles' || k === 'lattice' || k === 'cellules'
 export function poreField(p: OrganicParams): Field | null {
   if (p.pore === 'aucun') return null
   if (p.pore === 'grille') return gridPores(p.poreCount * 2, p.poreRows * 2, p.poreSize, 0.6)
@@ -437,7 +440,7 @@ export interface OrganicBuild {
  * the body's skin, negative inside the wall and in the hollows. The glaze colours come
  * from it (see shade.ts) — which is why it ignores the ornament on purpose.
  */
-export function organicParts(p: OrganicParams, bodyField?: Field | null): OrganicBuild {
+export function organicParts(p: OrganicParams, bodyField?: BodyField | null): OrganicBuild {
   // La fleur est faite de pièces : elle fournit aussi de quoi les colorer une par une.
   const flower = p.form === 'fleur' ? flowerParts({ petals: p.petals, curl: p.curl, stamens: p.stamens, res: p.res, bound: ORG_BOUND }) : null
   const band = p.form === 'anneau'
@@ -446,11 +449,17 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): Organi
   const math = isMathForm(p.form) ? mathParts(p.form, p, ORG_BOUND) : null
   const bare = flower ? flower.field : math ? math.field : p.form === 'mesh' ? (bodyField ?? formField('ovoide')) : formField(p.form, p.profile)
   // Un anneau est une paroi : il a toujours une épaisseur.
-  const shell = math?.wall ? 0 : band ? Math.max(0.025, p.shell) : p.shell > 0.001 ? p.shell : 0
+  const own = p.form === 'mesh' ? bodyField : null       // ce qu'on sait de l'objet sculpté ou importé
+  const shell = math?.wall || own?.wall ? 0 : band ? Math.max(0.025, p.shell) : p.shell > 0.001 ? p.shell : 0
   const top = FORM_TOP[p.form] ?? 0.9, base = FORM_BASE[p.form] ?? -0.9
   const cutY = top - clamp(0, 0.9, p.open) * (top - base)
   const body = p.ruffle > 0.001 && !flower && !math ? ruffled(bare, p.ruffle, p.ruffleCount, cutY - 0.6 * (cutY - base), cutY, band) : bare
-  const relief = latticeRelief(p)
+  const nappe = latticeRelief(p), hollow = own?.hollow
+  // Dans le creux d'un récipient, un relief ne tiendrait à rien : il reste sur la peau extérieure.
+  const outward = (x: number, y: number, z: number) => { const t = clamp(0, 1, (hollow!(x, y, z) - 0.35) / 0.4); return 1 - t * t * (3 - 2 * t) }
+  // Une paroi mince ne se grave pas, elle se percerait : on monte le fond autour du motif, l'œil lit le même creux.
+  const engrave = !!own?.wall && p.reliefSunk, H = Math.max(0, p.reliefHeight)
+  const relief: Field | null = nappe && hollow ? (x, y, z) => { const v = engrave ? H - nappe(x, y, z) : nappe(x, y, z); return v ? v * outward(x, y, z) : 0 } : nappe
   // Côtes et écailles convergent aux pôles et y font des aiguilles : elles s'effacent près
   // du pied, et du sommet quand il n'est pas coupé. Une bande n'a pas de pôles.
   // La trame aussi : sous un fond plat, ses rangs changent le long de la normale et
@@ -458,14 +467,15 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): Organi
   const polar = (p.relief === 'cannelures' || p.relief === 'ecailles' || p.relief === 'trame') && !band
   const fade = (y: number) => { const a = clamp(0, 1, (y - base - 0.02) / 0.16), b = p.open > 0.01 ? 1 : clamp(0, 1, (top - 0.02 - y) / 0.16); return a * a * (3 - 2 * a) * b * b * (3 - 2 * b) }
   // En creux, le même relief est retiré au lieu d'être ajouté : une gravure, un estampage.
-  const sg = p.reliefSunk ? -1 : 1
+  const sg = p.reliefSunk && !engrave ? -1 : 1
   // La trame est lue AU PIED du point sur le corps, pas au point lui-même. Lue sur place,
   // elle change de rang quand on s'éloigne d'une surface en pente, et un morceau de la case
   // voisine flotte au-dessus de la pièce (10 à 32 fragments mesurés avec un relief haut sur
   // un profil tourné). Au pied, chaque case est un prisme droit, perpendiculaire à la peau.
+  // Un objet sculpté a des pentes partout : tous ses reliefs se lisent ainsi.
   // Plus loin que le relief ne porte, il ne peut pas déplacer la surface : on ne le calcule pas.
   const reach = Math.max(0, p.reliefHeight) + shell + 0.03, E = 0.004
-  const outer: Field = !relief ? body : p.relief === 'trame' ? (x, y, z) => {
+  const outer: Field = !relief ? body : p.relief === 'trame' || own ? (x, y, z) => {
     const d = body(x, y, z)
     if (d > reach || d < -reach) return d
     const gx = (body(x + E, y, z) - d) / E, gy = (body(x, y + E, z) - d) / E, gz = (body(x, y, z + E) - d) / E, k = d / Math.max(1e-6, gx * gx + gy * gy + gz * gz)
@@ -473,7 +483,9 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): Organi
     return d - sg * relief(x - gx * k, fy, z - gz * k) * (polar ? fade(fy) : 1)
   } : polar ? (x, y, z) => body(x, y, z) - sg * relief(x, y, z) * fade(y) : (x, y, z) => body(x, y, z) - sg * relief(x, y, z)
   let f = shell ? fShell(outer, shell) : outer
-  let holes = math?.wall ? null : poreField(p)
+  // Ajours taillés dans la masse (boucles, pores, gyroïde, cellules) : une paroi mince n'en garderait que des miettes.
+  // Elle reçoit à la place des cellules irrégulières tracées sur sa surface.
+  let holes = math?.wall ? null : poreField(own?.wall && inMass(p.pore) ? { ...p, pore: 'alveoles', poreJitter: 1, poreGrade: 0 } : p)
   // Deux parois ne tiennent ensemble que par leurs lisières : il leur en faut une.
   const two = p.layers >= 2 && shell > 0 && !!holes
   const rim = two ? Math.max(p.rim, 0.06) : Math.max(0, p.rim)
@@ -485,7 +497,7 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): Organi
   const edge = (y: number) => Math.min(cutY - inTop - y, y - base - inBase)
   // LISIÈRE : à moins de `rim` du pied ou du bord, plus d'ajour — un bord plein et net.
   if (holes && rim > 0.001) { const open = holes; holes = (x, y, z) => Math.max(open(x, y, z), rim - edge(y)) }
-  const k = Math.max(0, p.blend)
+  const k = Math.min(own?.wall ? 0.012 : Infinity, Math.max(0, p.blend))   // un fondu plus large qu'une paroi mince la ronge
   if (holes) f = carve(f, holes, k)
   if (two && holes) {
     // DOUBLE COUCHE : une seconde paroi, décalée vers l'intérieur, percée du même motif
@@ -503,7 +515,7 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): Organi
     const skin: Field = (x, y, z) => outer(x, y, z) - shell
     const { anchors, spacing } = sampleSurface(skin, p.mirror ? Math.ceil(reliefCount(p) / 2) : reliefCount(p), p.seed, {
       xPositive: p.mirror,
-      accept: ([, y], n) => (band ? y > base + 0.04 && y < cutY - 0.04 : p.open > 0.01 ? y < cutY - 0.03 : true)
+      accept: ([x, y, z], n) => (!hollow || hollow(x, y, z) < 0.5) && (band ? y > base + 0.04 && y < cutY - 0.04 : p.open > 0.01 ? y < cutY - 0.03 : true)
         && (p.form === 'goutte' ? y < 0.68 : true)        // rien sur la pointe de la goutte
         && (p.form === 'dome' ? n[1] > -0.3 : true)       // pas sous la base du dôme
         && (p.form === 'dalle' ? n[2] > 0.5 : true),      // seulement la face avant du panneau
@@ -521,7 +533,7 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): Organi
     if (Math.abs(p.twist) > 0.001) g = opTwist(g, p.twist)
     if (Math.abs(p.taper) > 0.001) g = opTaper(g, p.taper)
     if (Math.abs(p.bend) > 0.001) g = opBend(g, p.bend)
-    if (p.noiseAmp > 0.001) g = fDisplace(g, p.noiseType, p.noiseAmp, p.noiseFreq)
+    if (p.noiseAmp > 0.001) g = fDisplace(g, p.noiseType, own?.wall ? Math.min(0.01, p.noiseAmp) : p.noiseAmp, p.noiseFreq)
     return g
   }
   f = warp(f)
@@ -550,10 +562,10 @@ export function organicParts(p: OrganicParams, bodyField?: Field | null): Organi
   const cavity: Field | null = shell > 0 && p.open > 0.01 && !band && !flower ? (x, y, z) => Math.max(outer(x, y, z) + inset, y - cutY) : null
   return { field: f, height, solid, cavity }
 }
-export function organicField(p: OrganicParams, bodyField?: Field | null): Field { return organicParts(p, bodyField).field }
+export function organicField(p: OrganicParams, bodyField?: BodyField | null): Field { return organicParts(p, bodyField).field }
 
 /** Field → real, exportable geometry. `onProgress(0→1)` reports meshing progress. */
-export function buildOrganic(p: OrganicParams, onProgress?: (t: number) => void, bodyField?: Field | null): THREE.BufferGeometry {
+export function buildOrganic(p: OrganicParams, onProgress?: (t: number) => void, bodyField?: BodyField | null): THREE.BufferGeometry {
   return marchingCubes(organicField(p, bodyField), clamp(24, 160, Math.round(p.res)), ORG_BOUND, 0, onProgress)
 }
 

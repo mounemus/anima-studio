@@ -5,9 +5,10 @@
  *
  * Two halves, both needed:
  *  - MAGNITUDE : nearest-surface distance via a BVH (three-mesh-bvh) — exact and fast.
- *  - SIGN      : scanline ray parity, voted over the three axes. One ray per (y,z) row instead of one per grid point
+ *  - SIGN      : scanline winding (crossings counted with their direction, so overlapping
+ *    objects unite), voted over the three axes. One ray per (y,z) row instead of one per grid point
  *    (dim² casts instead of dim³ — ~50× fewer at dim 56), then each sample along the row
- *    counts the crossings ahead of it: odd ⇒ inside. Exact for watertight meshes, and it
+ *    sums the crossings ahead of it: non-zero ⇒ inside. Exact for watertight meshes, and it
  *    degrades gracefully rather than inverting whole regions the way a flood fill can.
  *
  * The result is BAKED into a grid once, then sampled trilinearly — so marching cubes can
@@ -16,6 +17,14 @@
 import * as THREE from 'three'
 import { MeshBVH } from 'three-mesh-bvh'
 import type { Field } from '../morpho/marching'
+
+/** Le champ d'un objet, et ce que les effets doivent savoir de lui. */
+export interface BodyField extends Field {
+  /** Déjà une paroi (objet creux, feuille, monture) : ni l'évider ni la dédoubler. */
+  wall?: boolean
+  /** 0 au dehors, 1 dans le creux d'un récipient : les reliefs restent sur la peau extérieure. */
+  hollow?: Field
+}
 
 export interface MeshFieldOpts {
   grid?: number          // résolution du grid SDF (56 ≈ bon compromis détail/temps)
@@ -41,7 +50,7 @@ export function fitGeometry(g: THREE.BufferGeometry, fit: number): THREE.BufferG
  * Bake `geo` into a signed distance grid and return a trilinear sampler (negative inside).
  * Throws if the geometry has no triangles.
  */
-export function meshToField(geo: THREE.BufferGeometry, opts: MeshFieldOpts = {}): Field {
+export function meshToField(geo: THREE.BufferGeometry, opts: MeshFieldOpts = {}): BodyField {
   const grid = Math.max(16, Math.min(96, Math.round(opts.grid ?? 56)))
   const bound = opts.bound ?? 1.15
   const fit = opts.fit ?? bound * 1.35
@@ -75,19 +84,26 @@ export function meshToField(geo: THREE.BufferGeometry, opts: MeshFieldOpts = {})
   // retournait toute sa rangée, d'où des aiguilles. Trois directions votent, deux voix décident.
   const votes = new Uint8Array(dim * dim * dim), dirs = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)]
   const strides = [1, dim, dim * dim], x0 = -bound - 1
+  const walls = new Uint8Array(dim * dim * dim)   // directions (sur 6) où l'objet barre la vue
   for (let a = 0; a < 3; a++) {
     const b = (a + 1) % 3, c = (a + 2) % 3, ray = new THREE.Ray(new THREE.Vector3(), dirs[a])
     for (let k = 0; k < dim; k++) {
       for (let j = 0; j < dim; j++) {
         ray.origin.setComponent(a, x0); ray.origin.setComponent(b, -bound + j * step + JY); ray.origin.setComponent(c, -bound + k * step + JZ)
-        const raw = (bvh.raycast(ray, THREE.DoubleSide) as { point: THREE.Vector3 }[]).map((h) => h.point.getComponent(a)).sort((p, q) => p - q), xs: number[] = []
-        for (const v of raw) if (!xs.length || v - xs[xs.length - 1] > 1e-6) xs.push(v)
+        const raw = (bvh.raycast(ray, THREE.DoubleSide) as { point: THREE.Vector3; face: { normal: THREE.Vector3 } }[]).map((h) => ({ v: h.point.getComponent(a), s: h.face.normal.getComponent(a) > 0 ? 1 : -1 })).sort((p, q) => p.v - q.v), xs: number[] = [], ahead: number[] = []
+        for (const h of raw) if (!xs.length || h.v - xs[xs.length - 1] > 1e-6 || h.s !== ahead[ahead.length - 1]) { xs.push(h.v); ahead.push(h.s) }
         if (xs.length < 2) continue
+        // Sens des traversées : deux objets qui se croisent se réunissent, une paroi repliée sur elle-même reste pleine.
+        // Un rayon dont le compte n'est pas nul a passé un défaut (trou, face retournée) : la parité y est plus sûre.
+        for (let q = xs.length - 2; q >= 0; q--) ahead[q] += ahead[q + 1]
+        const sane = ahead[0] === 0
         const base = j * strides[b] + k * strides[c]; let n = 0
         for (let i = 0; i < dim; i++) {
           const x = -bound + i * step
           while (n < xs.length && xs[n] < x) n++
-          if ((xs.length - n) % 2 === 1) votes[base + i * strides[a]]++   // nombre impair de traversées devant ⇒ dedans
+          const at0 = base + i * strides[a]
+          if (n < xs.length && (sane ? ahead[n] !== 0 : (xs.length - n) % 2 === 1)) votes[at0]++
+          walls[at0] += (n > 0 ? 1 : 0) + (n < xs.length ? 1 : 0)
         }
       }
       if (onProgress && k % 8 === 0) onProgress(((a + k / dim) / 3) * 0.25)
@@ -120,23 +136,58 @@ export function meshToField(geo: THREE.BufferGeometry, opts: MeshFieldOpts = {})
     }
     onProgress?.(0.5 + (k / dim) * 0.5)
   }
-  for (let n = 0; n < dist.length; n++) if (inside[n]) dist[n] = -dist[n]
+  let sum = 0, count = 0
+  for (let n = 0; n < dist.length; n++) if (inside[n]) { sum += dist[n]; count++; dist[n] = -dist[n] }
+  // Profondeur moyenne : e/4 dans une paroi d'épaisseur e, r/4 dans une boule de rayon r.
+  const wall = !count || (4 * sum) / count < 0.16
+
+  // ── PAROIS MINCES : sous deux mailles, une paroi se troue dès qu'elle passe entre deux nœuds.
+  //    Là, et là seulement, on l'épaissit jusqu'à ce que la grille la tienne. ──
+  const least = step * 2.2, dir = new THREE.Vector3(), probe = new THREE.Ray()
+  if (!count) for (let n = 0; n < dist.length; n++) dist[n] -= least / 2      // feuille sans épaisseur
+  else for (let k = 0; k < dim; k++) for (let j = 0; j < dim; j++) for (let i = 0; i < dim; i++) {
+    const n = at(i, j, k), d = Math.abs(dist[n])
+    if (d > step * 2 || d < 1e-7) continue
+    measure(i, j, k)
+    // Vers l'intérieur de la matière, depuis le point de peau le plus proche.
+    dir.subVectors(target.point, pt).multiplyScalar((inside[n] ? -1 : 1) / d)
+    probe.origin.copy(target.point).addScaledVector(dir, 1e-4); probe.direction.copy(dir)
+    const hit = bvh.raycastFirst(probe, THREE.DoubleSide)
+    if (hit && hit.distance < least) dist[n] -= (least - hit.distance) / 2
+  }
+
+  // ── CREUX : un point du vide que l'objet entoure de cinq côtés sur six. La matière prend l'avis
+  //    du vide voisin, pour que les deux faces d'une paroi se distinguent. ──
+  let mask = new Float32Array(dist.length).fill(-1)
+  for (let n = 0; n < mask.length; n++) if (!inside[n]) mask[n] = walls[n] >= 5 ? 1 : 0
+  for (let pass = 0; pass < 2; pass++) {
+    const next = mask.slice()
+    for (let k = 1; k < dim - 1; k++) for (let j = 1; j < dim - 1; j++) for (let i = 1; i < dim - 1; i++) {
+      const n = at(i, j, k); if (mask[n] >= 0) continue
+      let s = 0, c = 0
+      for (const o of strides) for (const q of [n - o, n + o]) if (mask[q] >= 0) { s += mask[q]; c++ }
+      if (c) next[n] = s / c
+    }
+    mask = next
+  }
+  for (let n = 0; n < mask.length; n++) if (mask[n] < 0) mask[n] = 0
   onProgress?.(1)
 
   // ── Trilinear sampler ; outside the baked domain we extrapolate outward so marching
   //    cubes never sees a spurious surface at the domain wall. ──
-  return (x, y, z) => {
+  const sampler = (grid: Float32Array, off: boolean): Field => (x, y, z) => {
     const fx = (x + bound) / step, fy = (y + bound) / step, fz = (z + bound) / step
     if (fx < 0 || fy < 0 || fz < 0 || fx > dim - 1 || fy > dim - 1 || fz > dim - 1) {
-      return Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) - bound + 0.01
+      return off ? 0 : Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) - bound + 0.01
     }
     const i0 = Math.min(dim - 2, Math.floor(fx)), j0 = Math.min(dim - 2, Math.floor(fy)), k0 = Math.min(dim - 2, Math.floor(fz))
     const tx = fx - i0, ty = fy - j0, tz = fz - k0
-    const g = (i: number, j: number, k: number) => dist[at(i, j, k)]
+    const g = (i: number, j: number, k: number) => grid[at(i, j, k)]
     const c00 = g(i0, j0, k0) * (1 - tx) + g(i0 + 1, j0, k0) * tx
     const c10 = g(i0, j0 + 1, k0) * (1 - tx) + g(i0 + 1, j0 + 1, k0) * tx
     const c01 = g(i0, j0, k0 + 1) * (1 - tx) + g(i0 + 1, j0, k0 + 1) * tx
     const c11 = g(i0, j0 + 1, k0 + 1) * (1 - tx) + g(i0 + 1, j0 + 1, k0 + 1) * tx
     return (c00 * (1 - ty) + c10 * ty) * (1 - tz) + (c01 * (1 - ty) + c11 * ty) * tz
   }
+  return Object.assign(sampler(dist, false), { wall, hollow: sampler(mask, true) })
 }

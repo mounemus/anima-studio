@@ -14,7 +14,7 @@ import * as THREE from 'three'
 import { organicParts, ORG_BOUND, type OrganicParams } from './organic'
 import { marchingCubes } from '../morpho/marching'
 import { shadeMesh } from './shade'
-import { meshToField } from './meshField'
+import { meshToField, type BodyField } from './meshField'
 import { finishMesh } from './finish'
 import type { Field } from '../morpho/marching'
 import { meshVolume, capacityCurve, solidBox, undercut, moldFields, outward, type MoldSpec } from './mold'
@@ -22,7 +22,7 @@ import { meshVolume, capacityCurve, solidBox, undercut, moldFields, outward, typ
 interface Req { id: number; kind?: 'mold'; mold?: MoldSpec; params: OrganicParams; smooth: number; mainOnly?: boolean; source?: { pos: number[] | Float32Array; idx?: number[] | Uint32Array } | null }
 
 /** Le dernier objet importé, déjà mis en grille : bouger un curseur ne le recalcule pas. */
-let kept: { n: number; sum: number; body: Field } | null = null
+let kept: { n: number; sum: number; body: BodyField } | null = null
 const signature = (p: ArrayLike<number>) => { let s = 0; for (let i = 0; i < p.length; i++) s = (s * 31 + p[i] * 8191) % 1e9; return s }
 
 self.onmessage = (e: MessageEvent<Req>) => {
@@ -32,7 +32,7 @@ self.onmessage = (e: MessageEvent<Req>) => {
   const report = (t: number) => { const pc = Math.round(t * 90); if (pc !== last) { last = pc; post({ id, progress: pc }) } }
   try {
     // ── Bake an arbitrary mesh into an SDF body, when one was supplied ──
-    let body: Field | null = null
+    let body: BodyField | null = null
     const usesMesh = params.form === 'mesh'
     if (usesMesh && source?.pos?.length) {
       const n = source.pos.length, sum = signature(source.pos)
@@ -68,7 +68,7 @@ self.onmessage = (e: MessageEvent<Req>) => {
     // Mesures : la matière (volume du maillage fermé) et, pour un récipient, ce qu'il contient
     // à chaque niveau de remplissage.
     const measure = { volume: meshVolume(geo), capacity: parts.cavity ? capacityCurve(parts.cavity, params) : null }
-    post({ id, position: pos, normal: nrm, index: idx, shade, tris: (idx ? idx.length : pos.length / 3) / 3, stats, measure }, transfer)
+    post({ id, position: pos, normal: nrm, index: idx, shade, tris: (idx ? idx.length : pos.length / 3) / 3, stats, measure, wall: !!body?.wall }, transfer)
   } catch (err) {
     post({ id, error: String((err as Error)?.message ?? err) })
   }
